@@ -13,9 +13,9 @@ use wayland_client::Connection;
 use crate::apply::{apply, expire_stuck_keys, hold_deadline, release_all};
 use crate::events::{Outbox, SUBSCRIBERS};
 use crate::protocol::{negotiate, parse, parse_hello, parse_seat, SeatCommand, SEAT_VERSION};
+use crate::custody::Custody;
 use crate::seat::{
-    seat_reply, share_reply, startup_keyboard_reply, switch_reply, LastSeen, OwnFiles,
-    SeatBackend, SeatError,
+    seat_reply, share_reply, startup_keyboard_reply, switch_reply, SeatBackend, SeatError,
 };
 use crate::state::SharedRef;
 
@@ -23,7 +23,13 @@ use crate::state::SharedRef;
 /// connection; its calls never take the typing lock.
 pub(crate) type Seat = Option<Arc<dyn SeatBackend>>;
 
-pub(crate) fn serve(listener: UnixListener, shared: SharedRef, connection: Connection, seat: Seat) {
+pub(crate) fn serve(
+    listener: UnixListener,
+    shared: SharedRef,
+    custody: Arc<Custody>,
+    connection: Connection,
+    seat: Seat,
+) {
     const MAX_CLIENTS: usize = 4;
     let clients = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
@@ -38,12 +44,13 @@ pub(crate) fn serve(listener: UnixListener, shared: SharedRef, connection: Conne
         let shared = Arc::clone(&shared);
         let connection = connection.clone();
         let seat = seat.clone();
+        let custody = Arc::clone(&custody);
         let spawned = {
             let clients = Arc::clone(&clients);
             thread::Builder::new()
                 .name("osk-client".into())
                 .spawn(move || {
-                    handle_client(stream, shared, connection, seat);
+                    handle_client(stream, shared, custody, connection, seat);
                     clients.fetch_sub(1, Ordering::AcqRel);
                 })
                 .is_err()
@@ -83,7 +90,13 @@ fn reply_bound(handshaked: bool, connected_for: Duration) -> Duration {
     }
 }
 
-fn handle_client(stream: UnixStream, shared: SharedRef, connection: Connection, seat: Seat) {
+fn handle_client(
+    stream: UnixStream,
+    shared: SharedRef,
+    custody: Arc<Custody>,
+    connection: Connection,
+    seat: Seat,
+) {
     // A client that stops reading while its pipe is full would park a
     // reply forever: every write on this connection is bounded, and one
     // that times out drops the connection — its read side would only ever
@@ -358,7 +371,12 @@ fn handle_client(stream: UnixStream, shared: SharedRef, connection: Connection, 
                 // after the compositor answers. No further line is read
                 // meanwhile, so replies stay one per command, in order.
                 Some(command) => {
-                    let work = seat_work(command, seat.clone(), Arc::clone(&shared));
+                    let work = seat_work(
+                        command,
+                        seat.clone(),
+                        Arc::clone(&shared),
+                        Arc::clone(&custody),
+                    );
                     let (tx, rx) = std::sync::mpsc::channel();
                     let spawned = thread::Builder::new()
                         .name("osk-seat-verb".into())
@@ -377,7 +395,7 @@ fn handle_client(stream: UnixStream, shared: SharedRef, connection: Connection, 
                     }
                 }
                 None => match parse(line) {
-                    Some(command) => apply(&shared, &connection, command, conn_id),
+                    Some(command) => apply(&shared, &custody, &connection, command, conn_id),
                     None => "err unknown command".to_string(),
                 },
             };
@@ -415,21 +433,17 @@ fn seat_work(
     command: SeatCommand,
     seat: Seat,
     shared: SharedRef,
+    custody: Arc<Custody>,
 ) -> impl FnOnce() -> String + Send + 'static {
     move || {
         let stopping = || shared.lock().unwrap().shutting_down;
-        // What the compositor's kb_file was seen to be, for the configure
-        // path's record decision. Judged before the typing lock is taken:
-        // the judgement reads the filesystem.
-        let observe = |kb_file: &str| {
-            let seen = LastSeen::of(kb_file, OwnFiles::from_env().as_ref());
-            shared.lock().unwrap().compositor_kb_file = seen;
-        };
         match command {
-            SeatCommand::Seat => seat_reply(seat.as_deref(), &observe),
+            // What the compositor's kb_file was seen to be goes to custody,
+            // for the configure's record decision.
+            SeatCommand::Seat => seat_reply(seat.as_deref(), &|kb_file| custody.observe(kb_file)),
             SeatCommand::Switch { device, group } => switch_reply(seat.as_deref(), &device, group),
             SeatCommand::Share(path) => {
-                share_reply(seat.as_deref(), path.as_deref(), &stopping, &observe)
+                share_reply(seat.as_deref(), &custody, path.as_deref(), &stopping)
             }
             SeatCommand::Events(_) => "ok".to_string(),
         }

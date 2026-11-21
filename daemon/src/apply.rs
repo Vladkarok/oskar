@@ -6,8 +6,8 @@ use wayland_client::Connection;
 
 use crate::keymap::{hash_bytes, read_kb_file_bounded, InstalledKeymap};
 use crate::protocol::{caps_reply, Command, Key};
-use crate::seat::{persist_user_source, user_source_decision, OwnFiles, SourceDecision};
 use crate::claims::{Press, Release};
+use crate::custody::Custody;
 use crate::state::{stamp, Shared, SharedRef};
 
 /// How long a non-modifier code may stay held before the helper lifts it.
@@ -169,10 +169,19 @@ pub(crate) fn release_everything(shared_arc: &SharedRef, connection: &Connection
 
 pub(crate) fn apply(
     shared: &SharedRef,
+    custody: &Custody,
     connection: &Connection,
     command: Command,
     conn_id: u64,
 ) -> String {
+    // A configure records the user's own `kb_file` source first, outside
+    // the typing lock: the record is custody's, under its own lock, and is
+    // written before this configure can compile and publish a keymap
+    // (`Custody` states the ordering). Nothing is recorded once shutdown
+    // has closed the gate.
+    if let Command::Configure(ref config) = command {
+        custody.note_configure(&config.kb_file, &|| shared.lock().unwrap().shutting_down);
+    }
     // Every command runs under the lock; the lock is held only for bounded
     // work — compiles pay the churn budget at the gate.
     let mut guard = shared.lock().unwrap();
@@ -189,25 +198,6 @@ fn apply_locked(
         return "err shutting down".to_string();
     }
     if let Command::Configure(ref config) = command {
-        // Record the user's own `kb_file` source before anything else
-        // happens to it. Recorded from what the panel sends
-        // — the intent — and not from whether this compile succeeds: even
-        // a refused configure is evidence of what the user had configured,
-        // and the recovery read happens on a shell that no longer has the
-        // value anywhere else.
-        if let Some(own) = OwnFiles::from_env() {
-            let dir = own.dir();
-            let decision =
-                user_source_decision(&config.kb_file, &shared.compositor_kb_file);
-            let outcome = match decision {
-                SourceDecision::Remember(path) => persist_user_source(dir, Some(&path)),
-                SourceDecision::Clear => persist_user_source(dir, None),
-                SourceDecision::Leave => Ok(()),
-            };
-            if let Err(error) = outcome {
-                eprintln!("[oskar] could not record the user keymap source: {error}");
-            }
-        }
         // A group the configure's own map cannot carry is refused whole,
         // with no device state changed. Bounded by the incoming map, never
         // the installed one, or a correct grow (one group to two) would be
@@ -401,16 +391,21 @@ mod tests {
         let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         let connection = Connection::from_socket(ours).unwrap();
         let shared: SharedRef = std::sync::Arc::new(std::sync::Mutex::new(Shared::default()));
+        let scratch = std::env::temp_dir().join(format!("osk-apply-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let custody = Custody::new(crate::custody::OwnFiles::in_dir(&scratch));
         assert_ne!(
-            apply(&shared, &connection, Command::Mods(0), 1),
+            apply(&shared, &custody, &connection, Command::Mods(0), 1),
             "err shutting down",
             "an open gate serves commands"
         );
         assert!(release_everything(&shared, &connection).is_empty());
         assert!(shared.lock().unwrap().shutting_down, "the release closes the gate");
         for command in [Command::Mods(0), Command::Group(0), parse("tap AD01").unwrap()] {
-            assert_eq!(apply(&shared, &connection, command, 1), "err shutting down");
+            assert_eq!(apply(&shared, &custody, &connection, command, 1), "err shutting down");
         }
+        let _ = std::fs::remove_dir_all(scratch);
     }
 
     /// The installed keymap's group count is the authority for what a

@@ -13,7 +13,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
 
 use crate::claims::Claims;
 use crate::keymap::{hash_bytes, upload_keymap, InstalledKeymap, XkbConfig};
-use crate::seat::publish_keymap;
+use crate::custody::publish_keymap;
 
 pub(crate) fn stamp() -> u32 {
     static COUNTER: AtomicU32 = AtomicU32::new(1);
@@ -44,10 +44,6 @@ pub(crate) struct Shared {
     /// Evdev codes held at the device, with the connections claiming each.
     pub(crate) claims: Claims,
     pub(crate) uploads: std::collections::VecDeque<Instant>,
-    /// The compositor's `kb_file` as last seen by a `seat` read or a
-    /// `share`. The configure path reads it without asking the compositor
-    /// under this lock.
-    pub(crate) compositor_kb_file: crate::seat::LastSeen,
 }
 
 impl Shared {

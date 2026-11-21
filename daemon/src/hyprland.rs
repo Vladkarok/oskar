@@ -19,9 +19,9 @@ use crate::json;
 use crate::seat::{EventSink, InputNodeWatch, Keyboard, SeatBackend, SeatError, SeatEvent};
 
 // Every socket1 exchange — connect, write, read to EOF — finishes inside
-// IO_BOUND (seat.rs, where the bounds built on it are stated together),
+// IO_BOUND (custody.rs, where the bounds built on it are stated together),
 // measured absolutely: a compositor trickling bytes cannot stretch it.
-use crate::seat::IO_BOUND;
+use crate::custody::IO_BOUND;
 /// A `j/devices` answer is a few KiB per dozen devices; anything past this
 /// is not an answer the seat verbs can use.
 const MAX_REPLY: usize = 1024 * 1024;
@@ -544,9 +544,8 @@ fn connect_nonblocking(path: &Path) -> std::io::Result<UnixStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seat::{
-        restore_on_shutdown, share_transaction, OwnFiles, ShutdownRestore, PUT_BACK_BOUND,
-        SHARE_BOUND, SHUTDOWN_GATE_WAIT,
+    use crate::custody::{
+        Custody, OwnFiles, ShutdownRestore, PUT_BACK_BOUND, SHARE_BOUND, SHUTDOWN_GATE_WAIT,
     };
     use std::os::unix::net::UnixListener;
     use std::sync::Mutex;
@@ -838,21 +837,21 @@ mod tests {
     }
 
     /// The helper's own files in a scratch directory, never the session's.
-    fn own_files(tag: &str, record: Option<&str>) -> (OwnFiles, PathBuf) {
+    fn own_files(tag: &str, record: Option<&str>) -> (Custody, PathBuf) {
         let dir = std::env::temp_dir().join(format!("osk-own-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        crate::seat::persist_user_source(&dir, record).unwrap();
-        (OwnFiles::in_dir(&dir), dir)
+        crate::custody::persist_user_source(&dir, record).unwrap();
+        (Custody::new(OwnFiles::in_dir(&dir)), dir)
     }
 
     fn share(
         backend: &Hyprland,
-        own: &OwnFiles,
+        own: &Custody,
         path: Option<&str>,
         bound: Duration,
     ) -> Result<(), SeatError> {
-        share_transaction(backend, own, path, Instant::now() + bound, &|| false, &|_| {})
+        own.share(backend, path, Instant::now() + bound, &|| false)
     }
 
     #[test]
@@ -925,7 +924,7 @@ mod tests {
     #[test]
     fn a_failed_share_puts_the_captured_kb_file_back() {
         let (own, own_dir) = own_files("putback", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
+        let published = own.own().dir().join("keymap.xkb").to_string_lossy().to_string();
         let target = published.clone();
         let (hyprland, _, dir, current) = stateful_compositor("putback", "/home/u/custom.xkb",
             move |value| (value == target).then(|| "<drop>".to_string()));
@@ -959,15 +958,15 @@ mod tests {
     #[test]
     fn a_share_interrupted_by_shutdown_puts_the_capture_back() {
         let (own, own_dir) = own_files("stop", Some("/home/u/custom.xkb"));
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
+        let published = own.own().dir().join("keymap.xkb").to_string_lossy().to_string();
         let (hyprland, _, dir, current) = stateful_compositor("stop", &published, |_| None);
         let asked = std::sync::atomic::AtomicU32::new(0);
         // Asked after the gate and before the change; the third ask is
         // after the clear.
         let stopping = || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;
         assert_eq!(
-            share_transaction(&hyprland, &own, Some(&published),
-                Instant::now() + SHARE_BOUND, &stopping, &|_| {}),
+            own.share(&hyprland, Some(&published),
+                Instant::now() + SHARE_BOUND, &stopping),
             Err(SeatError::ShuttingDown)
         );
         // The capture of the published keymap is the recorded source.
@@ -981,7 +980,7 @@ mod tests {
     #[test]
     fn share_refuses_to_take_over_an_unrestorable_kb_file() {
         let (own, own_dir) = own_files("relative", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
+        let published = own.own().dir().join("keymap.xkb").to_string_lossy().to_string();
         let (hyprland, asked, dir, current) =
             stateful_compositor("relative", "keymaps/mine.xkb", |_| None);
         assert_eq!(
@@ -998,19 +997,19 @@ mod tests {
     #[test]
     fn shutdown_restores_the_recorded_source_or_clears() {
         let (own, own_dir) = own_files("down", Some("/home/u/custom.xkb"));
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
+        let published = own.own().dir().join("keymap.xkb").to_string_lossy().to_string();
         let (hyprland, _, dir, current) = stateful_compositor("down", &published, |_| None);
         assert_eq!(
-            restore_on_shutdown(&hyprland, &own),
+            own.restore_on_shutdown(&hyprland),
             ShutdownRestore::Restored("/home/u/custom.xkb".into())
         );
         assert_eq!(*current.lock().unwrap(), "/home/u/custom.xkb");
         let _ = std::fs::remove_dir_all(dir);
 
-        crate::seat::persist_user_source(own.dir(), None).unwrap();
+        crate::custody::persist_user_source(own.own().dir(), None).unwrap();
         let (hyprland, _, dir, current) = stateful_compositor("down-clear", &published, |_| None);
         assert_eq!(
-            restore_on_shutdown(&hyprland, &own),
+            own.restore_on_shutdown(&hyprland),
             ShutdownRestore::Restored(String::new())
         );
         assert_eq!(*current.lock().unwrap(), "");
@@ -1024,7 +1023,7 @@ mod tests {
         let (hyprland, asked, dir, current) =
             stateful_compositor("foreign", "/home/u/other.xkb", |_| None);
         assert_eq!(
-            restore_on_shutdown(&hyprland, &own),
+            own.restore_on_shutdown(&hyprland),
             ShutdownRestore::NotOurs
         );
         assert_eq!(*current.lock().unwrap(), "/home/u/other.xkb");
@@ -1043,7 +1042,7 @@ mod tests {
     #[test]
     fn a_share_that_used_its_whole_deadline_still_puts_the_value_back() {
         let (own, own_dir) = own_files("starve", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
+        let published = own.own().dir().join("keymap.xkb").to_string_lossy().to_string();
         let current = Arc::new(Mutex::new(String::from("/home/u/custom.xkb")));
         let state = Arc::clone(&current);
         let reads = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -1073,15 +1072,15 @@ mod tests {
     #[test]
     fn a_share_sees_shutdown_between_every_step() {
         let (own, own_dir) = own_files("steps", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
+        let published = own.own().dir().join("keymap.xkb").to_string_lossy().to_string();
         let (hyprland, asked, dir, current) =
             stateful_compositor("steps", "/home/u/custom.xkb", |_| None);
         let asked_stop = std::sync::atomic::AtomicU32::new(0);
         // Asked after the gate, before the change and after the write.
         let stopping = || asked_stop.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;
         assert_eq!(
-            share_transaction(&hyprland, &own, Some(&published),
-                Instant::now() + SHARE_BOUND, &stopping, &|_| {}),
+            own.share(&hyprland, Some(&published),
+                Instant::now() + SHARE_BOUND, &stopping),
             Err(SeatError::ShuttingDown)
         );
         assert_eq!(*current.lock().unwrap(), "/home/u/custom.xkb");
@@ -1089,8 +1088,8 @@ mod tests {
         // A stop seen before anything changed writes nothing at all.
         asked.lock().unwrap().clear();
         assert_eq!(
-            share_transaction(&hyprland, &own, Some(&published),
-                Instant::now() + SHARE_BOUND, &|| true, &|_| {}),
+            own.share(&hyprland, Some(&published),
+                Instant::now() + SHARE_BOUND, &|| true),
             Err(SeatError::ShuttingDown)
         );
         assert!(asked.lock().unwrap().iter().all(|request| !request.starts_with("/eval")));
@@ -1098,7 +1097,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(own_dir);
     }
 
-    /// The bounds' invariant (seat.rs): the put-back fits a write and a
+    /// The bounds' invariant (custody.rs): the put-back fits a write and a
     /// read-back; the shutdown waits out a share's last step and put-back,
     /// and the whole restore fits the exit watchdog, which fits systemd's
     /// default stop timeout (the unit sets none). The hold cap is not in
@@ -1121,7 +1120,7 @@ mod tests {
     #[test]
     fn a_held_key_is_lifted_at_the_cap_while_a_share_hangs() {
         let (own, own_dir) = own_files("cap", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
+        let published = own.own().dir().join("keymap.xkb").to_string_lossy().to_string();
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let gate = Mutex::new(gate);
         // The compositor answers nothing until the test says so.
@@ -1135,8 +1134,8 @@ mod tests {
         let pressed = Instant::now();
         let cap = Duration::from_millis(300);
         thread::spawn(move || {
-            let reply = match share_transaction(&*worker, &own, Some(&published),
-                Instant::now() + SHARE_BOUND, &|| false, &|_| {}) {
+            let reply = match own.share(&*worker, Some(&published),
+                Instant::now() + SHARE_BOUND, &|| false) {
                 Ok(()) => "ok".to_string(),
                 Err(error) => error.reply(),
             };

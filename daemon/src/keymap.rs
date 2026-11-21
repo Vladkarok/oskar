@@ -7,7 +7,7 @@ use std::os::fd::AsFd;
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 
 use crate::protocol::{CAPS_FIELD_SEP, CAPS_RECORD_SEP};
-use crate::seat::is_published_keymap;
+use crate::custody::is_published_keymap;
 
 /// Until the panel reports the real list. Any layout compiles; this one just
 /// gives the helper a valid keymap to be ready with.
