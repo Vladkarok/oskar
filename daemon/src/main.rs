@@ -67,6 +67,7 @@
 mod apply;
 mod claims;
 mod custody;
+mod deadlines;
 mod events;
 mod hyprland;
 mod json;

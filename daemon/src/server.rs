@@ -6,7 +6,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use wayland_client::Connection;
 
@@ -14,6 +14,7 @@ use crate::apply::{apply, expire_stuck_keys, hold_deadline, release_all};
 use crate::events::{Outbox, SUBSCRIBERS};
 use crate::protocol::{negotiate, parse, parse_hello, parse_seat, SeatCommand, SEAT_VERSION};
 use crate::custody::Custody;
+use crate::deadlines::{wait_until, Deadlines, Site, Verdict, WRITE_BOUND};
 use crate::seat::{
     seat_reply, share_reply, startup_keyboard_reply, switch_reply, SeatBackend, SeatError,
 };
@@ -65,31 +66,6 @@ pub(crate) fn serve(
     }
 }
 
-/// The pre-handshake window and the write bound are both absolute: neither
-/// a client that streams frames without pausing nor one that stops reading
-/// may extend them.
-const HANDSHAKE_WINDOW: Duration = Duration::from_secs(5);
-const WRITE_BOUND: Duration = Duration::from_secs(5);
-
-/// Whether a connection that never completed its `hello` has worn the
-/// pre-handshake window out. Evaluated per iteration, not only when a read
-/// times out — continuous traffic must not extend the window.
-fn handshake_expired(handshaked: bool, connected_for: Duration) -> bool {
-    !handshaked && connected_for >= HANDSHAKE_WINDOW
-}
-
-/// The bound on the NEXT reply write: never more than `WRITE_BOUND`, and
-/// while the handshake window is open, never past its end.
-fn reply_bound(handshaked: bool, connected_for: Duration) -> Duration {
-    if handshaked {
-        WRITE_BOUND
-    } else {
-        HANDSHAKE_WINDOW
-            .saturating_sub(connected_for)
-            .min(WRITE_BOUND)
-    }
-}
-
 fn handle_client(
     stream: UnixStream,
     shared: SharedRef,
@@ -121,79 +97,34 @@ fn handle_client(
     // The version this connection negotiated; `None` until a hello names a
     // supported one. Every later decision about what a line may do reads it.
     let mut version: Option<u32> = None;
-    let connected_at = Instant::now();
-    // A negotiated client also owes traffic: otherwise a client that
-    // hello'd and went silent would park one of the four slots for the
-    // process lifetime. 60 s of post-handshake silence drops the connection
-    // through the ordinary release path. The real panel's health probe
-    // speaks every 15 s, and a held key arms its own tighter deadline.
-    let mut last_activity = Instant::now();
-    const NEGOTIATED_IDLE: Duration = Duration::from_secs(60);
+    // The handshake window, the idle limit and every reply bound are
+    // measured from here; `negotiated` and `traffic` keep it current.
+    let mut deadlines = Deadlines::new(Instant::now());
+    let hold = || hold_deadline(&shared, conn_id);
+    let expire = || expire_stuck_keys(&shared, &connection, conn_id);
     loop {
-        let handshaked = version.is_some();
         // The only thing this connection ever waits on is its own next line.
         // Arming that wait with the cap's deadline is what enforces the cap
         // without a timer thread: no hold means no deadline and the read
         // blocks, and a hold means exactly one wakeup, at the moment the key
         // is due to be lifted.
         // The pre-handshake window is absolute: 5 s from connect to a
-        // completed `hello`, measured from `connected_at` rather than
-        // renewed per read, so idle connections cannot hold the four slots
-        // forever. A hold's deadline still wins when it is sooner.
-        let handshake = if handshaked {
-            None
-        } else {
-            Some(
-                connected_at
-                    .checked_add(HANDSHAKE_WINDOW)
-                    .map(|deadline| {
-                        deadline
-                            .saturating_duration_since(Instant::now())
-                            .max(Duration::from_millis(1))
-                    })
-                    .unwrap_or(Duration::from_millis(1)),
-            )
-        };
-        let hold = hold_deadline(&shared, conn_id).map(|deadline| {
-            deadline
-                .saturating_duration_since(Instant::now())
-                .max(Duration::from_millis(1))
-        });
-        let idle = if handshaked && hold.is_none() {
-            Some(
-                last_activity
-                    .checked_add(NEGOTIATED_IDLE)
-                    .map(|deadline| {
-                        deadline
-                            .saturating_duration_since(Instant::now())
-                            .max(Duration::from_millis(1))
-                    })
-                    .unwrap_or(Duration::from_millis(1)),
-            )
-        } else {
-            None
-        };
-        let timeout = [handshake, hold, idle].into_iter().flatten().min();
+        // completed `hello`, never renewed per read, so idle connections
+        // cannot hold the four slots forever. A hold's deadline still wins when it is sooner.
+        let now = Instant::now();
+        let timeout = deadlines
+            .next_wake(now, hold())
+            .map(|at| wait_until(at, now));
         if stream.set_read_timeout(timeout).is_err() {
             break;
         }
         // Deadline enforcement must not depend on the traffic going quiet:
         // a client that streams frames keeps the read succeeding forever,
         // so the deadlines are evaluated here every turn, not only in the
-        // timeout arm.
-        if handshake_expired(handshaked, connected_at.elapsed()) {
-            break;
-        }
-        if hold_deadline(&shared, conn_id).is_some_and(|deadline| deadline <= Instant::now()) {
-            expire_stuck_keys(&shared, &connection, conn_id);
-        }
-        // The idle window is traffic-gated like the others (a client
-        // streaming frames keeps the reads succeeding; only silence
+        // timeout arm. The idle window is traffic-gated like the others (a
+        // client streaming frames keeps the reads succeeding; only silence
         // closes it).
-        if handshaked
-            && hold_deadline(&shared, conn_id).is_none()
-            && last_activity.elapsed() >= NEGOTIATED_IDLE
-        {
+        if deadlines.enforce(Site::Turn, Instant::now(), hold, expire) == Verdict::Drop {
             break;
         }
         // The frame cap, enforced per chunk: a newline-free stream must not
@@ -220,26 +151,14 @@ fn handle_client(
                 // negotiated-idle window closing — same release path.
                 // Otherwise this is the hold cap's wakeup: lift what is
                 // due and keep waiting for the rest of the line.
-                if handshake_expired(handshaked, connected_at.elapsed()) {
+                if deadlines.enforce(Site::Woken, Instant::now(), hold, expire) == Verdict::Drop {
                     break;
                 }
-                // Being handshaked and holdless is not enough: the read
-                // deadline was computed before the loop-top hold expiry,
-                // so a claim that vanished in between (cap, or another
-                // client's install draining it) leaves a stale past-due
-                // timeout. Only the real idle window closes the connection.
-                if handshaked
-                    && hold_deadline(&shared, conn_id).is_none()
-                    && last_activity.elapsed() >= NEGOTIATED_IDLE
-                {
-                    break;
-                }
-                expire_stuck_keys(&shared, &connection, conn_id);
                 continue;
             }
             Err(_) => break,
         };
-        last_activity = Instant::now();
+        deadlines.traffic(Instant::now());
         pending.extend_from_slice(&chunk[..read]);
         // Dispatch every complete line the buffer now holds; the tail
         // without its newline stays for the next chunk.
@@ -258,11 +177,8 @@ fn handle_client(
             // paced slow enough to cross the window, and its late hello
             // must not complete. Breaking here drops the rest of the
             // buffer; the loop-top check finishes dropping the connection.
-            if handshake_expired(handshaked, connected_at.elapsed()) {
+            if deadlines.enforce(Site::BetweenLines, Instant::now(), hold, expire) == Verdict::Drop {
                 break;
-            }
-            if hold_deadline(&shared, conn_id).is_some_and(|deadline| deadline <= Instant::now()) {
-                expire_stuck_keys(&shared, &connection, conn_id);
             }
             let mut line_bytes = pending.drain(..=nl).collect::<Vec<u8>>();
             line_bytes.pop(); // the newline itself
@@ -278,9 +194,7 @@ fn handle_client(
                 // Even this answers one line: the reply-per-command
                 // invariant has no silent case, and the panel's correlation
                 // queue pops on it.
-                if !out.write_line("err empty",
-                    reply_bound(handshaked, connected_at.elapsed()))
-                {
+                if !out.write_line("err empty", deadlines.reply_bound(Instant::now())) {
                     write_dead = true;
                     break;
                 }
@@ -297,13 +211,14 @@ fn handle_client(
                 // Set once, never cleared: a later hello naming another
                 // version is a protocol confusion, not a re-negotiation.
                 let (reply, negotiated) = negotiate(version, hello, ready);
-                if !out.write_line(&reply,
-                    reply_bound(handshaked, connected_at.elapsed()))
-                {
+                if !out.write_line(&reply, deadlines.reply_bound(Instant::now())) {
                     write_dead = true;
                     break;
                 }
                 version = negotiated;
+                if version.is_some() {
+                    deadlines.negotiated();
+                }
                 continue;
             }
             // Protocol negotiation is a gate, not a suggestion: until this
@@ -313,27 +228,21 @@ fn handle_client(
             // or keymaps — executes. A client that never negotiates gets
             // its slot's five seconds and one refusal per line.
             if !handshaked {
-                if !out.write_line("err hello first",
-                    reply_bound(handshaked, connected_at.elapsed()))
-                {
+                if !out.write_line("err hello first", deadlines.reply_bound(Instant::now())) {
                     write_dead = true;
                     break;
                 }
                 continue;
             }
             if line == "ping" {
-                if !out.write_line("pong",
-                    reply_bound(handshaked, connected_at.elapsed()))
-                {
+                if !out.write_line("pong", deadlines.reply_bound(Instant::now())) {
                     write_dead = true;
                     break;
                 }
                 continue;
             }
             if line == "keyboards" {
-                if !out.write_line(&startup_keyboard_reply(),
-                    reply_bound(handshaked, connected_at.elapsed()))
-                {
+                if !out.write_line(&startup_keyboard_reply(), deadlines.reply_bound(Instant::now())) {
                     write_dead = true;
                     break;
                 }
@@ -385,11 +294,7 @@ fn handle_client(
                         })
                         .is_ok();
                     if spawned {
-                        wait_serving_holds(
-                            &rx,
-                            || hold_deadline(&shared, conn_id),
-                            || expire_stuck_keys(&shared, &connection, conn_id),
-                        )
+                        wait_serving_holds(&rx, hold, expire)
                     } else {
                         SeatError::Unreachable.reply()
                     }
@@ -399,9 +304,7 @@ fn handle_client(
                     None => "err unknown command".to_string(),
                 },
             };
-            if !out.write_line(&reply,
-                reply_bound(handshaked, connected_at.elapsed()))
-            {
+            if !out.write_line(&reply, deadlines.reply_bound(Instant::now())) {
                 write_dead = true;
                 break;
             }
@@ -463,8 +366,7 @@ pub(crate) fn wait_serving_holds(
         let answer = match deadline() {
             None => reply.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(at) => reply.recv_timeout(
-                at.saturating_duration_since(Instant::now())
-                    .max(Duration::from_millis(1)),
+                wait_until(at, Instant::now()),
             ),
         };
         match answer {
@@ -474,32 +376,5 @@ pub(crate) fn wait_serving_holds(
             // still owed, and it is a refusal.
             Err(RecvTimeoutError::Disconnected) => return SeatError::Unreachable.reply(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_handshake_window_is_absolute_under_traffic() {
-        // Continuous frames never pause the read, so the window is checked
-        // per iteration — a connection that streams without a hello is
-        // dropped once the window wears out, not only when it goes quiet.
-        assert!(handshake_expired(false, Duration::from_secs(5)));
-        assert!(handshake_expired(false, Duration::from_secs(600)));
-        assert!(!handshake_expired(false, Duration::from_secs(4)));
-        assert!(!handshake_expired(true, Duration::from_secs(600)));
-    }
-
-    #[test]
-    fn reply_writes_are_bounded_by_the_remaining_handshake_window() {
-        // Handshaked, the fixed write bound stands. Inside the window the
-        // write gets only what is left of it; past the window, nothing —
-        // a parked write must not carry a late hello home.
-        assert_eq!(reply_bound(true, Duration::from_secs(600)), WRITE_BOUND);
-        assert_eq!(reply_bound(false, Duration::from_secs(1)), Duration::from_secs(4));
-        assert!(reply_bound(false, Duration::from_secs(6)).is_zero());
-        assert_eq!(reply_bound(false, Duration::ZERO), HANDSHAKE_WINDOW);
     }
 }
