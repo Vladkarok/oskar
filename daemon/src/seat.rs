@@ -3,10 +3,10 @@
 //! verbs (`SeatBackend`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
-use crate::custody::{Custody, SHARE_BOUND};
+use crate::custody::{Custody, IO_BOUND, SHARE_BOUND};
 
 /// Takes the runtime directory for this process and returns the control
 /// socket's path, before anything is written there.
@@ -339,10 +339,9 @@ pub(crate) trait EventSink: Send + Sync {
 /// a wedged compositor stalls the asking connection, never a keystroke.
 pub(crate) trait SeatBackend: Send + Sync {
     fn keyboards(&self) -> Result<Vec<Keyboard>, SeatError>;
-    /// The compositor's `kb_file` setting, empty when unset.
-    fn kb_file(&self) -> Result<String, SeatError>;
-    /// `kb_file`, answered by `deadline`.
-    fn kb_file_by(&self, deadline: Instant) -> Result<String, SeatError>;
+    /// The compositor's `kb_file` setting, empty when unset, answered by
+    /// `deadline`: a read that runs out of time is `TimedOut`.
+    fn kb_file(&self, deadline: Instant) -> Result<String, SeatError>;
     fn switch_group(&self, device: &str, group: u32) -> Result<(), SeatError>;
     /// Sets the compositor's `kb_file` to `value` (empty clears it), without
     /// verifying: `Ok` is the compositor accepting the request.
@@ -355,13 +354,34 @@ pub(crate) trait SeatBackend: Send + Sync {
         deadline: Instant,
         stopping: &dyn Fn() -> bool,
     ) -> Result<(), SeatError>;
-    /// The gate every change to this compositor's `kb_file` runs under, so a
-    /// `share` from one connection never interleaves with another's, or with
-    /// the restore on shutdown. One per compositor, not per process.
-    fn kb_file_gate(&self) -> &Mutex<()>;
+    /// Takes the gate every change to this compositor's `kb_file` runs
+    /// under, so a `share` from one connection never interleaves with
+    /// another's, or with the restore on shutdown. One per compositor, not
+    /// per process. Waits for it until `deadline` (`gate_by`); `None` when
+    /// it is still held then.
+    fn lock_kb_file(&self, deadline: Instant) -> Option<KbFileGuard<'_>>;
     /// Starts delivering events to `sink` on threads of the backend's own.
     /// Their failure ends the events, never the helper.
     fn watch(self: std::sync::Arc<Self>, sink: std::sync::Arc<dyn EventSink>);
+}
+
+/// Held while a change to the compositor's `kb_file` runs.
+pub(crate) type KbFileGuard<'a> = MutexGuard<'a, ()>;
+
+/// Waits for `gate` until `deadline`, polling: a backend's `lock_kb_file`.
+pub(crate) fn gate_by(gate: &Mutex<()>, deadline: Instant) -> Option<KbFileGuard<'_>> {
+    loop {
+        match gate.try_lock() {
+            Ok(guard) => return Some(guard),
+            // A panicked holder changed nothing this waiter relies on: the
+            // gate orders writes, it guards no data.
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    }
 }
 
 /// xkb's human names for layout codes, the table the panel labels with.
@@ -461,8 +481,12 @@ pub(crate) fn seat_reply(backend: Option<&dyn SeatBackend>, observe: &dyn Fn(&st
         Ok(keyboards) => keyboards,
         Err(error) => return error.reply(),
     };
-    let kb_file = match backend.kb_file() {
+    // The seat verb has no timeout reply of its own (`TimedOut` answers as
+    // the share's): a read that ran out of time is a compositor that did
+    // not answer.
+    let kb_file = match backend.kb_file(Instant::now() + IO_BOUND) {
         Ok(kb_file) => kb_file,
+        Err(SeatError::TimedOut) => return SeatError::Unreachable.reply(),
         Err(error) => return error.reply(),
     };
     observe(&kb_file);
@@ -610,8 +634,204 @@ fn event_node_named(mut bytes: &[u8]) -> bool {
     named
 }
 
+/// A `SeatBackend` played from a script rather than a compositor, for the
+/// orchestration written against the trait: custody's share and restore,
+/// and the seat verbs. It holds one `kb_file` value, answers each write
+/// per value, can be slowed per call, and records every call in order.
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::*;
+
+    /// One request the fake answered, in the order it was asked.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) enum Call {
+        Read,
+        Write(String),
+    }
+
+    /// How a write of one value is answered instead of being applied.
+    pub(crate) enum Answer {
+        /// Refused in the compositor's words; nothing changes.
+        Refuse(&'static str),
+        /// Accepted, and the setting is left empty instead.
+        Drop,
+    }
+
+    type ByValue = Box<dyn Fn(&str) -> Option<Answer> + Send + Sync>;
+    type ByCall = Box<dyn Fn(usize, &Call) -> Duration + Send + Sync>;
+
+    pub(crate) struct ScriptedSeat {
+        keyboards: Result<Vec<Keyboard>, SeatError>,
+        held: Mutex<String>,
+        read_error: Option<SeatError>,
+        answer: ByValue,
+        delay: ByCall,
+        stop_after: Option<usize>,
+        calls: Mutex<Vec<Call>>,
+        gate: Mutex<()>,
+    }
+
+    impl ScriptedSeat {
+        /// A compositor whose `kb_file` is `value`, applying every write.
+        pub(crate) fn holding(value: &str) -> Self {
+            ScriptedSeat {
+                keyboards: Ok(Vec::new()),
+                held: Mutex::new(value.to_string()),
+                read_error: None,
+                answer: Box::new(|_| None),
+                delay: Box::new(|_, _| Duration::ZERO),
+                stop_after: None,
+                calls: Mutex::new(Vec::new()),
+                gate: Mutex::new(()),
+            }
+        }
+
+        pub(crate) fn with_keyboards(mut self, keyboards: Result<Vec<Keyboard>, SeatError>) -> Self {
+            self.keyboards = keyboards;
+            self
+        }
+
+        /// Every `kb_file` read answers `error`.
+        pub(crate) fn failing_reads(mut self, error: SeatError) -> Self {
+            self.read_error = Some(error);
+            self
+        }
+
+        /// Writes `answer` names are answered so; the rest are applied.
+        pub(crate) fn answering(
+            mut self,
+            answer: impl Fn(&str) -> Option<Answer> + Send + Sync + 'static,
+        ) -> Self {
+            self.answer = Box::new(answer);
+            self
+        }
+
+        /// The call at each index (counted from zero) takes `delay` before
+        /// it answers; one that answers past its deadline is `TimedOut`.
+        pub(crate) fn delaying(
+            mut self,
+            delay: impl Fn(usize, &Call) -> Duration + Send + Sync + 'static,
+        ) -> Self {
+            self.delay = Box::new(delay);
+            self
+        }
+
+        /// `stopped` turns true once `calls` calls have been made: a
+        /// shutdown that begins right after that call.
+        pub(crate) fn stopping_after(mut self, calls: usize) -> Self {
+            self.stop_after = Some(calls);
+            self
+        }
+
+        pub(crate) fn stopped(&self) -> bool {
+            self.stop_after
+                .is_some_and(|after| self.calls.lock().unwrap().len() >= after)
+        }
+
+        /// What the compositor holds now.
+        pub(crate) fn held(&self) -> String {
+            self.held.lock().unwrap().clone()
+        }
+
+        pub(crate) fn calls(&self) -> Vec<Call> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        /// Every value written, in order, whether or not it was applied.
+        pub(crate) fn writes(&self) -> Vec<String> {
+            self.calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Write(value) => Some(value),
+                    Call::Read => None,
+                })
+                .collect()
+        }
+
+        /// Records `call` and waits out its delay.
+        fn answer_after(&self, call: Call) {
+            let index = {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(call.clone());
+                calls.len() - 1
+            };
+            std::thread::sleep((self.delay)(index, &call));
+        }
+    }
+
+    impl SeatBackend for ScriptedSeat {
+        fn keyboards(&self) -> Result<Vec<Keyboard>, SeatError> {
+            self.keyboards.clone()
+        }
+
+        fn kb_file(&self, deadline: Instant) -> Result<String, SeatError> {
+            self.answer_after(Call::Read);
+            if Instant::now() >= deadline {
+                return Err(SeatError::TimedOut);
+            }
+            match &self.read_error {
+                Some(error) => Err(error.clone()),
+                None => Ok(self.held()),
+            }
+        }
+
+        fn switch_group(&self, device: &str, _group: u32) -> Result<(), SeatError> {
+            if device == "kbd" {
+                Ok(())
+            } else {
+                Err(SeatError::Refused("device not found".into()))
+            }
+        }
+
+        /// The write lands even when its answer comes too late, as a
+        /// compositor's does.
+        fn write_kb_file(&self, value: &str, deadline: Instant) -> Result<(), SeatError> {
+            self.answer_after(Call::Write(value.to_string()));
+            let applied = match (self.answer)(value) {
+                Some(Answer::Refuse(why)) => Err(SeatError::Refused(why.to_string())),
+                Some(Answer::Drop) => {
+                    self.held.lock().unwrap().clear();
+                    Ok(())
+                }
+                None => {
+                    *self.held.lock().unwrap() = value.to_string();
+                    Ok(())
+                }
+            };
+            if Instant::now() >= deadline {
+                return Err(SeatError::TimedOut);
+            }
+            applied
+        }
+
+        /// One read-back: the fake applies a write at once.
+        fn confirm_kb_file(
+            &self,
+            value: &str,
+            deadline: Instant,
+            stopping: &dyn Fn() -> bool,
+        ) -> Result<(), SeatError> {
+            if stopping() {
+                return Err(SeatError::ShuttingDown);
+            }
+            if self.kb_file(deadline)? == value {
+                Ok(())
+            } else {
+                Err(SeatError::NotApplied)
+            }
+        }
+
+        fn lock_kb_file(&self, deadline: Instant) -> Option<KbFileGuard<'_>> {
+            gate_by(&self.gate, deadline)
+        }
+
+        fn watch(self: std::sync::Arc<Self>, _sink: std::sync::Arc<dyn EventSink>) {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fake::ScriptedSeat;
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
@@ -683,57 +903,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(elsewhere);
     }
 
-    struct FakeSeat {
-        keyboards: Result<Vec<Keyboard>, SeatError>,
-        kb_file: Result<String, SeatError>,
-        shared: std::sync::Mutex<Vec<String>>,
-        gate: Mutex<()>,
-    }
-
-    impl SeatBackend for FakeSeat {
-        fn keyboards(&self) -> Result<Vec<Keyboard>, SeatError> {
-            self.keyboards.clone()
-        }
-        fn kb_file(&self) -> Result<String, SeatError> {
-            self.kb_file.clone()
-        }
-        fn switch_group(&self, device: &str, _group: u32) -> Result<(), SeatError> {
-            if device == "kbd" {
-                Ok(())
-            } else {
-                Err(SeatError::Refused("device not found".into()))
-            }
-        }
-        fn kb_file_by(&self, _deadline: Instant) -> Result<String, SeatError> {
-            self.kb_file.clone()
-        }
-        fn write_kb_file(&self, value: &str, _deadline: Instant) -> Result<(), SeatError> {
-            self.shared.lock().unwrap().push(value.to_string());
-            Ok(())
-        }
-        fn confirm_kb_file(
-            &self,
-            _value: &str,
-            _deadline: Instant,
-            _stopping: &dyn Fn() -> bool,
-        ) -> Result<(), SeatError> {
-            Ok(())
-        }
-        fn kb_file_gate(&self) -> &Mutex<()> {
-            &self.gate
-        }
-        fn watch(self: std::sync::Arc<Self>, _sink: std::sync::Arc<dyn EventSink>) {}
-    }
-
-    fn fake(keyboards: Result<Vec<Keyboard>, SeatError>, kb_file: Result<String, SeatError>) -> FakeSeat {
-        FakeSeat {
-            keyboards,
-            kb_file,
-            shared: std::sync::Mutex::new(Vec::new()),
-            gate: Mutex::new(()),
-        }
-    }
-
     #[test]
     fn the_seat_reply_is_one_line_of_json_the_panel_reads_unchanged() {
         let keyboards = vec![
@@ -798,14 +967,11 @@ mod tests {
         assert_eq!(switch_reply(None, "kbd", 1), "err no seat backend");
         assert_eq!(share_reply(None, &custody, None, &never), "err no seat backend");
 
-        let good = fake(
-            Ok(vec![Keyboard {
-                name: "kbd".into(),
-                layout: "us".into(),
-                ..Keyboard::default()
-            }]),
-            Ok(String::new()),
-        );
+        let good = ScriptedSeat::holding("").with_keyboards(Ok(vec![Keyboard {
+            name: "kbd".into(),
+            layout: "us".into(),
+            ..Keyboard::default()
+        }]));
         let seen = std::sync::Mutex::new(Vec::new());
         let reply = seat_reply(Some(&good), &|kb: &str| seen.lock().unwrap().push(kb.to_string()));
         assert_eq!(*seen.lock().unwrap(), [String::new()], "the kb_file read is observed");
@@ -818,10 +984,14 @@ mod tests {
         );
 
         // A failed read of either half is an error, never a partial answer.
-        let blind = fake(Err(SeatError::Unreadable), Ok(String::new()));
+        let blind = ScriptedSeat::holding("").with_keyboards(Err(SeatError::Unreadable));
         assert_eq!(seat_reply(Some(&blind), &ignore), "err seat unreadable");
-        let no_kb_file = fake(Ok(vec![]), Err(SeatError::Unreachable));
+        let no_kb_file = ScriptedSeat::holding("").failing_reads(SeatError::Unreachable);
         assert_eq!(seat_reply(Some(&no_kb_file), &ignore), "err seat unreachable");
+        // A kb_file read that ran out of time is a compositor that did not
+        // answer, never the share's timeout.
+        let silent = ScriptedSeat::holding("").failing_reads(SeatError::TimedOut);
+        assert_eq!(seat_reply(Some(&silent), &ignore), "err seat unreachable");
 
         // share: a relative path is refused before the compositor is asked;
         // an absolute one goes through whether or not the helper's own
@@ -838,7 +1008,7 @@ mod tests {
         );
         assert_eq!(share_reply(Some(&good), &custody, None, &never), "ok");
         assert_eq!(
-            *good.shared.lock().unwrap(),
+            good.writes(),
             ["/tmp/only-the-compositor-sees-this.xkb".to_string(), String::new()]
         );
         // Once shutdown has begun nothing more changes the compositor.
@@ -846,7 +1016,7 @@ mod tests {
             share_reply(Some(&good), &custody, None, &|| true),
             "err shutting down"
         );
-        assert_eq!(good.shared.lock().unwrap().len(), 2);
+        assert_eq!(good.writes().len(), 2);
     }
 
     #[test]

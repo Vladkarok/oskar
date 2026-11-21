@@ -330,14 +330,14 @@ impl Custody {
         deadline: Instant,
         stopping: &dyn Fn() -> bool,
     ) -> Result<(), SeatError> {
-        let Some(_gate) = gate_by(backend.kb_file_gate(), deadline) else {
+        let Some(_gate) = backend.lock_kb_file(deadline) else {
             return Err(SeatError::TimedOut);
         };
         if stopping() {
             return Err(SeatError::ShuttingDown);
         }
         let wanted = path.unwrap_or("");
-        let current = backend.kb_file_by(deadline)?;
+        let current = backend.kb_file(deadline)?;
         self.observe(&current);
         let captured = self.capture(&current);
         let taking_over = self.own.is_published(wanted);
@@ -428,11 +428,10 @@ impl Custody {
     /// Bounded as the invariant below states: the gate wait, one read and
     /// the put-back, each on its own budget.
     pub(crate) fn restore_on_shutdown(&self, backend: &dyn SeatBackend) -> ShutdownRestore {
-        let Some(_gate) = gate_by(backend.kb_file_gate(), Instant::now() + SHUTDOWN_GATE_WAIT)
-        else {
+        let Some(_gate) = backend.lock_kb_file(Instant::now() + SHUTDOWN_GATE_WAIT) else {
             return ShutdownRestore::Failed(SeatError::TimedOut);
         };
-        let current = match backend.kb_file_by(Instant::now() + IO_BOUND) {
+        let current = match backend.kb_file(Instant::now() + IO_BOUND) {
             Ok(current) => current,
             Err(error) => return ShutdownRestore::Failed(error),
         };
@@ -517,21 +516,6 @@ impl Advice<'_> {
     }
 }
 
-fn gate_by(gate: &Mutex<()>, deadline: Instant) -> Option<std::sync::MutexGuard<'_, ()>> {
-    loop {
-        match gate.try_lock() {
-            Ok(guard) => return Some(guard),
-            // A panicked holder changed nothing this waiter relies on: the
-            // gate orders writes, it guards no data.
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        }
-    }
-}
-
 // The time bounds, as one invariant. Every compositor request is bounded by
 // IO_BOUND on its own.
 //
@@ -575,6 +559,7 @@ fn put_back(backend: &dyn SeatBackend, value: &str) -> Result<(), SeatError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::seat::fake::{Answer, Call, ScriptedSeat};
 
     /// A custody over a scratch directory, never the live session's, with
     /// the recovery record as given.
@@ -794,6 +779,241 @@ mod tests {
     fn a_relative_record_restores_as_a_clear() {
         let (custody, dir) = scratch("relative", Some("keymaps/mine.xkb"));
         assert_eq!(custody.shutdown_value(), "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The bounds' invariant above: the put-back fits a write and a
+    /// read-back; the shutdown waits out a share's last step and put-back,
+    /// and the whole restore fits the exit watchdog, which fits systemd's
+    /// default stop timeout (the unit sets none). The hold cap is not in
+    /// this sum: the connection keeps it while a seat verb runs (see
+    /// hyprland.rs, a_held_key_is_lifted_at_the_cap_while_a_share_hangs).
+    #[test]
+    fn the_restore_bounds_fit_inside_each_other() {
+        assert!(PUT_BACK_BOUND >= IO_BOUND * 2);
+        assert!(SHUTDOWN_GATE_WAIT >= IO_BOUND + PUT_BACK_BOUND);
+        assert!(SHUTDOWN_GATE_WAIT + IO_BOUND + PUT_BACK_BOUND < crate::EXIT_WATCHDOG);
+        assert!(crate::EXIT_WATCHDOG < Duration::from_secs(90));
+        let unit = include_str!("../../systemd/oskar.service");
+        assert!(!unit.contains("TimeoutStopSec"), "a stop timeout in the unit must be checked here");
+    }
+
+    const CUSTOM: &str = "/home/u/custom.xkb";
+
+    fn share(seat: &ScriptedSeat, custody: &Custody, path: Option<&str>) -> Result<(), SeatError> {
+        custody.share(seat, path, Instant::now() + SHARE_BOUND, &|| false)
+    }
+
+    fn gate_is_free(seat: &ScriptedSeat) -> bool {
+        seat.lock_kb_file(Instant::now()).is_some()
+    }
+
+    /// A share captures, sets and reads back; a change to a different
+    /// value never passes through an empty kb_file, and the same value
+    /// again (a republish) is cleared first so the compositor re-reads it.
+    #[test]
+    fn a_share_captures_then_sets_and_reads_back() {
+        let (custody, dir) = scratch("share-ok", None);
+        let ours = published(&custody);
+        let seat = ScriptedSeat::holding(CUSTOM);
+        assert_eq!(share(&seat, &custody, Some(&ours)), Ok(()));
+        assert_eq!(seat.held(), ours);
+        assert_eq!(seat.calls(), [Call::Read, Call::Write(ours.clone()), Call::Read]);
+
+        let seat = ScriptedSeat::holding(&ours);
+        assert_eq!(share(&seat, &custody, Some(&ours)), Ok(()));
+        assert_eq!(seat.writes(), ["", ours.as_str()]);
+
+        assert_eq!(share(&seat, &custody, None), Ok(()));
+        assert_eq!(seat.held(), "");
+        assert_eq!(seat.writes(), ["", ours.as_str(), ""]);
+        assert!(gate_is_free(&seat));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A share whose change does not land puts the captured value back,
+    /// and answers with the share's error, not the put-back's.
+    #[test]
+    fn a_failed_share_puts_the_captured_value_back() {
+        let (custody, dir) = scratch("share-fail", None);
+        let ours = published(&custody);
+        let target = ours.clone();
+        // Accepted but never held: the read-back decides.
+        let seat = ScriptedSeat::holding(CUSTOM)
+            .answering(move |value| (value == target).then_some(Answer::Drop));
+        assert_eq!(share(&seat, &custody, Some(&ours)), Err(SeatError::NotApplied));
+        assert_eq!(seat.held(), CUSTOM);
+        assert_eq!(seat.writes(), [ours.as_str(), CUSTOM]);
+
+        // A republish whose set is refused after the clear landed: the
+        // capture of the published keymap is the recorded user source, and
+        // that is what the compositor holds afterwards, never the empty
+        // value the clear left.
+        persist_user_source(custody.own().dir(), Some(CUSTOM)).unwrap();
+        let target = ours.clone();
+        let seat = ScriptedSeat::holding(&ours)
+            .answering(move |value| (value == target).then_some(Answer::Refuse("error: busy")));
+        assert_eq!(
+            share(&seat, &custody, Some(&ours)),
+            Err(SeatError::Refused("error: busy".into()))
+        );
+        assert_eq!(seat.held(), CUSTOM);
+        assert_eq!(seat.writes(), ["", ours.as_str(), CUSTOM]);
+
+        // The put-back refused too: the share's own error is the answer.
+        let seat = ScriptedSeat::holding(CUSTOM).answering(|_| Some(Answer::Refuse("error: no")));
+        assert_eq!(
+            share(&seat, &custody, Some(&ours)),
+            Err(SeatError::Refused("error: no".into()))
+        );
+        assert_eq!(seat.writes(), [ours.as_str(), CUSTOM]);
+        assert!(gate_is_free(&seat));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Shutdown beginning after any one call of a republish (read, clear,
+    /// set) ends the share there: nothing changed is left alone, anything
+    /// changed is put back to the capture, and the gate is free for the
+    /// restore. A stop after the read-back is too late to matter.
+    #[test]
+    fn a_share_sees_shutdown_between_every_step() {
+        let (custody, dir) = scratch("share-stop", Some(CUSTOM));
+        let ours = published(&custody);
+        let o = ours.as_str();
+        // (stop after this many calls, the answer, what is held, the writes)
+        type Case<'a> = (usize, Result<(), SeatError>, &'a str, Vec<&'a str>);
+        let cases: [Case; 5] = [
+            (0, Err(SeatError::ShuttingDown), o, vec![]),
+            (1, Err(SeatError::ShuttingDown), o, vec![]),
+            (2, Err(SeatError::ShuttingDown), CUSTOM, vec!["", CUSTOM]),
+            (3, Err(SeatError::ShuttingDown), CUSTOM, vec!["", o, CUSTOM]),
+            (4, Ok(()), o, vec!["", o]),
+        ];
+        for (after, answer, held, writes) in cases {
+            let seat = ScriptedSeat::holding(&ours).stopping_after(after);
+            assert_eq!(
+                custody.share(&seat, Some(&ours), Instant::now() + SHARE_BOUND, &|| seat.stopped()),
+                answer,
+                "stop after call {after}"
+            );
+            assert_eq!(seat.held(), held, "stop after call {after}");
+            assert_eq!(seat.writes(), writes, "stop after call {after}");
+            assert!(gate_is_free(&seat), "stop after call {after}");
+        }
+        // A stop seen before anything was asked asks nothing.
+        let seat = ScriptedSeat::holding(&ours).stopping_after(0);
+        let _ = custody.share(&seat, Some(&ours), Instant::now() + SHARE_BOUND, &|| seat.stopped());
+        assert_eq!(seat.calls(), []);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A relative kb_file cannot be put back faithfully, so the helper does
+    /// not take the compositor over from it: nothing is written. A share of
+    /// some other path still goes ahead, and when it fails nothing is put
+    /// back (the by-hand advice names the value instead).
+    #[test]
+    fn a_share_does_not_take_over_from_a_relative_kb_file() {
+        let (custody, dir) = scratch("share-relative", None);
+        let ours = published(&custody);
+        let seat = ScriptedSeat::holding("keymaps/mine.xkb");
+        assert_eq!(share(&seat, &custody, Some(&ours)), Err(SeatError::NotRestorable));
+        assert_eq!(seat.held(), "keymaps/mine.xkb");
+        assert_eq!(seat.calls(), [Call::Read]);
+
+        let seat = ScriptedSeat::holding("keymaps/mine.xkb")
+            .answering(|value| (value == "/x").then_some(Answer::Drop));
+        assert_eq!(share(&seat, &custody, Some("/x")), Err(SeatError::NotApplied));
+        assert_eq!(seat.writes(), ["/x"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On shutdown a compositor on the published keymap is put back to the
+    /// recorded source, or cleared without one; a kb_file that is not ours
+    /// is left as it is; a failed read is the restore failing.
+    #[test]
+    fn the_shutdown_restore_puts_back_only_our_kb_file() {
+        let (custody, dir) = scratch("down", Some(CUSTOM));
+        let ours = published(&custody);
+        let seat = ScriptedSeat::holding(&ours);
+        assert_eq!(custody.restore_on_shutdown(&seat), ShutdownRestore::Restored(CUSTOM.into()));
+        assert_eq!(seat.held(), CUSTOM);
+        assert_eq!(seat.calls(), [Call::Read, Call::Write(CUSTOM.into()), Call::Read]);
+
+        persist_user_source(custody.own().dir(), None).unwrap();
+        let seat = ScriptedSeat::holding(&ours);
+        assert_eq!(custody.restore_on_shutdown(&seat), ShutdownRestore::Restored(String::new()));
+        assert_eq!(seat.held(), "");
+
+        persist_user_source(custody.own().dir(), Some("keymaps/mine.xkb")).unwrap();
+        let seat = ScriptedSeat::holding(&ours);
+        assert_eq!(custody.restore_on_shutdown(&seat), ShutdownRestore::Restored(String::new()));
+
+        let seat = ScriptedSeat::holding("/home/u/other.xkb");
+        assert_eq!(custody.restore_on_shutdown(&seat), ShutdownRestore::NotOurs);
+        assert_eq!(seat.calls(), [Call::Read]);
+
+        let seat = ScriptedSeat::holding(&ours).failing_reads(SeatError::Unreachable);
+        assert_eq!(
+            custody.restore_on_shutdown(&seat),
+            ShutdownRestore::Failed(SeatError::Unreachable)
+        );
+        assert!(seat.writes().is_empty());
+
+        // The put-back refused: the restore failed, with the compositor's words.
+        let seat = ScriptedSeat::holding(&ours).answering(|_| Some(Answer::Refuse("error: no")));
+        assert_eq!(
+            custody.restore_on_shutdown(&seat),
+            ShutdownRestore::Failed(SeatError::Refused("error: no".into()))
+        );
+        assert!(gate_is_free(&seat));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One deadline covers the whole share, the gate wait included; the
+    /// put-back runs on its own budget whatever the share left of its own.
+    #[test]
+    fn a_share_out_of_time_answers_timed_out_and_still_puts_back() {
+        let (custody, dir) = scratch("share-time", None);
+        let ours = published(&custody);
+        let short = Duration::from_millis(100);
+
+        // Another change holds the gate past the deadline: nothing is asked.
+        let seat = ScriptedSeat::holding(CUSTOM);
+        let held = seat.lock_kb_file(Instant::now()).unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            custody.share(&seat, Some(&ours), started + short, &|| false),
+            Err(SeatError::TimedOut)
+        );
+        assert!(started.elapsed() >= short);
+        assert!(started.elapsed() < short + Duration::from_millis(500));
+        assert!(seat.calls().is_empty());
+        drop(held);
+
+        // The capture answers too late: nothing has changed, nothing is written.
+        let seat = ScriptedSeat::holding(CUSTOM).delaying(move |_, _| short * 2);
+        assert_eq!(
+            custody.share(&seat, Some(&ours), Instant::now() + short, &|| false),
+            Err(SeatError::TimedOut)
+        );
+        assert!(seat.writes().is_empty());
+
+        // The read-back answers past the share's deadline: the share is
+        // out of time, and the put-back after it is not.
+        let seat = ScriptedSeat::holding(CUSTOM)
+            .delaying(move |index, _| if index == 2 { short * 2 } else { Duration::ZERO });
+        assert_eq!(
+            custody.share(&seat, Some(&ours), Instant::now() + short, &|| false),
+            Err(SeatError::TimedOut)
+        );
+        assert_eq!(seat.held(), CUSTOM);
+        assert_eq!(seat.calls(), [
+            Call::Read,
+            Call::Write(ours.clone()),
+            Call::Read,
+            Call::Write(CUSTOM.into()),
+            Call::Read,
+        ]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
