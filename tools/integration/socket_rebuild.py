@@ -5,7 +5,7 @@ A restarted helper counts install generations from one again, so the
 generation the panel last shared with the compositor can repeat. The panel
 therefore zeroes its shared generation whenever it loses the helper — on a
 clean disconnect and on the watchdog's rebuild of a socket that still
-reports itself connected (SocketWatch.rebuildResets) — or the
+reports itself connected (ShareQueue.connectionReset) — or the
 once-per-generation share guard would skip the re-share and the compositor
 would keep compiling the dead helper's keymap.
 

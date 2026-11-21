@@ -72,20 +72,3 @@ function reconnectAction(state) {
         return "wait"
     return state.idle === true ? "ping" : "hello"
 }
-
-/// What the rebuild path resets beyond the socket object itself. The whole
-/// point of a rebuild is that the disconnect arm never runs — a socket
-/// that lies `connected` is why "rebuild" exists — so the disconnect arm's
-/// compositor-share-generation reset cannot be left to it: a restarted
-/// daemon counts its installs from one again, so the fresh connection's
-/// ack can repeat the generation the panel last shared; the
-/// once-per-generation guard would compare equal and skip a re-share of a
-/// file the compositor never saw from this daemon — and nothing else
-/// re-reads an unchanged path: two keymaps on the seat, silently.
-///
-/// The ledger lives beside the verdict that orders it so the decision and
-/// its resets cannot drift apart; the caller packs its properties in and
-/// assigns the returned fields back, the reconnectAction discipline.
-function rebuildResets(state) {
-    return { sharedKeymapGen: 0 }
-}

@@ -129,27 +129,6 @@ QtObject {
             }), "wait")
         })
 
-        // ---- the rebuild's own residuals ----
-        //
-        // The whole point of "rebuild" is that the disconnect arm never
-        // runs — the socket lies `connected`, which is why the object is
-        // torn down instead of waiting for a state change. Some of that
-        // arm's resets therefore cannot be left to it, and the ledger of
-        // what a rebuild resets belongs beside the verdict that orders
-        // it, here, where the suite can pin it.
-
-        T.test("a rebuild zeroes the compositor share generation", function () {
-            // The text-reply FIFO left with the typed delivery routes;
-            // the ledger's one remaining field is the share generation
-            // (see the module).
-            var resets = SocketWatch.rebuildResets({
-                sharedKeymapGen: 7
-            })
-            T.equal(resets.sharedKeymapGen, 0)
-            T.equal(SocketWatch.rebuildResets(null).sharedKeymapGen, 0)
-        })
-
-
         Qt.exit(T.report("socket watch"))
     }
 }

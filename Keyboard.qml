@@ -13,7 +13,6 @@ import "Config.js" as ConfigFile
 import "LayoutDevices.js" as LayoutDevices
 import "SettleGuard.js" as SettleGuard
 import "SeatMotion.js" as SeatMotion
-import "SocketWatch.js" as SocketWatch
 import "ChordAcks.js" as ChordAcks
 import "HelperReplies.js" as HelperReplies
 import "ShareQueue.js" as ShareQueue
@@ -531,8 +530,7 @@ Item {
         sendCommandUnchecked(configure)
     }
 
-    // The file the helper publishes its installed keymap to, and the
-    // generation this panel last pointed the compositor at.
+    // The file the helper publishes its installed keymap to.
     //
     // One keymap on the seat or two: with two, the compositor hands a focused
     // client whichever keyboard is active and the client's group resets on
@@ -542,10 +540,9 @@ Item {
     // compile the same keymap for every physical keyboard, and the swap has
     // nothing left to swap between.
     readonly property string publishedKeymap: "/oskar/keymap.xkb"
-    property int sharedKeymapGen: 0
-    // The share scheduler's state (ShareQueue.js): running/launched/wished
-    // live here, `sharedKeymapGen` above mirrors its.shared for the
-    // paths that predate the module.
+    // The share scheduler's state (ShareQueue.js): the run in flight, the
+    // wish, the retry ladder's rung, and `shared`, the generation this
+    // panel last pointed the compositor at (0: none).
     property var shareQueue: ShareQueue.initial()
     // The `kb_file` the USER configured, remembered across the moment this
     // panel replaces it with the published one. Without it the compositor's
@@ -568,9 +565,6 @@ Item {
     // missing file, but the user's setting is still theirs, and the
     // destruction restore puts that literal value back.
     property string userKeymapLiteral: ""
-    // Consecutive failed runs of the current share: the retry ladder's
-    // count, reset by a success, by giving up and by a new connection.
-    property int shareAttempts: 0
     function shareKeymapWithCompositor() {
         // The scheduler is pure (ShareQueue.js): a run is launched FOR a
         // generation, a newer generation mid-run only updates the wish,
@@ -579,7 +573,6 @@ Item {
         // nothing running and nothing retrying.
         var next = ShareQueue.acked(root.shareQueue, session.ackedGen)
         root.shareQueue = next.state
-        root.sharedKeymapGen = next.state.shared
         if (next.start) startShareRun()
     }
 
@@ -614,89 +607,40 @@ Item {
             root.shareQueue = ShareQueue.runAbandoned(root.shareQueue)
     }
 
-    /// The run's verdict. The generation is only recorded as shared once the
-    /// helper read it back — marking it before would let any failure (a
-    /// refusal, a compositor that reads back something else) go unnoticed
-    /// and unretried, leaving the seat carrying two keymaps for the rest of
-    /// the session.
+    /// The run's verdict. ShareQueue.verdict classifies the reply and owns
+    /// the retry ladder; this executes the action it names.
     function shareFinished(ok, reply) {
-        // A verdict for a run the scheduler no longer owns (a connection
-        // reset ended it) is a no-op, not a failed attempt restarting
-        // retries the reset already cancelled.
-        if (!root.shareQueue.running) {
-            root.shareAttempts = 0
-            return
+        var v = ShareQueue.verdict(root.shareQueue, ok, reply)
+        root.shareQueue = v.state
+        if (v.log) {
+            if (v.log.level === "error") console.error(v.log.text)
+            else if (v.log.level === "warn") console.warn(v.log.text)
+            else console.log(v.log.text)
         }
-        var done = ShareQueue.runFinished(root.shareQueue, ok)
-        root.shareQueue = done.state
-        root.sharedKeymapGen = done.state.shared
-        if (ok) {
-            root.shareAttempts = 0
-            // A pending newer generation is scheduled NOW: the newest map
-            // must never sit unshared with nothing running.
-            if (done.start) startShareRun()
-            return
-        }
-        if (reply === "err no seat backend") {
-            // No retry can grow a backend, and this helper keeps the one it
-            // started with: the run stays owned — no later generation
-            // launches another — until the connection reset clears the
-            // scheduler for a helper that may have one. No hint either: it
-            // is about a compositor that refuses, not one the helper cannot
-            // reach.
-            root.shareAttempts = 0
-            console.warn("[oskar] the published keymap is not shared: the"
-                + " helper has no seat backend")
-            return
-        }
-        if (reply === "err shutting down") {
-            // The helper is on its way out and has put the user's kb_file
-            // back itself; the connection reset that follows clears the
-            // scheduler for the helper that replaces it. No retry, no hint.
-            root.shareAttempts = 0
-            console.log("[oskar] the helper is shutting down; the share waits for the next one")
-            return
-        }
-        if (reply === "err user keymap not restorable") {
-            // The compositor carries a kb_file the helper could not put
-            // back, so it will not take it over: retrying cannot change
-            // that, and typing is unaffected (the helper's own device
-            // types). Said at once, where the user sees it.
-            root.shareAttempts = 0
-            root.shareQueue = ShareQueue.runAbandoned(root.shareQueue)
-            console.warn("[oskar] the published keymap is not shared: the"
-                + " compositor's kb_file is not an absolute path, and the helper"
-                + " would not be able to put it back")
-            keymapShareGivenUp()
-            return
-        }
-        // Retried, then said out loud, because a seat left with two keymaps
-        // is a defect the user will otherwise report as the layout switch
-        // being broken.
-        root.shareAttempts += 1
-        if (root.shareAttempts <= 5) {
+        switch (v.action) {
+        case "start":
+            startShareRun()
+            break
+        case "retry":
             shareRetry.restart()
-            return
+            break
+        case "giveUp":
+            keymapShareGivenUp()
+            break
         }
-        root.shareAttempts = 0
-        // The run is given up: release the scheduler's slot so the next
-        // acknowledged generation can launch (a fresh map may succeed
-        // where this one could not; the wish stays).
-        root.shareQueue = ShareQueue.runAbandoned(root.shareQueue)
-        console.error("[oskar] could not give the compositor the published"
-            + " keymap (" + reply + ", five attempts): the seat is"
-            + " carrying two keymaps and a client's layout group will"
-            + " reset on every focus change (decisions §35).")
-        // The journal line is for us; the user's symptom (layouts
-        // flipping on focus change) is one of the most visible
-        // misbehaviors the panel has, so the panel also owns saying
-        // so where the user can see it.
-        keymapShareGivenUp()
+    }
+
+    /// The helper connection ended: the scheduler forgets everything
+    /// (ShareQueue.connectionReset says why), and a pending retry must not
+    /// fire an unscheduled run.
+    function resetShare() {
+        root.shareQueue = ShareQueue.connectionReset(root.shareQueue)
+        shareRetry.stop()
     }
 
     Timer {
         id: shareRetry
-        interval: 400
+        interval: ShareQueue.RETRY_DELAY_MS
         repeat: false
         // Fires only after the previous run's verdict arrived — a run's
         // line is answered before its retry is armed — so no two runs are
@@ -788,7 +732,7 @@ Item {
     // found, so a relative spelling cannot be restored faithfully and is
     // left alone with a warning.
     Component.onDestruction: {
-        if (sharedKeymapGen === 0) return
+        if (root.shareQueue.shared === 0) return
         var source = String((userKeymapObserved ? userKeymapLiteral : userKeymapFile) || "")
         if (source !== "" && source.charAt(0) !== "/") {
             console.warn("[oskar] cannot restore a relative kb_file:", source)
@@ -977,9 +921,8 @@ Item {
             }
             userKeymapFile = kbFile
             xkbFile = kbFile
-            if (root.sharedKeymapGen !== 0) {
+            if (root.shareQueue.shared !== 0) {
                 root.shareQueue = ShareQueue.displaced(root.shareQueue)
-                root.sharedKeymapGen = 0
                 shareKeymapWithCompositor()
             }
         }
@@ -1409,14 +1352,9 @@ Item {
                 HelperReplies.connectionLost(root.replyState()).actions)
             // A restarted helper counts its installs from one again,
             // so the generation this panel last shared can come round
-            // a second time and the once-per-generation guard would
-            // skip a keymap the compositor has never seen. The path
-            // does not change, so nothing would make it re-read the
-            // file either: two keymaps on the seat, silently.
-            root.sharedKeymapGen = 0
-            root.shareQueue = ShareQueue.initial()
-            root.shareAttempts = 0
-            shareRetry.stop()
+            // a second time: two keymaps on the seat, silently, unless
+            // the scheduler forgets it.
+            root.resetShare()
         }
 
         // HelperLink.rebuild() ran: the state resets the rebuild carried
@@ -1432,20 +1370,10 @@ Item {
             // FIFO and write into the dying socket.
             root.inputReady = false
             // A lying socket never runs the disconnect arm, so the
-            // rebuild carries that arm's one residual reset itself — the
-            // compositor share generation (a restarted daemon can repeat
-            // the stale one and the once-per-generation guard would skip a
-            // re-share). SocketWatch owns the ledger, pinned by its suite.
-            var resets = SocketWatch.rebuildResets({
-                sharedKeymapGen: root.sharedKeymapGen
-            })
-            root.sharedKeymapGen = resets.sharedKeymapGen
-            root.shareQueue = ShareQueue.initial()
-            // The scheduler's world died with the connection: a stale run's
-            // verdict must not read as the next run's, and a pending retry
-            // must not fire an unscheduled run.
-            root.shareAttempts = 0
-            shareRetry.stop()
+            // rebuild carries that arm's share reset itself (a restarted
+            // daemon can repeat the stale generation and the
+            // once-per-generation guard would skip a re-share).
+            root.resetShare()
             // A chord awaiting its final line's ack cannot be completed by a
             // helper that is being torn down: settle it as a cancellation, the
             // way every other failure path already does — and the ledger of
