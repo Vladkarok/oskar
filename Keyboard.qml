@@ -1076,8 +1076,9 @@ Item {
     // stopped.
     readonly property bool serviceConnected: daemonSocket ? daemonSocket.connected : false
     property bool serviceIncompatible: false
-    // Set by the panel's unit probe while the helper reads as stopped: the
-    // user unit is not installed at all (systemd LoadState not-found).
+    // IN from the panel's unit probe, asked while the helper reads as
+    // stopped: the user unit is not installed at all (systemd LoadState
+    // not-found).
     property bool serviceMissing: false
     // The header's helper/keymap kind. A
     // connected caps mismatch is unavailable, never the starting notice.

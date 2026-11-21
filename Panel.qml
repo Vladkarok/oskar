@@ -14,6 +14,7 @@ import "InputProfile.js" as InputProfile
 import "LanguageControl.js" as LanguageControl
 import "SettingsPlacement.js" as SettingsPlacement
 import "UiStrings.js" as UiStrings
+import "HintLine.js" as HintLine
 
 Item {
     id: root
@@ -923,125 +924,51 @@ Item {
         emojiPage.pasteIntoSearch(text)
     }
 
-    // The hint line's one state table. The newest
-    // answer to a click wins: a failure names itself here — text plus whether
-    // it draws in the accent colour — instead of a clear header, and hands the
-    // hint back when it recovers or auto-clears; the keymap failure, if one
-    // is also standing, re-shows then. One readonly property rather than a
-    // function re-invoked in every binding: the table is evaluated once per
-    // state change and the bar's bindings stay dumb mirrors of it, with each
-    // future state landing as one more arm here.
+    // The hint line's state (HintLine.js): the table that ranks the
+    // transient click answers over the helper lifecycle kind, the standing
+    // save-failure notice and the held starting notice. The panel owns the
+    // facts and the translation; the bar's bindings stay dumb mirrors of
+    // this one object ({text, accent, action}), evaluated once per state
+    // change.
     //
     // It lives on the panel root on purpose: QML resolves bare names only
     // against the component's root object, so the same table defined on the
     // drag bar would silently blank every hint binding that used it.
-    //
-    // The helper lifecycle states sit between the transient
-    // click answers and a clear header. Kind comes from the session
-    // (Keyboard.lifecycleKind): incompatible and stopped outrank a keymap
-    // mismatch because without a usable service nothing can type, but a
-    // connected mismatch is unavailable — never the starting notice.
-    // Ready is absent on purpose: the notice disappears
-    // once the handshake succeeds and the line stays empty. `action`
-    // carries the affordance the chips below draw:
-    // "retry" for a service that is not running, "update" for a protocol
-    // mismatch (Copy install command plus Retry).
-    readonly property var hintState: {
-        // The transients OVERLAY the base and carry its action through:
-        // a refusal flash or a clipboard notice must not mask the
-        // Retry/Update chips — the affordance the user was reaching for
-        // would otherwise vanish mid-click and return. The text
-        // flashes; the chip stays.
-        var base = hintBaseState()
-        // The queue-cap flash's flag lives in the delivery component
-        // (the structural split's step four); the hint table is still
-        // its one reader.
-        if (emojiDelivery.emojiPickRefused)
-            return { text: UiStrings.tr("hint.pickRefused", root.uiLang),
-                accent: true, action: base.action }
-        if (root.refusedHint !== "")
-            // The general transient channel (flashRefused): the newest
-            // refusal or one-shot notice, already translated by its
-            // caller.
-            return { text: root.refusedHint, accent: true, action: base.action }
-        if (root.clipboardContentGone)
-            return {
-                text: UiStrings.tr("hint.clipboardGone", root.uiLang),
-                accent: true,
-                action: base.action
-            }
-        return base
-    }
+    readonly property var hintLine: HintLine.state({
+        kind: keyboard.lifecycleKind,
+        saveFailed: root.saveFailedNotice,
+        startingElapsedMs: root.startingElapsedMs,
+        // The queue-cap flash's flag lives in the delivery component; it
+        // keeps its own timer and its own slot above the general flash.
+        pickRefused: emojiDelivery.emojiPickRefused,
+        // The general transient channel (flashRefused): the newest
+        // refusal or one-shot notice, already translated by its caller.
+        refusedText: root.refusedHint,
+        clipboardGone: root.clipboardContentGone
+    })
+    readonly property var hintState: ({
+        text: hintLine.id !== "" ? UiStrings.tr(hintLine.id, root.uiLang) : hintLine.text,
+        accent: hintLine.accent,
+        action: hintLine.action
+    })
 
-    // Everything the transients above may momentarily cover: the
-    // lifecycle states, the standing save-failure notice, or nothing.
-    function hintBaseState() {
-        if (keyboard.lifecycleKind === "incompatible")
-            return {
-                text: UiStrings.tr("hint.needsUpdate", root.uiLang),
-                accent: true,
-                action: "update"
-            }
-        if (keyboard.lifecycleKind === "missing")
-            return {
-                text: UiStrings.tr("hint.notInstalled", root.uiLang),
-                accent: true,
-                action: "install"
-            }
-        if (keyboard.lifecycleKind === "stopped")
-            return {
-                text: UiStrings.tr("hint.notRunning", root.uiLang),
-                accent: true,
-                action: "retry"
-            }
-        if (keyboard.lifecycleKind === "unavailable")
-            return {
-                text: UiStrings.tr("hint.keymapUnavailable", root.uiLang),
-                accent: true
-            }
-        if (root.saveFailedNotice)
-            // A save that cannot land must not lie: the controls already show the new value, the
-            // disk does not have it, and on the next shell start the
-            // setting is gone. The notice stands until a save lands —
-            // the sound row's "unavailable" precedent: a setting that
-            // cannot take effect is never silent.
-            return {
-                text: UiStrings.tr("hint.saveFailed", root.uiLang),
-                accent: true
-            }
-        if (keyboard.lifecycleKind === "starting" && root.startingNoticeDue)
-            return {
-                text: UiStrings.tr("hint.starting", root.uiLang),
-                accent: false
-            }
-        return {
-            text: "",
-            accent: false
-        }
-    }
-
-    // The starting notice answers a helper the panel is genuinely waiting on,
-    // which is a thing that takes a visible moment — a service ordered against
-    // graphical-session.target, a socket rebuilt after a drop. It is not the
-    // right answer to a state that resolves inside a couple of frames: a
-    // reconfigure that briefly closes the typing gate would otherwise paint
-    // the notice and take it away again, which reads as a glitch rather than
-    // as information. So the state has to hold before it is named. Falling out
-    // of it clears the delay immediately — a notice that outlived its state
-    // would be worse than a late one.
+    // The starting hold (HintLine.STARTING_HOLD_MS) is timed here and
+    // judged in HintLine.startingNoticeDue. Falling out of the starting
+    // state clears the elapsed time immediately — a notice that outlived
+    // its state would be worse than a late one.
     // Cleared when the STATE leaves, not when the timer stops. A one-shot
     // Timer sets `running` false immediately after `triggered`, so clearing on
-    // `runningChanged` undid the flag in the same turn that set it and the
+    // `runningChanged` undid the value in the same turn that set it and the
     // notice could never paint at all — the delay deleted the thing it was
     // meant to delay. Verified under Qt 6: the two handlers run back to back
-    // and the flag is true for zero frames.
+    // and the value is set for zero frames.
     readonly property bool helperStarting: keyboard.lifecycleKind === "starting"
-    property bool startingNoticeDue: false
-    onHelperStartingChanged: if (!helperStarting) startingNoticeDue = false
+    property int startingElapsedMs: 0
+    onHelperStartingChanged: if (!helperStarting) startingElapsedMs = 0
     Timer {
-        interval: 400
+        interval: HintLine.STARTING_HOLD_MS
         running: root.helperStarting
-        onTriggered: root.startingNoticeDue = true
+        onTriggered: root.startingElapsedMs = interval
     }
 
     // Cursor hiding is owned by CursorPolicy (CursorPolicy.qml
@@ -2097,10 +2024,14 @@ Item {
         command: ["bash", "-c",
             "[ \"$(systemctl --user show oskar.service -p LoadState --value)\" = not-found ]"]
         onExited: (exitCode, exitStatus) => {
-            keyboard.serviceMissing = exitCode === 0 && exitStatus === 0
-            root.unitKnownInstalled = !keyboard.serviceMissing
+            root.serviceMissing = exitCode === 0 && exitStatus === 0
+            root.unitKnownInstalled = !root.serviceMissing
         }
     }
+    // The unit probe's answer: the user unit is not installed at all
+    // (systemd LoadState not-found). The keyboard reads it IN, for its
+    // lifecycle kind.
+    property bool serviceMissing: false
     // Once the unit is known to exist, a stopped helper needs no more
     // probes until the next connection; only a missing unit keeps asking.
     property bool unitKnownInstalled: false
@@ -2123,7 +2054,7 @@ Item {
         target: keyboard
         function onServiceConnectedChanged() {
             if (keyboard.serviceConnected) {
-                keyboard.serviceMissing = false
+                root.serviceMissing = false
                 root.unitKnownInstalled = false
             }
         }
@@ -2802,6 +2733,9 @@ Item {
                 // an absent Omarchy font both land on the word, never a
                 // blank cap.
                 superMark: root.superMark
+                // Whether the helper's user unit exists at all: the
+                // panel's unit probe answers it, the lifecycle kind reads it.
+                serviceMissing: root.serviceMissing
                 // Dwell-to-type: the caps' rest-to-type
                 // behaviour and its delay, resolved override over default
                 // above and handed down as one voice — the keyboard owns
