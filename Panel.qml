@@ -15,6 +15,7 @@ import "LanguageControl.js" as LanguageControl
 import "SettingsPlacement.js" as SettingsPlacement
 import "UiStrings.js" as UiStrings
 import "HintLine.js" as HintLine
+import "ReadLane.js" as ReadLane
 
 Item {
     id: root
@@ -776,25 +777,19 @@ Item {
             root.customEditorField !== "")
     }
 
-    // A click that waited out the local read's kill window (the external
-    // audit's finding 9): the retired exit re-drives it with the very
-    // target the click captured.
-    property string localReadQueuedTarget: ""
-
     function startLocalClipboardRead(target) {
         // A kill from the previous read's watchdog may still be in flight:
-        // its late output is refused by sequence, but the Process object
-        // is not reusable until that exit lands (the probe's own rule).
+        // the Process object is not reusable until that exit lands. The
+        // click waits it out (the external audit's finding 9): the retired
+        // exit re-drives it with the very target the click captured.
         if (localClipboardRead.retiring) {
-            root.localReadQueuedTarget = target
+            localClipboardRead.request({ target: target })
             return
         }
         var started = ClipboardPaste.readStart(root.clipboardReadState, target)
         root.clipboardReadState = started.state
         if (started.action !== "read") return
-        localClipboardRead.seq = started.state.seq
-        localClipboardReadWatchdog.restart()
-        restartProcessGroup(localClipboardRead)
+        localClipboardRead.request({ seq: started.state.seq, target: target })
     }
 
     function finishLocalClipboardRead(seq, raw, exitCode) {
@@ -804,7 +799,6 @@ Item {
             currentPasteTarget())
         root.clipboardReadState = result.state
         if (result.action !== "insert") return
-        localClipboardReadWatchdog.stop()
         // The kind the click was allowed on can be stale by now: a read
         // that gives no text is the same visible refusal.
         var text = ClipboardPaste.localReadText(exitCode, raw)
@@ -831,28 +825,26 @@ Item {
     property bool clipboardRefreshQueued: false
 
     function refreshClipboardPreview() {
-        // The probe's own rule (the local read has had it since its
-        // audit): a kill is in flight — the Process object is not
-        // reusable until that exit lands, and retagging its seq now
-        // would let the DEAD run's exit apply stale clipboard bytes
-        // under the new sequence. Queue; the retired exit re-drives.
-        if (clipboardTypes.retiring) {
+        // A probe in flight is killed ONLY, and one whose kill is in flight
+        // is left to land (the external audit's finding 6): the Process
+        // is not reusable until the killed run's exit, and that run's
+        // bytes are never applied. The retired exit re-drives through the
+        // queue — the one flag the type and count probes share.
+        if (clipboardTypes.busy) {
             root.clipboardRefreshQueued = true
-            return
-        }
-        if (clipboardTypes.running) {
-            // Kill ONLY (the external audit's finding 6): re-arming
-            // inline raced the killed child's exit — the restart could be
-            // consumed as the retired one and the new-sequence probe
-            // never ran. The retired exit re-drives through the queue.
-            clipboardTypes.retiring = true
-            root.clipboardRefreshQueued = true
-            killProcessGroup(clipboardTypes)
+            clipboardTypes.retire()
             return
         }
         root.clipboardSeq += 1
-        clipboardTypes.seq = root.clipboardSeq
-        clipboardTypes.running = true
+        clipboardTypes.request(root.clipboardSeq)
+    }
+
+    // A retired type or count probe's exit: the refresh that waited the
+    // kill out runs now, with a fresh sequence and a reusable Process.
+    function redriveQueuedRefresh() {
+        if (!root.clipboardRefreshQueued) return
+        root.clipboardRefreshQueued = false
+        refreshClipboardPreview()
     }
 
     function applyClipboardTypes(text, seq, exitCode) {
@@ -868,19 +860,13 @@ Item {
         var step = ClipboardPaste.chipTypes(root.chip, kind)
         root.chip = step.state
         if (step.action !== "count") return
-        if (clipboardCount.retiring) {
-            root.clipboardRefreshQueued = true
-            return
-        }
-        if (clipboardCount.running) {
+        if (clipboardCount.busy) {
             // Kill only — the retired exit re-drives (finding 6).
-            clipboardCount.retiring = true
             root.clipboardRefreshQueued = true
-            killProcessGroup(clipboardCount)
+            clipboardCount.retire()
             return
         }
-        clipboardCount.seq = step.seq
-        clipboardCount.running = true
+        clipboardCount.request(step.seq)
     }
 
     // The peek: the one moment the chip reads the text — the pointer at
@@ -904,8 +890,7 @@ Item {
     // What a pick gets for its snapshot: permission to read the clipboard
     // once, at the pick, or the reason it gets none.
     function clipboardSnapshotPlan() {
-        var refreshing = clipboardTypes.running || clipboardTypes.retiring
-            || root.clipboardRefreshQueued
+        var refreshing = clipboardTypes.busy || root.clipboardRefreshQueued
         return ClipboardPaste.snapshotPlan(root.chip.kind, refreshing)
     }
 
@@ -1561,37 +1546,21 @@ Item {
         touchObserved = false
     }
 
-    // The R2 pipelines run as `setsid bash -c "wl-paste | head -c N"`, so
-    // the direct child is a session and process-group LEADER and
-    // cancellation must kill the whole group: killing only the shell
-    // leaves wl-paste and head orphaned with
-    // stdout still open, one stalled reader accumulating per attempt.
+    // The group kill for the reads still hosted here (the peek, and the
+    // emoji snapshot through EmojiDelivery): ReadLane.killCommand names
+    // the rule.
     function killProcessGroup(proc) {
-        var pid = Number(proc.processId)
-        if (pid > 0)
-            Quickshell.execDetached(["kill", "-9", "--", "-" + String(pid)])
-        else
-            proc.signal(9)
+        var kill = ReadLane.killCommand(proc.processId)
+        if (kill) Quickshell.execDetached(kill)
+        else proc.signal(9)
     }
 
-    function restartProcessGroup(proc) {
-        if (proc.running) {
-            killProcessGroup(proc)
-            proc.running = false
-        }
-        proc.running = true
-    }
-
-    // Panel-local clipboard read (colour field, emoji search — R2). The
-    // same force-kill contract as the probe below, by process group. The
-    // collector carries the bytes; a late streamFinished from a timed-out
-    // read is refused by the settled state machine before anything is
-    // inserted, and a stream that never ends is the watchdog's to close.
-    Process {
+    // Panel-local clipboard read (colour field, emoji search — R2). Bounded
+    // by process group like every read. A late output from a timed-out
+    // read is never delivered, and an answer the settled read machine no
+    // longer waits for inserts nothing.
+    BoundedRead {
         id: localClipboardRead
-        property int seq: 0
-        property bool didStart: false
-        property bool retiring: false
         // head caps the stream (the security audit): a malicious clipboard
         // owner cannot balloon the shell's memory through the collector —
         // SIGPIPE closes wl-paste past the bound. The shared reader
@@ -1599,44 +1568,23 @@ Item {
         // content a password manager marks secret is never read or kept
         // (exit 3, no bytes).
         command: ["setsid", "bash", "-c", ClipboardPaste.READ_SCRIPT]
-        stdout: StdioCollector { waitForEnd: true }
-        onStarted: didStart = true
-        // The collector's stream lands before exited; the read machine
-        // refuses an answer it no longer waits for.
-        onExited: function (exitCode) {
-            var text = localClipboardRead.stdout.text
-            root.freshCollector(localClipboardRead)
-            root.finishLocalClipboardRead(localClipboardRead.seq, text, exitCode)
-            localClipboardRead.didStart = false
-            localClipboardRead.retiring = false
-            if (root.localReadQueuedTarget !== "") {
-                var queued = root.localReadQueuedTarget
-                root.localReadQueuedTarget = ""
-                startLocalClipboardRead(queued)
-            }
-        }
-    }
-
-    Timer {
-        id: localClipboardReadWatchdog
-        interval: 500
-        repeat: false
-        onTriggered: () => {
+        timeoutMs: 500
+        // A read that never started is stopped and forgotten; only a
+        // started one has an exit to wait out.
+        killUnstarted: false
+        onAnswered: (tag, exitCode, text) =>
+            root.finishLocalClipboardRead(tag.seq, text, exitCode)
+        onRedrive: (tag) => root.startLocalClipboardRead(tag.target)
+        onTimedOut: (tag) => {
             var result = ClipboardPaste.readTimedOut(root.clipboardReadState,
-                localClipboardRead.seq,
-                currentPasteTarget())
+                tag.seq, currentPasteTarget())
             root.clipboardReadState = result.state
             if (result.action === "ignore") return
             if (result.action === "gone") root.markClipboardContentGone()
-            // Retire before stopping: the collector's late streamFinished
-            // is then refused by the settled state, and while that physical
-            // exit is pending another click cannot retag the Process with a
-            // newer sequence (the probe watchdog's own rule).
-            localClipboardRead.retiring = localClipboardRead.didStart
-            if (localClipboardRead.didStart && result.kill)
-                root.killProcessGroup(localClipboardRead)
-            else
-                localClipboardRead.running = false
+            // Retire: the late output is then never delivered, and while
+            // that physical exit is pending another click cannot reuse
+            // the Process.
+            localClipboardRead.retire()
         }
     }
 
@@ -1652,58 +1600,24 @@ Item {
         }
     }
 
-    Process {
+    // The type listing. A retired run's bytes describe a clipboard the seq
+    // has already moved past and are never applied.
+    BoundedRead {
         id: clipboardTypes
-        property int seq: 0
-        property bool retiring: false
         command: ["setsid", "bash", "-c", "wl-paste --list-types | head -c 4096"]
-        stdout: StdioCollector {
-            id: clipboardTypesOut
-            waitForEnd: true
-        }
-        onExited: function (exitCode) {
-            // A retired exit is the KILLED run's: its bytes describe a
-            // clipboard the seq has already moved past, and applying
-            // them would show a stale clipboard value.
-            var wasRetired = clipboardTypes.retiring
-            clipboardTypes.retiring = false
-            if (wasRetired) {
-                // The refresh that waited this kill out runs now, with a
-                // fresh sequence and a reusable Process.
-                if (root.clipboardRefreshQueued) {
-                    root.clipboardRefreshQueued = false
-                    refreshClipboardPreview()
-                }
-                return
-            }
-            root.applyClipboardTypes(clipboardTypesOut.text, clipboardTypes.seq, exitCode)
-        }
+        onAnswered: (seq, exitCode, text) => root.applyClipboardTypes(text, seq, exitCode)
+        onRetired: root.redriveQueuedRefresh()
     }
 
     // The chip's size read: the shared type checks around a pipeline that
     // emits only "<characters> <bytes>" (ClipboardPaste.COUNT_SCRIPT).
-    Process {
+    BoundedRead {
         id: clipboardCount
-        property int seq: 0
-        property bool retiring: false
         command: ["setsid", "bash", "-c", ClipboardPaste.COUNT_SCRIPT]
-        stdout: StdioCollector {
-            id: clipboardCountOut
-            waitForEnd: true
+        onAnswered: (seq, exitCode, text) => {
+            root.chip = ClipboardPaste.chipCounted(root.chip, seq, exitCode, text).state
         }
-        onExited: function (exitCode) {
-            var wasRetired = clipboardCount.retiring
-            clipboardCount.retiring = false
-            if (wasRetired) {
-                if (root.clipboardRefreshQueued) {
-                    root.clipboardRefreshQueued = false
-                    refreshClipboardPreview()
-                }
-                return
-            }
-            root.chip = ClipboardPaste.chipCounted(root.chip, clipboardCount.seq,
-                exitCode, clipboardCountOut.text).state
-        }
+        onRetired: root.redriveQueuedRefresh()
     }
 
     // The peek read: the shared reader (types checked before and after),
@@ -1755,7 +1669,7 @@ Item {
         // The one visible-refusal channel, handed down: the verdict
         // arms flash exactly where the panel's own refusals flash.
         flashRefused: (text, ms) => root.flashRefused(text, ms)
-        // The retiring discipline's kill — the panel's own helper.
+        // The snapshot read's group kill — the panel's own helper.
         killProcessGroup: (proc) => root.killProcessGroup(proc)
         // The pacing/flow facts, from the keyboard's frozen surface.
         pastePacing: keyboard.pastePacing

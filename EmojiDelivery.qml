@@ -37,8 +37,8 @@ Item {
     // The one visible-refusal channel (text, ms): the panel's hint
     // flash, called straight from the verdict arms.
     property var flashRefused: null
-    // The panel's process-group kill — the retiring discipline every
-    // kill-restart process here shares: (proc) => void.
+    // The panel's process-group kill, for the snapshot read:
+    // (proc) => void.
     property var killProcessGroup: null
     // The lane facts, bound from the keyboard's frozen surface: the
     // paste chip's own paced/awaiting chord is the one flow that can own
@@ -111,33 +111,39 @@ Item {
         emojiClipboardPublish.running = true
     }
 
-    Process {
+    BoundedRead {
         id: emojiClipboardVerify
-        property int seq: 0
-        property bool retiring: false
         // The shared reader (ClipboardPaste.READ_SCRIPT): capped, and
         // content marked secret is never read — its empty answer is a
         // mismatch.
         command: ["setsid", "bash", "-c", ClipboardPaste.READ_SCRIPT]
-        stdout: StdioCollector { waitForEnd: true }
-        // The collector's stream lands before exited, so its text is this
-        // run's answer; a retired (killed) run's answer is not.
-        onExited: {
-            if (!emojiClipboardVerify.retiring) {
-                var served = emojiClipboardVerify.stdout.text
-                root.freshCollector(emojiClipboardVerify)
-                root.finishEmojiPublishVerify(emojiClipboardVerify.seq, served)
-                return
-            }
-            root.freshCollector(emojiClipboardVerify)
-            if (emojiClipboardVerify.retiring) {
-                emojiClipboardVerify.retiring = false
-                // The kill's requester re-arms through us — but only for
-                // a transaction that still wants a verify, so an aborted
-                // txn does not run a refused wl-paste for nothing.
-                if (root.emojiTxnState.phase === "publishing")
-                    emojiPublishVerifyTimer.restart()
-            }
+        // A clipboard owner that never finishes its read stalls the verify
+        // forever: bounded like every other read, the stalled run is
+        // group-killed and the pick drops — loudly, with the queue handed
+        // over. Sequence-guarded, so a late wakeup for a verify the machine
+        // has already left changes nothing.
+        timeoutMs: 3000
+        // A retired (killed) run's answer is never delivered; a run the
+        // watchdog dropped still answers, stale by its sequence.
+        onAnswered: (seq, exitCode, text) => root.finishEmojiPublishVerify(seq, text)
+        // The kill's requester re-arms through us — but only for a
+        // transaction that still wants a verify, so an aborted txn does
+        // not run a refused wl-paste for nothing.
+        onRetired: {
+            if (root.emojiTxnState.phase === "publishing")
+                emojiPublishVerifyTimer.restart()
+        }
+        onTimedOut: (seq) => {
+            var timedOut = ClipboardPaste.txnVerifyTimedOut(root.emojiTxnState, seq)
+            root.emojiTxnState = timedOut.state
+            if (timedOut.action !== "drop") return
+            emojiClipboardVerify.abort()
+            console.warn("[oskar] emoji verify stalled — pick dropped")
+            restoreClipboard(timedOut.restore)
+            // A dropped pick is the user's click vanishing; flash it
+            // rather than let it pass in silence.
+            root.flashRefused(UiStrings.tr("hint.pickFailed", root.uiLang))
+            startNextEmojiTxn()
         }
     }
 
@@ -153,40 +159,13 @@ Item {
                 emojiPublishVerifyTimer.restart()
                 return
             }
-            if (emojiClipboardVerify.running) {
+            if (emojiClipboardVerify.busy) {
                 // Kill only: the retired exit re-arms the timer; no inline
                 // restart racing the killed child.
-                emojiClipboardVerify.retiring = true
-                killProcessGroup(emojiClipboardVerify)
+                emojiClipboardVerify.retire()
                 return
             }
-            emojiClipboardVerify.seq = root.emojiTxnState.seq
-            emojiClipboardVerify.running = true
-            emojiVerifyWatchdog.restart()
-        }
-    }
-
-    // A clipboard owner that never finishes its read stalls the verify
-    // forever: bounded like every other read, the stalled run is
-    // group-killed and the pick drops — loudly, with the queue handed
-    // over. Sequence-guarded, so a late wakeup for a verify the machine
-    // has already left changes nothing.
-    Timer {
-        id: emojiVerifyWatchdog
-        interval: 3000
-        repeat: false
-        onTriggered: () => {
-            var timedOut = ClipboardPaste.txnVerifyTimedOut(root.emojiTxnState,
-                emojiClipboardVerify.seq)
-            root.emojiTxnState = timedOut.state
-            if (timedOut.action !== "drop") return
-            killProcessGroup(emojiClipboardVerify)
-            console.warn("[oskar] emoji verify stalled — pick dropped")
-            restoreClipboard(timedOut.restore)
-            // A dropped pick is the user's click vanishing; flash it
-            // rather than let it pass in silence.
-            root.flashRefused(UiStrings.tr("hint.pickFailed", root.uiLang))
-            startNextEmojiTxn()
+            emojiClipboardVerify.request(root.emojiTxnState.seq)
         }
     }
 
@@ -312,9 +291,6 @@ Item {
         var result = ClipboardPaste.txnServed(root.emojiTxnState, seq, served)
         root.emojiTxnState = result.state
         if (result.action === "stale") return
-        // A real answer disarms the watchdog: only a read that never
-        // finishes is the watchdog's to judge.
-        emojiVerifyWatchdog.stop()
         if (result.action === "retry") {
             emojiPublishVerifyTimer.restart()
             return
@@ -407,47 +383,26 @@ Item {
     // The restore check: one bounded read of the clipboard, by the shared
     // reader, answered to the machine by id — a pick that starts meanwhile
     // makes the answer stale.
-    Process {
+    BoundedRead {
         id: emojiRestoreCheck
-        property int checkId: 0
         command: ["setsid", "bash", "-c", ClipboardPaste.READ_SCRIPT]
-        stdout: StdioCollector { waitForEnd: true }
-        // A check that must wait for a killed run's exit before the
-        // Process can start again.
-        property int queuedId: 0
-        onExited: function (exitCode) {
-            emojiRestoreCheckWatchdog.stop()
-            // A killed run answers null for its own id, which the machine
-            // has already moved past: stale, and nothing is written.
-            var served = exitCode === 0 ? emojiRestoreCheck.stdout.text : null
-            root.freshCollector(emojiRestoreCheck)
-            root.finishRestoreCheck(emojiRestoreCheck.checkId, served,
+        timeoutMs: 1000
+        onAnswered: (checkId, exitCode, text) => {
+            root.finishRestoreCheck(checkId, exitCode === 0 ? text : null,
                 exitCode === ClipboardPaste.READ_SECRET_EXIT)
-            if (emojiRestoreCheck.queuedId !== 0) {
-                var id = emojiRestoreCheck.queuedId
-                emojiRestoreCheck.queuedId = 0
-                root.startRestoreCheck(id)
-            }
         }
-    }
-    Timer {
-        id: emojiRestoreCheckWatchdog
-        interval: 1000
-        repeat: false
-        onTriggered: {
-            killProcessGroup(emojiRestoreCheck)
-            root.finishRestoreCheck(emojiRestoreCheck.checkId, null, false)
+        // A check requested while a run was in flight waited for that
+        // killed run's exit before the Process could start again.
+        onRedrive: (checkId) => root.startRestoreCheck(checkId)
+        // A killed run answers null for its own id, which the machine has
+        // already moved past: stale, and nothing is written.
+        onTimedOut: (checkId) => {
+            emojiRestoreCheck.abort()
+            root.finishRestoreCheck(checkId, null, false)
         }
     }
     function startRestoreCheck(id) {
-        if (emojiRestoreCheck.running) {
-            emojiRestoreCheck.queuedId = id
-            killProcessGroup(emojiRestoreCheck)
-            return
-        }
-        emojiRestoreCheck.checkId = id
-        emojiRestoreCheck.running = true
-        emojiRestoreCheckWatchdog.restart()
+        emojiRestoreCheck.request(id)
     }
     function finishRestoreCheck(id, served, secret) {
         var checked = ClipboardPaste.txnRestoreChecked(root.emojiTxnState, id, served, secret)
