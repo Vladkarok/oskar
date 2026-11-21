@@ -11,11 +11,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
 
-use crate::keymap::{
-    compile_keymap_with, hash_bytes, modifier_masks_for_keymap, parse_keycodes, upload_keymap,
-    XkbConfig,
-};
-use crate::protocol::keycap_facts_for_groups;
+use crate::keymap::{hash_bytes, upload_keymap, InstalledKeymap, XkbConfig};
 use crate::seat::publish_keymap;
 
 pub(crate) fn stamp() -> u32 {
@@ -37,32 +33,21 @@ pub(crate) struct Hold {
 #[derive(Default)]
 pub(crate) struct Shared {
     pub(crate) keyboard: Option<ZwpVirtualKeyboardV1>,
-    /// The bytes behind the installed `kb_file`, if it came from one. `None`
-    /// for an RMLVO keymap, where the configure's own fields are the identity.
-    pub(crate) kb_file_mark: Option<u64>,
     /// Set before shutdown releases the device. Socket threads may still have
     /// buffered commands, but none may mutate the keyboard after this point.
     pub(crate) shutting_down: bool,
-    /// A virtual keyboard drops key events until it has been given a keymap.
-    pub(crate) ready: bool,
-    /// xkb key name -> evdev code, taken from the keymap in use.
-    pub(crate) codes: std::collections::HashMap<String, u32>,
-    /// evdev code -> modifier bit per group, for the codes the keymap calls
-    /// modifiers. A position may carry different bits in different groups —
-    /// RALT is Alt_R in us and ISO_Level3_Shift in ua — so the active group
-    /// picks the entry (see `modifier_mask`).
-    pub(crate) modifier_masks: std::collections::HashMap<u32, Vec<u32>>,
+    /// The keymap the device was last given, with every fact read off it.
+    /// A virtual keyboard drops key events until it has been given one, so
+    /// `None` is a device that cannot type yet. Replaced whole by `install`,
+    /// so its text, codes, masks and caps records always describe one keymap.
+    pub(crate) installed: Option<InstalledKeymap>,
     /// The generation stamped on every keycap-facts reply: the number of
     /// keymap installs this process has performed. A same-keymap reconfigure
-    /// keeps it (the installed keymap did not change), a changed one bumps it.
+    /// keeps it (the installed keymap did not change), a changed one bumps it
+    /// together with `installed`.
     pub(crate) caps_gen: u64,
-    /// Pre-resolved keycap-facts records, one string per group of the
-    /// installed keymap (see `keycap_facts_for_groups`). Rebuilt exactly when
-    /// `caps_gen` is bumped, so a `caps` request compiles nothing.
-    pub(crate) caps_per_group: Vec<String>,
     /// Which compiled layout is active.
     pub(crate) group: u32,
-    pub(crate) config: Option<XkbConfig>,
     /// Evdev codes held at the device, with the connections claiming each.
     /// The device is shared, so a code is one logical press with many
     /// claimants: it goes down with the first claim and up with the last
@@ -78,7 +63,32 @@ pub(crate) struct Shared {
 impl Shared {
     /// Everything that must be true before a key can actually land.
     pub(crate) fn is_ready(&self) -> bool {
-        self.keyboard.is_some() && self.ready && !self.codes.is_empty()
+        self.keyboard.is_some() && self.has_keymap()
+    }
+
+    /// Whether the device holds a keymap with keys in it.
+    pub(crate) fn has_keymap(&self) -> bool {
+        self.installed.as_ref().is_some_and(|keymap| !keymap.codes.is_empty())
+    }
+
+    /// The installed keymap's group count; zero with nothing installed.
+    pub(crate) fn groups(&self) -> usize {
+        self.installed.as_ref().map_or(0, |keymap| keymap.groups)
+    }
+
+    /// Whether `code` is a position the installed keymap calls a modifier.
+    pub(crate) fn is_modifier(&self, code: u32) -> bool {
+        self.installed
+            .as_ref()
+            .is_some_and(|keymap| keymap.modifier_masks.contains_key(&code))
+    }
+
+    /// Whether a configure asks for the keymap already installed: the
+    /// same fields and, for a kb_file, the same bytes behind them.
+    pub(crate) fn keeps_keymap(&self, config: &XkbConfig, kb_file_mark: Option<u64>) -> bool {
+        self.installed
+            .as_ref()
+            .is_some_and(|keymap| keymap.is_same(config, kb_file_mark))
     }
 
     /// The modifier mask the device should be reporting: every bit carried by
@@ -87,9 +97,12 @@ impl Shared {
     /// Derived from `held` rather than accumulated, so it cannot drift out of
     /// step with what is pressed.
     pub(crate) fn modifier_mask(&self) -> u32 {
+        let Some(keymap) = self.installed.as_ref() else {
+            return 0;
+        };
         self.held
             .keys()
-            .filter_map(|code| match self.modifier_masks.get(code) {
+            .filter_map(|code| match keymap.modifier_masks.get(code) {
                 // A group beyond the keymap's own count wraps in xkb; the
                 // first group's bit is the honest answer for it.
                 Some(per_group) => per_group
@@ -101,96 +114,89 @@ impl Shared {
             .fold(0, |mask, bit| mask | bit)
     }
 
-    /// Compiles `layouts` and installs the result. Held by the caller's lock so
-    /// a keystroke can never observe a half-swapped keymap.
-    pub(crate) fn install_config(
-        &mut self,
-        config: &XkbConfig,
-        kb_file_bytes: Option<&[u8]>,
-        precompiled: Option<&str>,
-    ) -> bool {
+    /// Compiles a configure and installs the result, unless it asks for the
+    /// keymap already installed. Held by the caller's lock so a keystroke can
+    /// never observe a half-swapped keymap.
+    pub(crate) fn install_config(&mut self, config: &XkbConfig, kb_file_bytes: Option<&[u8]>) -> bool {
         // Same fields and, for a kb_file, the same bytes behind them. The
         // bytes arrive from the caller so one read both validates the group
         // ceiling and installs the map; two reads would let a swap between
-        // them validate one file and install another. `precompiled` is the
-        // same text the caller's ceiling counted; None means compile here.
+        // them validate one file and install another.
         // The `group` command reaches none of this and never reads the file.
-        let file_bytes = kb_file_bytes.map(|bytes| bytes.to_vec());
-        let mark = file_bytes.as_deref().map(hash_bytes);
-        if self
-            .config
-            .as_ref()
-            .is_some_and(|current| current.same_keymap(config))
-            && mark == self.kb_file_mark
-        {
-            // A same-keymap reconfigure is only ever a group change: the
-            // device state was never reset, so whatever a client's chord
-            // holds must survive the swap. The group rides on the same
-            // request as the mask, so the mask goes back out with it.
-            if self.group != config.group {
-                self.group = config.group;
-                if let Some(keyboard) = self.keyboard.as_ref() {
-                    keyboard.modifiers(self.modifier_mask(), 0, 0, self.group);
-                }
-                // Logged because the failure this catches is invisible from
-                // both ends: the panel believes it asked, the compositor
-                // believes it was told, and the user is the only one who
-                // finds out — by typing the previous alphabet.
-                eprintln!("group -> {}", self.group);
-            }
-            self.config = Some(config.clone());
+        if self.keeps_keymap(config, kb_file_bytes.map(hash_bytes)) {
+            self.regroup(config);
             return true;
         }
+        match InstalledKeymap::compile(config, kb_file_bytes) {
+            Some(keymap) => self.install(keymap),
+            None => {
+                eprintln!("cannot compile requested XKB configuration");
+                false
+            }
+        }
+    }
+
+    /// The same-keymap reconfigure: nothing is compiled and the generation
+    /// is kept (decisions §3).
+    pub(crate) fn regroup(&mut self, config: &XkbConfig) {
+        // A same-keymap reconfigure is only ever a group change: the
+        // device state was never reset, so whatever a client's chord
+        // holds must survive the swap. The group rides on the same
+        // request as the mask, so the mask goes back out with it.
+        if self.group != config.group {
+            self.group = config.group;
+            if let Some(keyboard) = self.keyboard.as_ref() {
+                keyboard.modifiers(self.modifier_mask(), 0, 0, self.group);
+            }
+            // Logged because the failure this catches is invisible from
+            // both ends: the panel believes it asked, the compositor
+            // believes it was told, and the user is the only one who
+            // finds out — by typing the previous alphabet.
+            eprintln!("group -> {}", self.group);
+        }
+        if let Some(installed) = self.installed.as_mut() {
+            installed.config = config.clone();
+        }
+    }
+
+    /// Uploads a compiled keymap and makes it the installed one.
+    pub(crate) fn install(&mut self, keymap: InstalledKeymap) -> bool {
         // The churn budget is paid by apply's configure gate, before any
         // compile attempt — counting it here again would double-bill every
         // changed configure.
-        let text = match precompiled {
-            Some(text) => text.to_string(),
-            None => match compile_keymap_with(config, file_bytes.as_deref()) {
-                Some(text) => text,
-                None => {
-                    eprintln!("cannot compile requested XKB configuration");
-                    return false;
-                }
-            },
-        };
         let Some(keyboard) = self.keyboard.as_ref() else {
             return false;
         };
-        if self.ready {
+        if self.has_keymap() {
             for (code, _) in self.held.drain() {
                 keyboard.key(stamp(), code, 0);
             }
             keyboard.modifiers(0, 0, 0, self.group);
         }
-        if let Err(error) = upload_keymap(keyboard, &text) {
+        if let Err(error) = upload_keymap(keyboard, &keymap.text) {
             eprintln!("cannot upload requested keymap: {error}");
             return false;
         }
 
         // A new keymap resets the device's group, so re-assert it.
-        self.group = config.group;
+        self.group = keymap.config.group;
         keyboard.modifiers(0, 0, 0, self.group);
-        self.kb_file_mark = mark;
-        self.codes = parse_keycodes(&text);
-        self.modifier_masks = modifier_masks_for_keymap(&text, &self.codes);
-        // The keycap facts are the same install's answer about itself: built
-        // from the exact text that was just uploaded, so the panel's caps and
-        // the compositor's typing can never disagree about the keymap.
+        // The keycap facts are the same install's answer about itself: read
+        // off the compile of the exact text that was just uploaded, so the
+        // panel's caps and the compositor's typing can never disagree about
+        // the keymap.
         self.caps_gen += 1;
-        self.caps_per_group = keycap_facts_for_groups(&text);
         // Published after the upload, never before: the file is an offer to
         // the compositor to share this exact keymap, and offering one that
         // was not installed would invite the divergence it exists to end.
-        publish_keymap(&text);
-        self.ready = !self.codes.is_empty();
-        self.config = Some(config.clone());
+        publish_keymap(&keymap.text);
         eprintln!(
             "keymap compiled for '{}' ({} bytes)",
-            config.layouts,
-            text.len()
+            keymap.config.layouts,
+            keymap.text.len()
         );
-        self.ready
+        self.installed = Some(keymap);
+        self.has_keymap()
     }
 }
 
@@ -212,7 +218,7 @@ impl State {
             return;
         }
         shared.keyboard = Some(manager.create_virtual_keyboard(seat, qh, ()));
-        shared.install_config(&XkbConfig::default(), None, None);
+        shared.install_config(&XkbConfig::default(), None);
     }
 }
 

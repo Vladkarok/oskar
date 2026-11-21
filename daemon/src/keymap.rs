@@ -6,6 +6,7 @@ use std::os::fd::AsFd;
 
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 
+use crate::protocol::{CAPS_FIELD_SEP, CAPS_RECORD_SEP};
 use crate::seat::is_published_keymap;
 
 /// Until the panel reports the real list. Any layout compiles; this one just
@@ -127,17 +128,110 @@ fn kb_file_mark(path: &str) -> Option<u64> {
     Some(hash_bytes(&read_kb_file_bounded(path)?))
 }
 
-/// Builds a keymap for an RMLVO layout list such as "us,ua". The kb_file
-/// bytes are the caller's to supply (`install_config` reads once and feeds
-/// both the mark and this compile); this reading wrapper exists for the
-/// suite, for the same reason.
-#[cfg(test)]
-pub(crate) fn compile_keymap(config: &XkbConfig) -> Option<String> {
-    let bytes = read_kb_file_bounded(&config.kb_file);
-    compile_keymap_with(config, bytes.as_deref())
+/// The keymap this helper installs, with every fact it answers from.
+///
+/// One value, built by one entry point (`compile`), so the text the
+/// compositor is handed and the facts the helper answers with are read off
+/// the same compiled object: the group count that bounds a configure, the
+/// modifier bits a held code carries per group, and the keycap records the
+/// panel draws (decisions §23, §31). Nothing reads a fact out of the text
+/// again after it is built, so nothing can recompile it differently.
+pub(crate) struct InstalledKeymap {
+    /// The configure this keymap answers for. Its group is the last one
+    /// asked for; `same_keymap` ignores it.
+    pub(crate) config: XkbConfig,
+    /// The bytes behind the configure's `kb_file`, if it named one. `None`
+    /// for an RMLVO keymap, where the configure's own fields are the identity.
+    pub(crate) kb_file_mark: Option<u64>,
+    /// The final keymap text, reserved block included when it landed.
+    pub(crate) text: String,
+    /// The compiled map's own layout count: the ceiling for every group a
+    /// configure, `group` or `caps` may carry.
+    pub(crate) groups: usize,
+    /// xkb key name -> evdev code, taken from `text`.
+    pub(crate) codes: std::collections::HashMap<String, u32>,
+    /// evdev code -> modifier bit per group, for the codes the keymap calls
+    /// modifiers. A position may carry different bits in different groups —
+    /// RALT is Alt_R in us and ISO_Level3_Shift in ua — so the active group
+    /// picks the entry (see `Shared::modifier_mask`).
+    pub(crate) modifier_masks: std::collections::HashMap<u32, Vec<u32>>,
+    /// Pre-resolved keycap-facts records, one string per group (see
+    /// `keycap_facts`), so a `caps` request compiles nothing.
+    pub(crate) caps_per_group: Vec<String>,
 }
 
-pub(crate) fn compile_keymap_with(config: &XkbConfig, kb_file_bytes: Option<&[u8]>) -> Option<String> {
+impl InstalledKeymap {
+    /// Compiles a configure into the keymap to install. The kb_file bytes are
+    /// the caller's: one bounded read feeds both the mark and this compile,
+    /// because two reads would let a swap between them mark one file and
+    /// compile another. `None` is a configure that cannot be installed.
+    pub(crate) fn compile(config: &XkbConfig, kb_file_bytes: Option<&[u8]>) -> Option<Self> {
+        let (text, compiled) = compile_final_keymap(config, kb_file_bytes)?;
+        let codes = parse_keycodes(&text);
+        let modifier_masks = modifier_masks(&compiled, &codes);
+        Some(InstalledKeymap {
+            config: config.clone(),
+            kb_file_mark: kb_file_bytes.map(hash_bytes),
+            groups: compiled.num_layouts() as usize,
+            caps_per_group: keycap_facts(&compiled),
+            codes,
+            modifier_masks,
+            text,
+        })
+    }
+
+    /// Whether a configure asks for exactly this keymap: the same fields
+    /// and, for a kb_file, the same bytes behind them.
+    pub(crate) fn is_same(&self, config: &XkbConfig, kb_file_mark: Option<u64>) -> bool {
+        self.config.same_keymap(config) && self.kb_file_mark == kb_file_mark
+    }
+}
+
+/// Reads a kb_file through the bounded path and compiles it, for the suite,
+/// which has no lock to share a read across.
+#[cfg(test)]
+pub(crate) fn compile_keymap(config: &XkbConfig) -> Option<InstalledKeymap> {
+    let bytes = read_kb_file_bounded(&config.kb_file);
+    InstalledKeymap::compile(config, bytes.as_deref())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// xkbcommon compiles performed on this thread, so the suite can pin how
+    /// many one configure costs under the shared lock.
+    static XKB_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn xkb_compiles() -> usize {
+    XKB_COMPILES.with(|count| count.get())
+}
+
+/// Compiles keymap text. Every production compile goes through here, but
+/// for the RMLVO source compile in `compile_final_keymap`.
+fn compile_text(
+    context: &xkbcommon::xkb::Context,
+    text: String,
+) -> Option<xkbcommon::xkb::Keymap> {
+    use xkbcommon::xkb;
+    #[cfg(test)]
+    XKB_COMPILES.with(|count| count.set(count.get() + 1));
+    xkb::Keymap::new_from_string(
+        context,
+        text,
+        xkb::KEYMAP_FORMAT_TEXT_V1,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+}
+
+/// The final keymap text and the compile of exactly that text, which every
+/// fact is then read from. A source compile, a compile of its serialization
+/// (what the block allocator probes) and, once a block is built, a compile of
+/// the extended text (which proves the block opens): at most three.
+fn compile_final_keymap(
+    config: &XkbConfig,
+    kb_file_bytes: Option<&[u8]>,
+) -> Option<(String, xkbcommon::xkb::Keymap)> {
     use xkbcommon::xkb;
     if !xkb_field_clean(&config.rules)
         || !xkb_field_clean(&config.model)
@@ -162,12 +256,7 @@ pub(crate) fn compile_keymap_with(config: &XkbConfig, kb_file_bytes: Option<&[u8
         if !xkb_field_clean(&text) {
             return None;
         }
-        let keymap = xkb::Keymap::new_from_string(
-            &context,
-            text,
-            xkb::KEYMAP_FORMAT_TEXT_V1,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        )?;
+        let keymap = compile_text(&context, text)?;
         if keymap.max_keycode().raw() > MAX_SANE_KEYCODE {
             return None;
         }
@@ -176,9 +265,10 @@ pub(crate) fn compile_keymap_with(config: &XkbConfig, kb_file_bytes: Option<&[u8
         // taken as it stands: extending it again would put a second copy of
         // the catalogue in. Our own published file never reaches here.
         if compiled.contains("\"OSK_RESERVED\"") {
-            return Some(compiled);
+            let final_map = compile_text(&context, compiled.clone())?;
+            return Some((compiled, final_map));
         }
-        return Some(with_reserved_symbols(compiled));
+        return with_reserved_symbols(&context, compiled);
     }
 
     let rules = if config.rules.is_empty() {
@@ -192,6 +282,8 @@ pub(crate) fn compile_keymap_with(config: &XkbConfig, kb_file_bytes: Option<&[u8
         &config.model
     };
     let options = (!config.options.is_empty()).then(|| config.options.clone());
+    #[cfg(test)]
+    XKB_COMPILES.with(|count| count.set(count.get() + 1));
     let keymap = xkb::Keymap::new_from_names(
         &context,
         rules,
@@ -206,9 +298,7 @@ pub(crate) fn compile_keymap_with(config: &XkbConfig, kb_file_bytes: Option<&[u8
     if keymap.max_keycode().raw() > MAX_SANE_KEYCODE {
         return None;
     }
-    Some(with_reserved_symbols(
-        keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1),
-    ))
+    with_reserved_symbols(&context, keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1))
 }
 
 /// The compiled keymap plus the reserved block, or the compiled keymap alone.
@@ -221,13 +311,19 @@ pub(crate) fn compile_keymap_with(config: &XkbConfig, kb_file_bytes: Option<&[u8
 /// some symbols — never a dead device. `extend_with_reserved` compiles what
 /// it built before returning it, so everything that reaches the compositor
 /// from here is a keymap; the panel finds out the ordinary way, because the
-/// caps facts it draws from are computed from whichever text won.
-fn with_reserved_symbols(keymap: String) -> String {
-    match extend_with_reserved(&keymap) {
-        Some(extended) => extended,
+/// caps facts it draws from are computed from whichever text won. Either way
+/// the compiled map returned is the compile of exactly the text returned.
+/// `None` only for serialized text xkbcommon will not read back.
+fn with_reserved_symbols(
+    context: &xkbcommon::xkb::Context,
+    keymap: String,
+) -> Option<(String, xkbcommon::xkb::Keymap)> {
+    let compiled = compile_text(context, keymap.clone())?;
+    match extend_with_reserved(context, &keymap, &compiled) {
+        Some(extended) => Some(extended),
         None => {
             eprintln!("no reserved symbol block for this keymap; keymap unchanged");
-            keymap
+            Some((keymap, compiled))
         }
     }
 }
@@ -570,7 +666,7 @@ fn syms_with_mods(
     use xkbcommon::xkb;
     let mut state = xkb::State::new(compiled);
     // The group rides in the locked-layout slot alone, for the reason
-    // `modifier_masks_for_keymap` spells out: the three layout arguments add.
+    // `modifier_masks` spells out: the three layout arguments add.
     state.update_mask(mods, 0, 0, 0, 0, group);
     state.key_get_syms(xkb::Keycode::from(code + 8)).to_vec()
 }
@@ -647,19 +743,19 @@ fn key_statement_bounds(keymap: &str, position: &str) -> Option<(usize, usize)> 
 /// and the catalogue rides above them on levels five to eight. A position that
 /// cannot host it is skipped and the catalogue is simply shorter, which is why
 /// the head of `RESERVED_SYMBOLS` is the visible page and its tail is spare.
-fn extend_with_reserved(keymap: &str) -> Option<String> {
+///
+/// `compiled` is the compile of `keymap`; the result pairs the extended text
+/// with its own compile.
+fn extend_with_reserved(
+    context: &xkbcommon::xkb::Context,
+    keymap: &str,
+    compiled: &xkbcommon::xkb::Keymap,
+) -> Option<(String, xkbcommon::xkb::Keymap)> {
     use xkbcommon::xkb;
 
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-    let compiled = xkb::Keymap::new_from_string(
-        &context,
-        keymap.to_string(),
-        xkb::KEYMAP_FORMAT_TEXT_V1,
-        xkb::KEYMAP_COMPILE_NO_FLAGS,
-    )?;
     let codes = parse_keycodes(keymap);
     let groups = compiled.num_layouts() as usize;
-    let probe = LevelProbe::new(&compiled)?;
+    let probe = LevelProbe::new(compiled)?;
 
     // Which of the free positions this keymap actually leaves free, counted
     // before the ordinary ones are taken, so slots are held back only for
@@ -673,7 +769,7 @@ fn extend_with_reserved(keymap: &str) -> Option<String> {
     // Levels one to four per group for a position the block extends; nothing
     // for a free position, which has none to keep.
     let mut slots: Vec<(&str, Option<Vec<[String; 4]>>)> = Vec::new();
-    if !a_physical_key_carries_level_five(&compiled, &codes, &probe) {
+    if !a_physical_key_carries_level_five(compiled, &codes, &probe) {
         for position in CATALOGUE_ROW.iter().chain(CATALOGUE_SPARE.iter()) {
             if slots.len() == RESERVED_SYMBOLS.len() / 4 - available.len() {
                 break;
@@ -681,7 +777,7 @@ fn extend_with_reserved(keymap: &str) -> Option<String> {
             let Some(code) = codes.get(*position) else {
                 continue;
             };
-            if let Some(kept) = carried_levels(&compiled, &probe, *code) {
+            if let Some(kept) = carried_levels(compiled, &probe, *code) {
                 slots.push((position, Some(kept)));
             }
         }
@@ -749,19 +845,14 @@ fn extend_with_reserved(keymap: &str) -> Option<String> {
     // level one instead — silent wrong characters, which is worse than the
     // layout minus some symbols this is allowed to fail to. Proved, not
     // assumed: the first slot's level five is asked of the built keymap.
-    let built = xkb::Keymap::new_from_string(
-        &context,
-        out.clone(),
-        xkb::KEYMAP_FORMAT_TEXT_V1,
-        xkb::KEYMAP_COMPILE_NO_FLAGS,
-    )?;
+    let built = compile_text(context, out.clone())?;
     let first = codes.get(slots[0].0)?;
     let wanted = xkb::keysym_from_name(RESERVED_SYMBOLS[0], xkb::KEYSYM_NO_FLAGS);
     if syms_with_mods(&built, 0, probe.level_five, *first) != vec![wanted] {
         eprintln!("<LVL5> does not open the reserved symbol block; keymap unchanged");
         return None;
     }
-    Some(out)
+    Some((out, built))
 }
 
 pub(crate) fn parse_keycodes(keymap: &str) -> std::collections::HashMap<String, u32> {
@@ -822,21 +913,12 @@ pub(crate) fn parse_keycodes(keymap: &str) -> std::collections::HashMap<String, 
 /// the group it resolves in. Under `us,ua` without an `lv3:` option, RALT is
 /// Alt_R (Mod1) in us and ISO_Level3_Shift (Mod5) in ua. `Shared::modifier_mask`
 /// picks the entry for the group the device is typing in.
-pub(crate) fn modifier_masks_for_keymap(
-    keymap: &str,
+fn modifier_masks(
+    compiled: &xkbcommon::xkb::Keymap,
     codes: &std::collections::HashMap<String, u32>,
 ) -> std::collections::HashMap<u32, Vec<u32>> {
     use xkbcommon::xkb;
 
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-    let Some(compiled) = xkb::Keymap::new_from_string(
-        &context,
-        keymap.to_string(),
-        xkb::KEYMAP_FORMAT_TEXT_V1,
-        xkb::KEYMAP_COMPILE_NO_FLAGS,
-    ) else {
-        return std::collections::HashMap::new();
-    };
     let groups = compiled.num_layouts() as usize;
 
     let mut masks = std::collections::HashMap::new();
@@ -850,7 +932,7 @@ pub(crate) fn modifier_masks_for_keymap(
             // arguments of update_mask are depressed+latched+locked and xkb
             // adds them, so the group must appear in exactly one. The locked
             // slot is the one the compositor fills from the protocol.
-            let mut state = xkb::State::new(&compiled);
+            let mut state = xkb::State::new(compiled);
             let group = group as u32;
             state.update_mask(0, 0, 0, 0, 0, group);
             state.update_key(xkb::Keycode::from(code + 8), xkb::KeyDirection::Down);
@@ -863,10 +945,71 @@ pub(crate) fn modifier_masks_for_keymap(
     masks
 }
 
+/// Resolves every named key's levels to text through libxkbcommon, one
+/// record string per GROUP of the keymap, so a group switch answers from
+/// storage with no recompile and no upload. Built once per keymap install,
+/// from the compile of the very text that is uploaded, so the facts and the
+/// typing share one compiled keymap.
+///
+/// Field grammar, one per level in level order: `t<text>` for a level whose
+/// symbols resolve to character text (concatenated when a level carries
+/// several symbols), `x<keysym>` for symbols that produce no character (a
+/// dead key, a media key), `n` for no symbol at all. Control characters are
+/// dropped from resolved text — they are not drawable, and a Linefeed keysym
+/// must not inject a newline into a one-line protocol — with a level left
+/// with nothing drawable reported as the textless kind it then is.
+fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<String> {
+    use xkbcommon::xkb;
+
+    let groups = compiled.num_layouts();
+    let mut per_group = vec![String::new(); groups as usize];
+
+    // The span walk is bounded only because the compile gates refuse any map
+    // with max_keycode above MAX_SANE_KEYCODE. A text-level named-keys walk is
+    // not an alternative: include-based keymaps carry no declarations to read.
+    debug_assert!(compiled.max_keycode().raw() <= MAX_SANE_KEYCODE);
+    for raw in compiled.min_keycode().raw()..=compiled.max_keycode().raw() {
+        let code = xkb::Keycode::from(raw);
+        let Some(name) = compiled.key_get_name(code) else {
+            continue;
+        };
+        for group in 0..groups {
+            let levels = compiled.num_levels_for_key(code, group);
+            let mut record = String::from(name);
+            for level in 0..levels {
+                let syms = compiled.key_get_syms_by_level(code, group, level);
+                record.push(CAPS_FIELD_SEP);
+                if syms.is_empty() {
+                    record.push('n');
+                    continue;
+                }
+                let mut text = String::new();
+                for sym in syms {
+                    text.extend(xkb::keysym_to_utf8(*sym).chars().filter(|c| {
+                        !c.is_control() && *c != CAPS_FIELD_SEP && *c != CAPS_RECORD_SEP
+                    }));
+                }
+                if text.is_empty() {
+                    record.push('x');
+                    record.push_str(&xkb::keysym_get_name(syms[0]));
+                } else {
+                    record.push('t');
+                    record.push_str(&text);
+                }
+            }
+            if record.contains(CAPS_FIELD_SEP) {
+                per_group[group as usize].push_str(&record);
+                per_group[group as usize].push(CAPS_RECORD_SEP);
+            }
+        }
+    }
+    per_group
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{keycap_facts_for_groups, parse};
+    use crate::protocol::parse;
     use std::time::{Duration, Instant};
 
     /// Layout and option sets the block has to survive. The options are the
@@ -904,6 +1047,14 @@ mod tests {
         .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
     }
 
+    /// The reserved block over a serialized keymap, compiled the way
+    /// `with_reserved_symbols` compiles it; `None` where no block lands.
+    fn extended(keymap: &str) -> Option<String> {
+        let context = xkbcommon::xkb::Context::new(xkbcommon::xkb::CONTEXT_NO_FLAGS);
+        let compiled = compile_text(&context, keymap.to_string())?;
+        extend_with_reserved(&context, keymap, &compiled).map(|(text, _)| text)
+    }
+
     /// The positions the block actually landed on, read back out of the
     /// extended keymap rather than recomputed.
     ///
@@ -933,7 +1084,7 @@ mod tests {
         use xkbcommon::xkb;
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let baseline = fixture_keymap("us,ua", "grp:caps_toggle");
-        let extended = extend_with_reserved(&baseline).expect("block composes");
+        let extended = extended(&baseline).expect("block composes");
         let hosts = catalogue_hosts(&extended);
         assert_eq!(
             hosts.len(),
@@ -1022,7 +1173,7 @@ mod tests {
     #[test]
     fn every_fixture_hosts_the_whole_visible_page() {
         for (layouts, options) in BLOCK_FIXTURES {
-            let extended = extend_with_reserved(&fixture_keymap(layouts, options))
+            let extended = extended(&fixture_keymap(layouts, options))
                 .unwrap_or_else(|| panic!("{layouts} {options}: block composes"));
             let hosts = catalogue_hosts(&extended);
             assert!(
@@ -1045,7 +1196,7 @@ mod tests {
         use xkbcommon::xkb;
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         for (layouts, options) in BLOCK_FIXTURES {
-            let extended = extend_with_reserved(&fixture_keymap(layouts, options))
+            let extended = extended(&fixture_keymap(layouts, options))
                 .unwrap_or_else(|| panic!("{layouts} {options}: block composes"));
             let compiled = xkb::Keymap::new_from_string(
                 &context,
@@ -1105,7 +1256,7 @@ mod tests {
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         for (layouts, options) in BLOCK_FIXTURES {
             let baseline = fixture_keymap(layouts, options);
-            let extended = extend_with_reserved(&baseline)
+            let extended = extended(&baseline)
                 .unwrap_or_else(|| panic!("{layouts} {options}: block composes"));
 
             let before = xkb::Keymap::new_from_string(
@@ -1178,7 +1329,7 @@ mod tests {
     fn a_position_that_answers_to_capslock_is_not_hosted() {
         let stock = fixture_keymap("us", "");
         assert!(
-            catalogue_hosts(&extend_with_reserved(&stock).expect("block composes"))
+            catalogue_hosts(&extended(&stock).expect("block composes"))
                 .contains(&"AE01".to_string()),
             "the stock digit row should host the block"
         );
@@ -1191,7 +1342,7 @@ mod tests {
         );
         lettered.push_str(&stock[hi..]);
 
-        let hosts = catalogue_hosts(&extend_with_reserved(&lettered).expect("block composes"));
+        let hosts = catalogue_hosts(&extended(&lettered).expect("block composes"));
         assert!(
             !hosts.contains(&"AE01".to_string()),
             "an alphabetic AE01 must be refused, hosts {hosts:?}"
@@ -1212,7 +1363,7 @@ mod tests {
     #[test]
     fn a_kb_file_that_already_carries_the_block_is_taken_as_it_is() {
         let stock = fixture_keymap("us,ua", "grp:caps_toggle");
-        let extended = extend_with_reserved(&stock).expect("block composes");
+        let extended = extended(&stock).expect("block composes");
         let published = std::env::temp_dir().join(format!("osk-published-test-{}.xkb", std::process::id()));
         std::fs::write(&published, &extended).expect("write the published keymap");
 
@@ -1220,7 +1371,8 @@ mod tests {
             kb_file: published.to_string_lossy().to_string(),
             ..XkbConfig::default()
         })
-        .expect("the published keymap compiles");
+        .expect("the published keymap compiles")
+        .text;
         let _ = std::fs::remove_file(&published);
 
         // One catalogue, not two: the type is declared once and every hosted
@@ -1277,9 +1429,9 @@ mod tests {
             kb_file: path.to_string_lossy().to_string(),
             ..XkbConfig::default()
         };
-        let de = compile_keymap(&config).expect("the custom keymap compiles");
+        let de = compile_keymap(&config).expect("the custom keymap compiles").text;
         write("us");
-        let us = compile_keymap(&config).expect("the custom keymap compiles");
+        let us = compile_keymap(&config).expect("the custom keymap compiles").text;
         assert_ne!(de, us, "the fixture must actually differ");
 
         // A path that is not there answers None rather than pretending.
@@ -1304,7 +1456,7 @@ mod tests {
         let unbound = stock.replace("\tmodifier_map Mod3 { <LVL5> };\n", "");
         assert_ne!(unbound, stock, "the fixture must actually unbind <LVL5>");
         assert!(
-            extend_with_reserved(&unbound).is_none(),
+            extended(&unbound).is_none(),
             "a keymap whose <LVL5> opens nothing must not get the block"
         );
     }
@@ -1318,7 +1470,7 @@ mod tests {
     #[test]
     fn an_lv5_option_keeps_the_block_off_ordinary_positions() {
         let keymap = fixture_keymap("us", "lv5:ralt_switch_lock");
-        let hosts = match extend_with_reserved(&keymap) {
+        let hosts = match extended(&keymap) {
             Some(extended) => catalogue_hosts(&extended),
             None => Vec::new(),
         };
@@ -1334,9 +1486,19 @@ mod tests {
     fn a_keymap_with_no_room_is_returned_unchanged() {
         // Fail-soft: an addition that cannot be made is not a reason to hand
         // the compositor nothing. `extend_with_reserved` says no, and
-        // `with_reserved_symbols` keeps the keymap that does work.
-        assert!(extend_with_reserved("nonsense").is_none());
-        assert_eq!(with_reserved_symbols("nonsense".to_string()), "nonsense");
+        // `with_reserved_symbols` keeps the keymap that does work — with the
+        // compile of that same text to read its facts from.
+        let stock = fixture_keymap("us", "");
+        let unbound = stock.replace("\tmodifier_map Mod3 { <LVL5> };\n", "");
+        assert_ne!(unbound, stock, "the fixture must actually unbind <LVL5>");
+        assert!(extended(&unbound).is_none());
+        let context = xkbcommon::xkb::Context::new(xkbcommon::xkb::CONTEXT_NO_FLAGS);
+        let (kept, compiled) =
+            with_reserved_symbols(&context, unbound.clone()).expect("the keymap itself compiles");
+        assert_eq!(kept, unbound);
+        assert_eq!(compiled.num_layouts(), 1);
+        // Text xkbcommon cannot read back is no keymap at all.
+        assert!(with_reserved_symbols(&context, "nonsense".to_string()).is_none());
     }
 
     #[test]
@@ -1392,6 +1554,8 @@ mod tests {
             ..XkbConfig::default()
         })
         .expect("us,ua should compile");
+        assert_eq!(text.groups, 2, "one group per layout");
+        let text = text.text;
         assert!(text.contains("xkb_keycodes"));
         // The second layout has to be present, since switching language
         // selects a group rather than recompiling. Groups appear as
@@ -1422,8 +1586,9 @@ mod tests {
 
     #[test]
     fn reads_key_positions_out_of_a_compiled_keymap() {
-        let text = compile_keymap(&XkbConfig::default()).expect("us should compile");
-        let codes = parse_keycodes(&text);
+        let codes = compile_keymap(&XkbConfig::default())
+            .expect("us should compile")
+            .codes;
         // AD01 is the Q position; evdev numbers it 16, xkb 24.
         assert_eq!(codes.get("AD01"), Some(&16));
         assert_eq!(codes.get("SPCE"), Some(&57));
@@ -1432,8 +1597,11 @@ mod tests {
     #[test]
     fn reads_modifier_bits_out_of_a_compiled_keymap() {
         let text = compile_keymap(&XkbConfig::default()).expect("us should compile");
-        let codes = parse_keycodes(&text);
-        let masks = modifier_masks_for_keymap(&text, &codes);
+        let InstalledKeymap {
+            codes,
+            modifier_masks: masks,
+            ..
+        } = text;
         let first = |code: &u32| masks.get(code).and_then(|per_group| per_group.first());
         // xkb fixes the order of the real modifiers, so Shift is bit 0,
         // Control bit 2 and Mod4 — which is where `us` puts Super — bit 6.
@@ -1460,8 +1628,11 @@ mod tests {
             ..XkbConfig::default()
         })
         .expect("us with altwin:swap_lalt_lwin should compile");
-        let codes = parse_keycodes(&text);
-        let masks = modifier_masks_for_keymap(&text, &codes);
+        let InstalledKeymap {
+            codes,
+            modifier_masks: masks,
+            ..
+        } = text;
         let first = |code: &u32| masks.get(code).and_then(|per_group| per_group.first());
         assert_eq!(first(&codes["LALT"]), Some(&0b100_0000));
         assert_eq!(first(&codes["LWIN"]), Some(&0b1000));
@@ -1478,8 +1649,11 @@ mod tests {
             ..XkbConfig::default()
         })
         .expect("us with lv3:ralt_switch should compile");
-        let codes = parse_keycodes(&text);
-        let masks = modifier_masks_for_keymap(&text, &codes);
+        let InstalledKeymap {
+            codes,
+            modifier_masks: masks,
+            ..
+        } = text;
         assert_eq!(
             masks
                 .get(&codes["RALT"])
@@ -1501,8 +1675,12 @@ mod tests {
             ..XkbConfig::default()
         })
         .expect("the owner's RMLVO should compile");
-        let codes = parse_keycodes(&text);
-        let masks = modifier_masks_for_keymap(&text, &codes);
+        let InstalledKeymap {
+            text,
+            codes,
+            modifier_masks: masks,
+            ..
+        } = text;
         let ralt = masks.get(&codes["RALT"]).expect("RALT is a modifier");
 
         assert_eq!(ralt.first(), Some(&0b1000), "us group: Alt_R is Mod1");
@@ -1550,8 +1728,12 @@ mod tests {
             ..XkbConfig::default()
         })
         .expect("us,ua,de should compile");
-        let codes = parse_keycodes(&text);
-        let masks = modifier_masks_for_keymap(&text, &codes);
+        let InstalledKeymap {
+            text,
+            codes,
+            modifier_masks: masks,
+            ..
+        } = text;
         let ralt = masks.get(&codes["RALT"]).expect("RALT is a modifier");
 
         assert_eq!(ralt.first(), Some(&0b1000), "us group: Alt_R is Mod1");
@@ -1609,8 +1791,12 @@ mod tests {
             ..XkbConfig::default()
         })
         .expect("the owner's RMLVO should compile");
-        let codes = parse_keycodes(&text);
-        let masks = modifier_masks_for_keymap(&text, &codes);
+        let InstalledKeymap {
+            text,
+            codes,
+            modifier_masks: masks,
+            ..
+        } = text;
         let mask = masks
             .get(&codes["LFSH"])
             .and_then(|per_group| per_group.first())
@@ -1800,6 +1986,195 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    // ---- one compile, one value ----
+
+    /// Every fact the helper answers from is read off one compile: the
+    /// group count that bounds a configure, the per-group modifier bits and
+    /// the per-group caps records agree in shape, and each is exactly what a
+    /// fresh compile of the installed text answers — so the facts describe
+    /// the text the compositor is handed and nothing else.
+    #[test]
+    fn every_fact_comes_from_the_compile_of_the_installed_text() {
+        for (layouts, options) in BLOCK_FIXTURES {
+            let config = XkbConfig {
+                layouts: layouts.into(),
+                options: options.into(),
+                ..XkbConfig::default()
+            };
+            let keymap = InstalledKeymap::compile(&config, None)
+                .unwrap_or_else(|| panic!("{layouts} {options} compiles"));
+            let context = xkbcommon::xkb::Context::new(xkbcommon::xkb::CONTEXT_NO_FLAGS);
+            let fresh = compile_text(&context, keymap.text.clone()).expect("the text compiles");
+            let declared = layouts.split(',').count();
+            assert_eq!(keymap.groups, declared, "{layouts}: one group per layout");
+            assert_eq!(keymap.groups, fresh.num_layouts() as usize, "{layouts}");
+            assert_eq!(keymap.caps_per_group.len(), keymap.groups, "{layouts}");
+            assert!(!keymap.modifier_masks.is_empty(), "{layouts}: modifiers exist");
+            for per_group in keymap.modifier_masks.values() {
+                assert_eq!(per_group.len(), keymap.groups, "{layouts}");
+            }
+            assert_eq!(keymap.codes, parse_keycodes(&keymap.text), "{layouts}");
+            assert_eq!(keymap.caps_per_group, keycap_facts(&fresh), "{layouts}");
+            assert_eq!(
+                keymap.modifier_masks,
+                modifier_masks(&fresh, &keymap.codes),
+                "{layouts}"
+            );
+            assert_eq!(keymap.kb_file_mark, None, "an RMLVO keymap has no mark");
+            assert_eq!(keymap.config, config);
+        }
+    }
+
+    /// A changed configure costs three xkbcommon compiles under the shared
+    /// lock — the source, its serialization (which the block allocator
+    /// probes) and the extended text (which proves the block opens) — and
+    /// the facts reuse the last of them instead of compiling again. A block
+    /// that is built and then fails its proof costs the same three, and the
+    /// facts come from the serialization the keymap fell back to.
+    #[test]
+    fn a_changed_configure_compiles_three_times_and_no_more() {
+        let config = XkbConfig {
+            layouts: "us,ua".into(),
+            options: "grp:caps_toggle".into(),
+            ..XkbConfig::default()
+        };
+        let before = xkb_compiles();
+        let keymap = InstalledKeymap::compile(&config, None).expect("us,ua compiles");
+        assert_eq!(xkb_compiles() - before, 3, "source, serialization, extended text");
+        assert!(keymap.text.contains("\"OSK_RESERVED\""), "the block landed");
+
+        let stock = fixture_keymap("us", "");
+        let unbound = stock.replace("\tmodifier_map Mod3 { <LVL5> };\n", "");
+        let file = XkbConfig {
+            kb_file: "/nonexistent-fixture.xkb".into(),
+            ..XkbConfig::default()
+        };
+        let before = xkb_compiles();
+        let keymap =
+            InstalledKeymap::compile(&file, Some(unbound.as_bytes())).expect("the file compiles");
+        assert_eq!(xkb_compiles() - before, 3, "source, serialization, refused extension");
+        assert!(!keymap.text.contains("\"OSK_RESERVED\""), "no block without <LVL5>");
+        assert_eq!(keymap.kb_file_mark, Some(hash_bytes(unbound.as_bytes())));
+        assert_eq!(keymap.groups, 1);
+    }
+
+    /// decisions §3: a configure for the keymap already installed compiles
+    /// nothing and keeps the generation; it only moves the group. A changed
+    /// one with nothing to upload to leaves the installed value whole.
+    #[test]
+    fn an_identical_configure_compiles_nothing_and_keeps_the_generation() {
+        let config = XkbConfig {
+            layouts: "us,ua".into(),
+            ..XkbConfig::default()
+        };
+        let mut shared = crate::state::Shared {
+            installed: InstalledKeymap::compile(&config, None),
+            caps_gen: 1,
+            ..Default::default()
+        };
+        let before = xkb_compiles();
+        let regrouped = XkbConfig {
+            group: 1,
+            ..config.clone()
+        };
+        assert!(shared.keeps_keymap(&regrouped, None));
+        assert!(shared.install_config(&regrouped, None));
+        assert_eq!(xkb_compiles(), before, "an identical configure compiles nothing");
+        assert_eq!(shared.caps_gen, 1, "and keeps the generation");
+        assert_eq!(shared.group, 1);
+        assert_eq!(shared.groups(), 2);
+
+        // A different kb_file mark is a different keymap, even with equal fields.
+        assert!(!shared.keeps_keymap(&regrouped, Some(7)));
+        // A changed configure compiles; with no device to upload to it
+        // installs nothing and the old value stays whole.
+        let changed = XkbConfig {
+            layouts: "us".into(),
+            ..XkbConfig::default()
+        };
+        assert!(!shared.install_config(&changed, None));
+        assert!(xkb_compiles() > before);
+        assert_eq!(shared.caps_gen, 1);
+        assert_eq!(shared.groups(), 2, "the installed value is untouched");
+    }
+
+    // ---- keycap facts ----
+
+    /// Pulls one position's tab-style fields (`CAPS_FIELD_SEP`-separated) out
+    /// of a per-group facts string, so the tag assertions below read like the
+    /// protocol they pin.
+    fn record_fields<'a>(facts: &'a [String], group: usize, name: &str) -> Vec<&'a str> {
+        facts[group]
+            .split(CAPS_RECORD_SEP)
+            .find(|record| record.split(CAPS_FIELD_SEP).next() == Some(name))
+            .map(|record| record.split(CAPS_FIELD_SEP).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn keycap_facts_resolve_text_for_every_group_of_the_installed_keymap() {
+        // The same compiled keymap that types answers for its caps, per
+        // group, with the real characters. Group 0 of us,ua
+        // is Latin; group 1 is the Ukrainian alphabet on the same positions.
+        let facts = compile_keymap(&XkbConfig {
+            layouts: "us,ua".into(),
+            ..XkbConfig::default()
+        })
+        .expect("us,ua should compile")
+        .caps_per_group;
+        assert_eq!(facts.len(), 2);
+
+        assert_eq!(record_fields(&facts, 0, "AD01"), ["AD01", "tq", "tQ"]);
+        // Group 1 is four-level: ua carries the Serbian ј/Ј on the AltGr
+        // levels of the same position, and the facts answer every level the
+        // keymap defines, not just the two the main page draws.
+        assert_eq!(
+            record_fields(&facts, 1, "AD01"),
+            ["AD01", "tй", "tЙ", "tј", "tЈ"]
+        );
+        // The number row: shifted and unshifted, same across these groups,
+        // plus four levels carrying the reserved block's first catalogue
+        // slot. Levels one to four are `us`'s own; five to eight the helper's.
+        assert_eq!(
+            record_fields(&facts, 0, "AE01"),
+            ["AE01", "t1", "t!", "t1", "t!", "t!", "t1", "t@", "t2"]
+        );
+        // A modifier position answers too — its keysyms are real, they just
+        // produce no character (the `x` kind).
+        let shift = record_fields(&facts, 0, "LFSH");
+        assert_eq!(shift[0], "LFSH");
+        assert!(shift[1..].iter().all(|f| f.starts_with('x')), "{shift:?}");
+    }
+
+    #[test]
+    fn a_textless_keysym_and_a_missing_level_are_reported_honestly() {
+        // The three unavailable shapes the panel must tell apart: real text,
+        // a symbol that produces no character (dead_acute, Linefeed — whose
+        // resolved control character is dropped rather than injected into the
+        // one-line protocol), and no symbol at all. A FOUR_LEVEL type keeps
+        // the level count at four so NoSymbol lands on its own level.
+        let keymap = "xkb_keymap {\n\
+            xkb_keycodes { include \"evdev\" };\n\
+            xkb_types { include \"basic+extra\" };\n\
+            xkb_compat { include \"basic\" };\n\
+            xkb_symbols {\n\
+                include \"pc+us\"\n\
+                key <AD01> { type[Group1] = \"FOUR_LEVEL\", [ a, A, dead_acute, NoSymbol ] };\n\
+                key <AC01> { type[Group1] = \"FOUR_LEVEL\", [ z, Z, Linefeed, NoSymbol ] };\n\
+            };\n\
+        };";
+        let context = xkbcommon::xkb::Context::new(xkbcommon::xkb::CONTEXT_NO_FLAGS);
+        let facts = keycap_facts(&compile_text(&context, keymap.to_string()).expect("fixture compiles"));
+        assert_eq!(
+            record_fields(&facts, 0, "AD01"),
+            ["AD01", "ta", "tA", "xdead_acute", "n"]
+        );
+        assert_eq!(
+            record_fields(&facts, 0, "AC01"),
+            ["AC01", "tz", "tZ", "xLinefeed", "n"]
+        );
+    }
+
     // ---- keycode and group bounds ----
 
     #[test]
@@ -1823,13 +2198,13 @@ mod tests {
             kb_file: "/nonexistent-fixture.xkb".into(),
             group: 0,
         };
-        assert_eq!(
-            compile_keymap_with(&config, Some(hostile.as_bytes())),
-            None,
+        assert!(
+            InstalledKeymap::compile(&config, Some(hostile.as_bytes())).is_none(),
             "the compile refuses the huge keycode"
         );
-        // A map that declares no keys answers no facts.
-        assert_eq!(keycap_facts_for_groups("xkb_keymap {}"), Vec::<String>::new());
+        // The same file without the hostile keycode installs: the gate is
+        // the keycode, not the fixture.
+        assert!(InstalledKeymap::compile(&config, Some(sane.as_bytes())).is_some());
     }
 
     #[test]
@@ -1853,24 +2228,24 @@ mod tests {
             kb_file: path.to_string_lossy().into_owned(),
             group: 0,
         };
-        let text = compile_keymap_with(&config, Some(two.as_slice()))
+        let keymap = InstalledKeymap::compile(&config, Some(two.as_slice()))
             .expect("the two-group fixture compiles");
-        assert_eq!(keycap_facts_for_groups(&text).len(), 2);
+        assert_eq!(keymap.groups, 2);
+        assert_eq!(keymap.caps_per_group.len(), 2);
+        assert_eq!(keymap.kb_file_mark, Some(hash_bytes(&two)));
         let _ = std::fs::remove_file(&path);
         let one_config = XkbConfig {
             kb_file: "/nonexistent-fixture.xkb".into(),
             ..config
         };
-        let one = compile_keymap_with(
+        let one = InstalledKeymap::compile(
             &one_config,
             Some(fixture_keymap("us", "").as_bytes()),
         )
         .expect("the one-group fixture compiles");
-        assert_eq!(keycap_facts_for_groups(&one).len(), 1);
+        assert_eq!(one.groups, 1);
+        assert_eq!(one.caps_per_group.len(), 1);
         // Uncompilable bytes answer None, not a guess.
-        assert_eq!(
-            compile_keymap_with(&one_config, Some(b"not a keymap")),
-            None
-        );
+        assert!(InstalledKeymap::compile(&one_config, Some(b"not a keymap")).is_none());
     }
 }

@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use wayland_client::Connection;
 
-use crate::keymap::{compile_keymap_with, hash_bytes, read_kb_file_bounded};
-use crate::protocol::{caps_reply, keycap_facts_for_groups, Command, Key};
+use crate::keymap::{hash_bytes, read_kb_file_bounded, InstalledKeymap};
+use crate::protocol::{caps_reply, Command, Key};
 use crate::seat::{persist_user_source, user_source_decision, OwnFiles, SourceDecision};
 use crate::state::{stamp, Hold, Shared, SharedRef};
 
@@ -78,7 +78,7 @@ pub(crate) fn hold_deadline(shared: &SharedRef, conn_id: u64) -> Option<Instant>
         .held
         .iter()
         .filter(|(code, hold)| {
-            hold.claimants.contains(&conn_id) && !shared.modifier_masks.contains_key(*code)
+            hold.claimants.contains(&conn_id) && !shared.is_modifier(**code)
         })
         .map(|(_, hold)| hold.since + cap)
         .min()
@@ -92,7 +92,7 @@ pub(crate) fn expire_stuck_keys(shared: &SharedRef, connection: &Connection) -> 
         .held
         .iter()
         .filter(|(code, hold)| {
-            !shared.modifier_masks.contains_key(*code) && now.duration_since(hold.since) >= cap
+            !shared.is_modifier(**code) && now.duration_since(hold.since) >= cap
         })
         .map(|(code, _)| *code)
         .collect();
@@ -229,8 +229,7 @@ fn apply_locked(
         // flips never pay a compile under the lock. The installed map's own
         // group count is the ceiling that fits it.
         let mark = kb_file_bytes.as_deref().map(hash_bytes);
-        let unchanged = shared.config.as_ref().is_some_and(|c| c.same_keymap(config))
-            && shared.kb_file_mark == mark;
+        let unchanged = shared.keeps_keymap(config, mark);
         if !unchanged {
             // Compile attempts pay the churn budget here, before any work,
             // so a file engineered to fail late in parse is still rate
@@ -252,23 +251,22 @@ fn apply_locked(
         // One compile serves the whole changed path: the ceiling counts it,
         // the install uploads it. Two compiles would cost double under the
         // lock and could disagree if the system xkb database changed in
-        // between; one text makes the ceiling the installed map's count.
-        let group_ceiling;
-        let compiled: Option<String>;
-        if unchanged {
-            group_ceiling = shared.caps_per_group.len().max(1);
-            compiled = None;
+        // between; one value makes the ceiling the installed map's count.
+        let installed = if unchanged {
+            if !group_in_range(config.group, shared.groups().max(1)) {
+                return "err bad group".to_string();
+            }
+            shared.regroup(config);
+            true
         } else {
-            let Some(text) = compile_keymap_with(config, kb_file_bytes.as_deref()) else {
+            let Some(keymap) = InstalledKeymap::compile(config, kb_file_bytes.as_deref()) else {
                 return "err cannot configure keymap".to_string();
             };
-            group_ceiling = keycap_facts_for_groups(&text).len().max(1);
-            compiled = Some(text);
-        }
-        if !group_in_range(config.group, group_ceiling) {
-            return "err bad group".to_string();
-        }
-        let installed = shared.install_config(config, kb_file_bytes.as_deref(), compiled.as_deref());
+            if !group_in_range(config.group, keymap.groups.max(1)) {
+                return "err bad group".to_string();
+            }
+            shared.install(keymap)
+        };
         let _ = connection.flush();
         // The generation rides on the reply: it is what the
         // panel correlates its keycap facts against, and a same-keymap
@@ -283,7 +281,7 @@ fn apply_locked(
     let Some(keyboard) = shared.keyboard.as_ref() else {
         return "err no virtual keyboard".to_string();
     };
-    if !shared.ready {
+    if !shared.has_keymap() {
         return "err no keymap yet".to_string();
     }
 
@@ -294,7 +292,11 @@ fn apply_locked(
     // Codes go out as evdev numbers, the xkb keycode minus 8.
     let resolve = |key: &Key| match key {
         Key::Code(code) => Some(*code),
-        Key::Name(name) => shared.codes.get(name).copied(),
+        Key::Name(name) => shared
+            .installed
+            .as_ref()
+            .and_then(|keymap| keymap.codes.get(name))
+            .copied(),
     };
 
     let mut pressed = None;
@@ -379,7 +381,7 @@ fn apply_locked(
         // group goes out alongside the mask the held keys imply rather than
         // alongside a zero.
         Command::Group(group) => {
-            if !group_in_range(group, shared.caps_per_group.len()) {
+            if !group_in_range(group, shared.groups()) {
                 return "err bad group".to_string();
             }
             let keyboard = keyboard.clone();
@@ -392,7 +394,11 @@ fn apply_locked(
         // answer another group's facts for a past-the-count group.
         Command::Caps { group, positions } => {
             let _ = keyboard;
-            return match caps_reply(shared.caps_gen, &shared.caps_per_group, group, &positions) {
+            let per_group = shared
+                .installed
+                .as_ref()
+                .map_or(&[][..], |keymap| keymap.caps_per_group.as_slice());
+            return match caps_reply(shared.caps_gen, per_group, group, &positions) {
                 Some(reply) => reply,
                 None => "err bad group".to_string(),
             };
@@ -406,7 +412,7 @@ fn apply_locked(
     // AD01 / up LFSH` would type `q`). Re-assert the mask whenever a modifier
     // code goes down or comes up, and the tap in between lands under it.
     if let Some(code) = pressed.or(released) {
-        if shared.modifier_masks.contains_key(&code) {
+        if shared.is_modifier(code) {
             keyboard.modifiers(shared.modifier_mask(), 0, 0, shared.group);
         }
     }
@@ -432,7 +438,6 @@ fn apply_locked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keymap::compile_keymap_with;
     use crate::protocol::parse;
 
     /// Shutdown closes the command gate before it releases anything, so the
@@ -478,9 +483,9 @@ mod tests {
         let count = |layouts: &str| {
             match parse(&format!("configure\tevdev\tpc105\t{layouts}\t\t\t\t0")) {
                 Some(Command::Configure(config)) => {
-                    let text = compile_keymap_with(&config, None)
-                        .expect("the fixture compiles");
-                    keycap_facts_for_groups(&text).len()
+                    InstalledKeymap::compile(&config, None)
+                        .expect("the fixture compiles")
+                        .groups
                 }
                 other => panic!("expected a configure, got {other:?}"),
             }
@@ -508,9 +513,10 @@ mod tests {
         assert_eq!(declared, 5, "the fixture must declare five");
         match parse("configure\tevdev\tpc105\tus,ru,ua,it,fr\t\t\t\t0") {
             Some(Command::Configure(config)) => {
-                let text = compile_keymap_with(&config, None)
+                let keymap = InstalledKeymap::compile(&config, None)
                     .expect("the five-layout declaration compiles");
-                assert_eq!(keycap_facts_for_groups(&text).len(), 4);
+                assert_eq!(keymap.groups, 4);
+                assert_eq!(keymap.caps_per_group.len(), 4);
             }
             other => panic!("expected a configure, got {other:?}"),
         }
