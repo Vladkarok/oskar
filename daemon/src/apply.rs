@@ -7,7 +7,8 @@ use wayland_client::Connection;
 use crate::keymap::{hash_bytes, read_kb_file_bounded, InstalledKeymap};
 use crate::protocol::{caps_reply, Command, Key};
 use crate::seat::{persist_user_source, user_source_decision, OwnFiles, SourceDecision};
-use crate::state::{stamp, Hold, Shared, SharedRef};
+use crate::claims::{Press, Release};
+use crate::state::{stamp, Shared, SharedRef};
 
 /// How long a non-modifier code may stay held before the helper lifts it.
 /// Fifteen seconds of held backspace is about six hundred
@@ -44,25 +45,33 @@ fn group_in_range(group: u32, installed_groups: usize) -> bool {
 /// one lock acquisition: an emptiness check followed by a separate
 /// re-locked `mods` would admit another connection's claim in between and
 /// clear the mask out from under it.
-pub(crate) fn release_all(shared: &SharedRef, connection: &Connection, held: Vec<u32>, conn_id: u64) {
-    let mut shared = shared.lock().unwrap();
-    let mut released_any = false;
-    for code in held {
-        let before = shared.held.contains_key(&code);
-        apply_locked(
-            &mut shared,
-            connection,
-            Command::Up(Key::Code(code)),
-            None,
-            conn_id,
-        );
-        released_any |= before;
+pub(crate) fn release_all(shared: &SharedRef, connection: &Connection, conn_id: u64) {
+    let mut guard = shared.lock().unwrap();
+    let shared = &mut *guard;
+    // A device that refuses key commands refuses the cleanup too, and the
+    // claims stay for the shutdown release to lift.
+    let (Some(keyboard), Some(keymap), true) =
+        (shared.keyboard.clone(), shared.installed.as_ref(), shared.accepts_keys())
+    else {
+        shared.claims.forget(conn_id);
+        return;
+    };
+    let group = shared.group;
+    let departure = shared
+        .claims
+        .drop_connection(conn_id, &keymap.modifier_masks, group);
+    for lift in departure.lifts {
+        if lift.release {
+            keyboard.key(stamp(), lift.code, 0);
+        }
+        if let Some(mask) = lift.mask {
+            keyboard.modifiers(mask, 0, 0, group);
+        }
+        let _ = connection.flush();
     }
-    // The mask is zeroed only when this connection's departure actually
-    // lifted something: a manual `mods <mask>` carries no claim, and a
-    // connection that held nothing must not wipe a survivor's mask.
-    if released_any && shared.held.is_empty() {
-        apply_locked(&mut shared, connection, Command::Mods(0), None, conn_id);
+    if departure.zero_mask {
+        keyboard.modifiers(0, 0, 0, group);
+        let _ = connection.flush();
     }
 }
 
@@ -73,37 +82,31 @@ pub(crate) fn release_all(shared: &SharedRef, connection: &Connection, held: Vec
 /// wakes zero times, and a holding one wakes once.
 pub(crate) fn hold_deadline(shared: &SharedRef, conn_id: u64) -> Option<Instant> {
     let shared = shared.lock().unwrap();
-    let cap = hold_cap();
+    let masks = shared.installed.as_ref()?;
     shared
-        .held
-        .iter()
-        .filter(|(code, hold)| {
-            hold.claimants.contains(&conn_id) && !shared.is_modifier(**code)
-        })
-        .map(|(_, hold)| hold.since + cap)
-        .min()
+        .claims
+        .next_deadline(conn_id, hold_cap(), &masks.modifier_masks)
 }
 
-pub(crate) fn expire_stuck_keys(shared: &SharedRef, connection: &Connection) -> Vec<u32> {
+/// Lifts every non-modifier code held past the cap, whichever connection
+/// claims it; `conn_id` is the connection whose thread enforces it.
+pub(crate) fn expire_stuck_keys(shared: &SharedRef, connection: &Connection, conn_id: u64) {
     let mut shared = shared.lock().unwrap();
     let cap = hold_cap();
-    let now = Instant::now();
-    let expired: Vec<u32> = shared
-        .held
-        .iter()
-        .filter(|(code, hold)| {
-            !shared.is_modifier(**code) && now.duration_since(hold.since) >= cap
-        })
-        .map(|(code, _)| *code)
-        .collect();
-    if expired.is_empty() {
-        return expired;
-    }
     let Some(keyboard) = shared.keyboard.clone() else {
-        return Vec::new();
+        return;
     };
+    let shared = &mut *shared;
+    let Some(keymap) = shared.installed.as_ref() else {
+        return;
+    };
+    let expired = shared
+        .claims
+        .expire(conn_id, Instant::now(), cap, &keymap.modifier_masks);
+    if expired.is_empty() {
+        return;
+    }
     for code in &expired {
-        shared.held.remove(code);
         keyboard.key(stamp(), *code, 0);
         eprintln!(
             "releasing stuck key {code} held past {} ms",
@@ -111,7 +114,6 @@ pub(crate) fn expire_stuck_keys(shared: &SharedRef, connection: &Connection) -> 
         );
     }
     let _ = connection.flush();
-    expired
 }
 
 /// Lifts every code the device is holding, zeroes the modifier mask and
@@ -147,9 +149,8 @@ pub(crate) fn release_everything(shared_arc: &SharedRef, connection: &Connection
     let Some(keyboard) = shared.keyboard.clone() else {
         return Vec::new();
     };
-    let held: Vec<u32> = shared.held.keys().copied().collect();
+    let held = shared.claims.drain();
     for code in &held {
-        shared.held.remove(code);
         keyboard.key(stamp(), *code, 0);
     }
     keyboard.modifiers(0, 0, 0, shared.group);
@@ -170,20 +171,18 @@ pub(crate) fn apply(
     shared: &SharedRef,
     connection: &Connection,
     command: Command,
-    held: Option<&mut Vec<u32>>,
     conn_id: u64,
 ) -> String {
     // Every command runs under the lock; the lock is held only for bounded
     // work — compiles pay the churn budget at the gate.
     let mut guard = shared.lock().unwrap();
-    apply_locked(&mut guard, connection, command, held, conn_id)
+    apply_locked(&mut guard, connection, command, conn_id)
 }
 
 fn apply_locked(
     shared: &mut Shared,
     connection: &Connection,
     command: Command,
-    held: Option<&mut Vec<u32>>,
     conn_id: u64,
 ) -> String {
     if shared.shutting_down {
@@ -309,7 +308,7 @@ fn apply_locked(
         // someone else's hold. Neither is sent; the claim is left alone.
         Command::Tap(ref key) => match resolve(key) {
             Some(code) => {
-                if shared.held.contains_key(&code) {
+                if shared.claims.is_held(code) {
                     return "err key held".to_string();
                 }
                 keyboard.key(stamp(), code, 1);
@@ -319,25 +318,7 @@ fn apply_locked(
         },
         Command::Down(ref key) => match resolve(key) {
             Some(code) => {
-                // The claim set is the authority: the device press belongs to
-                // the first claim and the release to the last, so a duplicate
-                // `down` neither re-presses nor re-claims. Gating on the set
-                // (not the connection's own list) is what lets a connection
-                // re-claim after a keymap swap drained the claims out from
-                // under it — its list still shows the code, but the device
-                // press is genuinely new again.
-                let hold = shared.held.entry(code).or_insert_with(|| Hold {
-                    claimants: std::collections::HashSet::new(),
-                    since: Instant::now(),
-                });
-                let was_first = hold.claimants.is_empty();
-                if !hold.claimants.contains(&conn_id) {
-                    hold.claimants.insert(conn_id);
-                }
-                if was_first {
-                    // The stuck-key cap measures the device press, so a
-                    // re-press after the last claim went restarts the clock.
-                    hold.since = Instant::now();
+                if shared.claims.down(conn_id, code, Instant::now()) == Press::Pressed {
                     keyboard.key(stamp(), code, 1);
                 }
                 pressed = Some(code);
@@ -346,29 +327,10 @@ fn apply_locked(
         },
         Command::Up(ref key) => match resolve(key) {
             Some(code) => {
-                // A claim authorizes a release: the device sees the key go up
-                // only when the last claim on it goes. A connection that
-                // never claimed the code cannot end another connection's
-                // hold, and says so. An Up for a code nothing holds is still
-                // forwarded — the compositor drops releases for keys it does
-                // not consider held, and refusing would strand a client's
-                // view of its own state after a mid-hold keymap swap
-                // released everything behind its back.
-                let send_release = match shared.held.get_mut(&code) {
-                    Some(hold) => {
-                        if !hold.claimants.remove(&conn_id) {
-                            return "err not holding".to_string();
-                        }
-                        let last = hold.claimants.is_empty();
-                        if last {
-                            shared.held.remove(&code);
-                        }
-                        last
-                    }
-                    None => true,
-                };
-                if send_release {
-                    keyboard.key(stamp(), code, 0);
+                match shared.claims.up(conn_id, code) {
+                    Release::NotHolding => return "err not holding".to_string(),
+                    outcome if outcome.sends_release() => keyboard.key(stamp(), code, 0),
+                    _ => {}
                 }
                 released = Some(code);
             }
@@ -417,17 +379,6 @@ fn apply_locked(
         }
     }
 
-    if let Some(held) = held {
-        if let Some(code) = pressed {
-            if !held.contains(&code) {
-                held.push(code);
-            }
-        }
-        if let Some(code) = released {
-            held.retain(|entry| *entry != code);
-        }
-    }
-
     // Requests sit in the connection buffer until flushed, and the event loop
     // may be parked with nothing to wake it, so flush here rather than hoping
     // it happens soon.
@@ -451,14 +402,14 @@ mod tests {
         let connection = Connection::from_socket(ours).unwrap();
         let shared: SharedRef = std::sync::Arc::new(std::sync::Mutex::new(Shared::default()));
         assert_ne!(
-            apply(&shared, &connection, Command::Mods(0), None, 1),
+            apply(&shared, &connection, Command::Mods(0), 1),
             "err shutting down",
             "an open gate serves commands"
         );
         assert!(release_everything(&shared, &connection).is_empty());
         assert!(shared.lock().unwrap().shutting_down, "the release closes the gate");
         for command in [Command::Mods(0), Command::Group(0), parse("tap AD01").unwrap()] {
-            assert_eq!(apply(&shared, &connection, command, None, 1), "err shutting down");
+            assert_eq!(apply(&shared, &connection, command, 1), "err shutting down");
         }
     }
 

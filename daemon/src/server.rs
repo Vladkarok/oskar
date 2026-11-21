@@ -93,11 +93,6 @@ fn handle_client(stream: UnixStream, shared: SharedRef, connection: Connection, 
         return;
     };
     let out = Outbox::new(out);
-    // Keys this connection pressed and has not released. If the shell restarts
-    // mid-chord the compositor would otherwise keep Ctrl logically down for the
-    // rest of the session, which looks like a broken machine rather than a
-    // broken plugin.
-    let mut held: Vec<u32> = Vec::new();
     static CONNECTION: AtomicU64 = AtomicU64::new(1);
     let conn_id = CONNECTION.fetch_add(1, Ordering::Relaxed);
 
@@ -177,9 +172,7 @@ fn handle_client(stream: UnixStream, shared: SharedRef, connection: Connection, 
             break;
         }
         if hold_deadline(&shared, conn_id).is_some_and(|deadline| deadline <= Instant::now()) {
-            for code in expire_stuck_keys(&shared, &connection) {
-                held.retain(|entry| *entry != code);
-            }
+            expire_stuck_keys(&shared, &connection, conn_id);
         }
         // The idle window is traffic-gated like the others (a client
         // streaming frames keeps the reads succeeding; only silence
@@ -228,9 +221,7 @@ fn handle_client(stream: UnixStream, shared: SharedRef, connection: Connection, 
                 {
                     break;
                 }
-                for code in expire_stuck_keys(&shared, &connection) {
-                    held.retain(|entry| *entry != code);
-                }
+                expire_stuck_keys(&shared, &connection, conn_id);
                 continue;
             }
             Err(_) => break,
@@ -258,9 +249,7 @@ fn handle_client(stream: UnixStream, shared: SharedRef, connection: Connection, 
                 break;
             }
             if hold_deadline(&shared, conn_id).is_some_and(|deadline| deadline <= Instant::now()) {
-                for code in expire_stuck_keys(&shared, &connection) {
-                    held.retain(|entry| *entry != code);
-                }
+                expire_stuck_keys(&shared, &connection, conn_id);
             }
             let mut line_bytes = pending.drain(..=nl).collect::<Vec<u8>>();
             line_bytes.pop(); // the newline itself
@@ -381,18 +370,14 @@ fn handle_client(stream: UnixStream, shared: SharedRef, connection: Connection, 
                         wait_serving_holds(
                             &rx,
                             || hold_deadline(&shared, conn_id),
-                            || {
-                                for code in expire_stuck_keys(&shared, &connection) {
-                                    held.retain(|entry| *entry != code);
-                                }
-                            },
+                            || expire_stuck_keys(&shared, &connection, conn_id),
                         )
                     } else {
                         SeatError::Unreachable.reply()
                     }
                 }
                 None => match parse(line) {
-                    Some(command) => apply(&shared, &connection, command, Some(&mut held), conn_id),
+                    Some(command) => apply(&shared, &connection, command, conn_id),
                     None => "err unknown command".to_string(),
                 },
             };
@@ -417,7 +402,11 @@ fn handle_client(stream: UnixStream, shared: SharedRef, connection: Connection, 
     }
 
     SUBSCRIBERS.unsubscribe(conn_id);
-    release_all(&shared, &connection, held, conn_id);
+    // Whatever this connection still holds goes up with it. If the shell
+    // restarts mid-chord the compositor would otherwise keep Ctrl logically
+    // down for the rest of the session, which looks like a broken machine
+    // rather than a broken plugin.
+    release_all(&shared, &connection, conn_id);
 }
 
 /// A seat verb as work a worker thread can run: everything it needs is

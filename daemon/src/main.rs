@@ -65,6 +65,7 @@
 //! wedged. Modifier codes are exempt; locked Shift is deliberately held.
 
 mod apply;
+mod claims;
 mod events;
 mod hyprland;
 mod json;

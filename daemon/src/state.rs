@@ -11,20 +11,13 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
 
+use crate::claims::Claims;
 use crate::keymap::{hash_bytes, upload_keymap, InstalledKeymap, XkbConfig};
 use crate::seat::publish_keymap;
 
 pub(crate) fn stamp() -> u32 {
     static COUNTER: AtomicU32 = AtomicU32::new(1);
     COUNTER.fetch_add(1, Ordering::Relaxed)
-}
-
-/// One logical press: who is claiming it, and when the device first saw it go
-/// down. The instant belongs to the press rather than to any one claim, since
-/// the device only holds the key once however many connections want it.
-pub(crate) struct Hold {
-    pub(crate) claimants: std::collections::HashSet<u64>,
-    pub(crate) since: Instant,
 }
 
 /// What the socket threads need. Wayland proxies are Send + Sync and the
@@ -49,10 +42,7 @@ pub(crate) struct Shared {
     /// Which compiled layout is active.
     pub(crate) group: u32,
     /// Evdev codes held at the device, with the connections claiming each.
-    /// The device is shared, so a code is one logical press with many
-    /// claimants: it goes down with the first claim and up with the last
-    /// release, and a claim is what authorizes a release.
-    pub(crate) held: std::collections::HashMap<u32, Hold>,
+    pub(crate) claims: Claims,
     pub(crate) uploads: std::collections::VecDeque<Instant>,
     /// The compositor's `kb_file` as last seen by a `seat` read or a
     /// `share`. The configure path reads it without asking the compositor
@@ -64,6 +54,12 @@ impl Shared {
     /// Everything that must be true before a key can actually land.
     pub(crate) fn is_ready(&self) -> bool {
         self.keyboard.is_some() && self.has_keymap()
+    }
+
+    /// Whether a key command may reach the device: the gate every `down`,
+    /// `up` and `mods` passes before it is applied.
+    pub(crate) fn accepts_keys(&self) -> bool {
+        !self.shutting_down && self.is_ready()
     }
 
     /// Whether the device holds a keymap with keys in it.
@@ -93,25 +89,11 @@ impl Shared {
 
     /// The modifier mask the device should be reporting: every bit carried by
     /// a code some connection currently holds, read at the group the device is
-    /// typing in — the same position can mean different modifiers per group.
-    /// Derived from `held` rather than accumulated, so it cannot drift out of
-    /// step with what is pressed.
+    /// typing in (`Claims::modifier_mask`).
     pub(crate) fn modifier_mask(&self) -> u32 {
-        let Some(keymap) = self.installed.as_ref() else {
-            return 0;
-        };
-        self.held
-            .keys()
-            .filter_map(|code| match keymap.modifier_masks.get(code) {
-                // A group beyond the keymap's own count wraps in xkb; the
-                // first group's bit is the honest answer for it.
-                Some(per_group) => per_group
-                    .get(self.group as usize)
-                    .or_else(|| per_group.first())
-                    .copied(),
-                None => None,
-            })
-            .fold(0, |mask, bit| mask | bit)
+        self.installed.as_ref().map_or(0, |keymap| {
+            self.claims.modifier_mask(&keymap.modifier_masks, self.group)
+        })
     }
 
     /// Compiles a configure and installs the result, unless it asks for the
@@ -168,7 +150,7 @@ impl Shared {
             return false;
         };
         if self.has_keymap() {
-            for (code, _) in self.held.drain() {
+            for code in self.claims.drain() {
                 keyboard.key(stamp(), code, 0);
             }
             keyboard.modifiers(0, 0, 0, self.group);
