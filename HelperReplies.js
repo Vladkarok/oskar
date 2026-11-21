@@ -2,9 +2,7 @@
 .import "ChordAcks.js" as ChordAcks
 .import "KeyboardSession.js" as Session
 .import "ModifierReducer.js" as Modifiers
-.import "SettleGuard.js" as SettleGuard
-.import "LayoutDevices.js" as Devices
-.import "SeatMotion.js" as SeatMotion
+.import "SeatFollow.js" as SeatFollow
 
 // What one line from the helper MEANS: the reply dispatch, as a pure
 // function of the panel's reply state. Nothing here writes a line, calls
@@ -23,7 +21,7 @@
 // The original order of writes and effects is therefore part of the
 // behaviour, and so is reading the LIVE value at each transition. That is
 // why state transitions are actions too: `session` / `modifiers` /
-// `settleGuardConnected` / `gateFromSession` name the pure transition and
+// `followConnected` / `gateFromSession` name the pure transition and
 // the executor applies it to the property's current value, exactly where
 // the handler used to.
 //
@@ -31,22 +29,16 @@
 //   chordAcks            the reply-correlation ledger (ChordAcks.js)
 //   session              the configure/handshake session (KeyboardSession.js)
 //   modifierState        the modifier reducer's state (ModifierReducer.js)
-//   settleGuard          the restart-settle guard (SettleGuard.js)
 //   inputReady           the typing gate
 //   serviceIncompatible  the installed helper speaks another protocol
 //   capsFactsFailed      keycap facts proved disagreement
 //   socketReconnected    the socket reached `connected` and no hello has
 //                        been answered on it yet (HelperLink's flag)
-//   startupKeyboards, startupInventorySeen, startupKeyboardName,
-//   anchorKeyboardName   the device inventory the `seat` reply's `safe`
-//                        list fills
-//   seatMotion           who moved on the seat, over time (SeatMotion.js):
-//                        the newest mover, whether it was the panel's own
-//                        echo, a lone move awaiting its quiet, and the
-//                        last reading
-//   seatAsk              the seat request coalescer: "idle", "asked" (one
-//                        `seat` outstanding) or "again" (asked, and
-//                        something changed since the ask went out)
+//   follow               the seat as the panel sees it (SeatFollow.js):
+//                        the settle guard, who moved, the seat request
+//                        coalescer, the inventory the `seat` reply's
+//                        `safe` list fills, the anchor, the switch set
+//                        and the followed group
 //
 // The context the steps read: { groupCount, capsPositions, now } — how
 // many groups the configured keymap carries, the declared positions a caps
@@ -59,7 +51,8 @@
 //                            reducer's lines are NOT emitted — every
 //                            transition here settles to a world the device
 //                            already agrees with
-//   settleGuardConnected     settleGuard = SettleGuard.connected(settleGuard)
+//   follow { key, value }    write one field of `follow` (SeatFollow.FIELDS)
+//   followConnected          follow = SeatFollow.connected(follow)
 //   gateFromSession          inputReady = Session.typingReady(session)
 //   gateOpenIfReady          inputReady = true only if typingReady(session)
 //   send { line }            the one write choke point; a written line
@@ -76,9 +69,9 @@
 //   groupConfirmed { group } the ack's group, for the restart fallback
 //   seatFacts { devices, kbFile, titles, moved, motion }   the seat's
 //                            reading, the newest mover, and the lone-move
-//                            question it answers (SeatMotion.reading), for
-//                            the keyboard's layout ingest (the LayoutDevices
-//                            tiers, the settle guard, the configure)
+//                            question it answers, for SeatFollow.reading,
+//                            which the keyboard runs with the facts only
+//                            it can read (the keymap files, the clock)
 //   quietAt { at }           call motionQuiet at this time on the panel's
 //                            clock: a lone-looking move awaits its quiet
 //   configureUnseated        configure from what the panel already holds:
@@ -86,8 +79,9 @@
 //                            has no readable keyboard, and typing needs
 //                            one configure to open the gate
 //   seatUnavailable          the helper answered `err no seat backend`:
-//                            empty the switch set, so the language button
-//                            draws disabled as well as acting inert
+//                            follow = SeatFollow.unavailable(follow), so the
+//                            language button draws disabled as well as
+//                            acting inert
 //   shareKeymap              point the compositor at the published keymap
 //   shareFinished { ok, reply }   the `share` run's verdict; `reply` is the
 //                            refusal when it failed
@@ -95,11 +89,9 @@
 
 /// The reply-state fields a `set` action may name.
 var STATE_KEYS = [
-    "chordAcks", "session", "modifierState", "settleGuard",
+    "chordAcks", "session", "modifierState",
     "inputReady", "serviceIncompatible", "capsFactsFailed",
-    "socketReconnected",
-    "startupKeyboards", "startupInventorySeen", "startupKeyboardName",
-    "anchorKeyboardName", "seatMotion", "seatAsk"
+    "socketReconnected", "follow"
 ]
 
 /// The refusals a seat verb (`seat`, `switch`, `share`, `events`) can earn:
@@ -146,8 +138,14 @@ function apply(state, action) {
         next.modifierState = Modifiers.reduce(state.modifierState,
             action.event).state
         break
-    case "settleGuardConnected":
-        next.settleGuard = SettleGuard.connected(state.settleGuard)
+    case "follow":
+        next.follow = SeatFollow.put(state.follow, action.key, action.value)
+        break
+    case "followConnected":
+        next.follow = SeatFollow.connected(state.follow)
+        break
+    case "seatUnavailable":
+        next.follow = SeatFollow.unavailable(state.follow)
         break
     case "gateFromSession":
         next.inputReady = Session.typingReady(state.session)
@@ -184,6 +182,17 @@ function send(p, line) {
 
 function result(p) {
     return { state: p.state, actions: p.actions }
+}
+
+/// One write to the `follow` record.
+function follow(p, key, value) {
+    emit(p, { op: "follow", key: key, value: value })
+}
+
+/// A SeatFollow step's program, carried into this one in its order.
+function absorb(p, step) {
+    for (var i = 0; i < step.actions.length; i++) emit(p, step.actions[i])
+    return step
 }
 
 /// The caps request for one group: the group, then the declared positions.
@@ -298,10 +307,10 @@ function connectionLost(state) {
     set(p, "chordAcks", ChordAcks.connectionLost(p.state.chordAcks))
     // A `seat` outstanding on the dead socket is never answered; the next
     // connection's hello asks afresh.
-    set(p, "seatAsk", "idle")
+    follow(p, "ask", "idle")
     // Its events die with it: no candidate waits for a quiet the dead
     // socket can no longer report, and the next reading is after a gap.
-    set(p, "seatMotion", SeatMotion.reconnected(p.state.seatMotion))
+    absorb(p, SeatFollow.reconnected(p.state.follow))
     return result(p)
 }
 
@@ -312,11 +321,11 @@ function connectionLost(state) {
 /// one per event, and the last reading is always taken after the last
 /// change was announced.
 function askSeat(p) {
-    if (p.state.seatAsk === "asked" || p.state.seatAsk === "again") {
-        set(p, "seatAsk", "again")
+    if (p.state.follow.ask === "asked" || p.state.follow.ask === "again") {
+        follow(p, "ask", "again")
         return
     }
-    set(p, "seatAsk", "asked")
+    follow(p, "ask", "asked")
     send(p, "seat")
 }
 
@@ -328,25 +337,20 @@ function seatWanted(state) {
     return result(p)
 }
 
-/// The quiet timer's tick (SeatMotion.quiet), as a program the keyboard
+/// The quiet timer's tick (SeatFollow.quiet), as a program the keyboard
 /// runs like a reply's: when the lone-looking move stayed alone, the next
 /// reading judges it.
 function motionQuiet(state, now) {
     var p = program(state)
-    var q = SeatMotion.quiet(p.state.seatMotion, now)
-    set(p, "seatMotion", q.state)
-    if (q.ask) askSeat(p)
-    else if (q.confirmAt >= 0) emit(p, { op: "quietAt", at: q.confirmAt })
+    if (absorb(p, SeatFollow.quiet(p.state.follow, now)).ask) askSeat(p)
     return result(p)
 }
 
 /// A pushed event. `event\tlayout\t<device>\t<group>`: a keyboard's group
-/// moved. Every device but a virtual keyboard is recorded in SeatMotion
-/// BEFORE the reading it triggers — pseudo-devices too, as evidence of a
-/// burst — with whether the move was the echo of the panel's own click
-/// (the event's group against the click's, SettleGuard.isEcho, on the
-/// context's clock). The group is not otherwise taken from the event: the
-/// reading is the evidence, judged by the settle guard like every reading.
+/// moved, recorded by SeatFollow.layoutEvent on the context's clock BEFORE
+/// the reading it may ask for. The group is not otherwise taken from the
+/// event: the reading is the evidence, judged by the settle guard like
+/// every reading.
 /// `event\tdevices`: the device set or the input configuration changed
 /// (hotplug, a config reload) — the layout list itself may have moved
 /// without any group moving. Unknown kinds are a newer helper's and mean
@@ -354,7 +358,6 @@ function motionQuiet(state, now) {
 function eventLine(p, line, ctx) {
     var fields = line.split("\t")
     if (fields[1] === "layout") {
-        var device = String(fields[2] || "").trim()
         // Only a physical keyboard's move is evidence. The helper's own
         // virtual keyboard moves on every configure this panel sends, and
         // the compositor announces it (and parks `main` on it for a
@@ -367,16 +370,9 @@ function eventLine(p, line, ctx) {
         // TYPED device may answer is LayoutDevices' decision, not this one.
         var now = ctx && typeof ctx.now === "number" && isFinite(ctx.now)
             ? ctx.now : 0
-        if (device !== "") {
-            var moved = SeatMotion.event(p.state.seatMotion, device,
-                SettleGuard.isEcho(p.state.settleGuard, device,
-                    parseInt(fields[3], 10), now),
-                now, p.state.startupKeyboards)
-            set(p, "seatMotion", moved.state)
-            if (moved.confirmAt >= 0) emit(p, { op: "quietAt", at: moved.confirmAt })
-        }
-        if (device !== "" && !Devices.isTyped(device)) return
-        askSeat(p)
+        if (absorb(p, SeatFollow.layoutEvent(p.state.follow, fields[2],
+                parseInt(fields[3], 10), now)).ask)
+            askSeat(p)
     } else if (fields[1] === "devices") {
         askSeat(p)
     }
@@ -430,13 +426,11 @@ function seatReply(p, reply) {
     if (reply.indexOf("seat\t") === 0) {
         var seat = parseSeat(reply)
         if (seat) {
-            inventory(p, seat.safe)
-            var judged = SeatMotion.reading(p.state.seatMotion, seat.devices)
-            var motion = p.state.seatMotion || SeatMotion.initial()
-            set(p, "seatMotion", judged.state)
+            absorb(p, SeatFollow.inventory(p.state.follow, seat.safe))
+            var judged = absorb(p, SeatFollow.judge(p.state.follow, seat.devices))
             emit(p, { op: "seatFacts", devices: seat.devices,
                 kbFile: seat.kbFile, titles: seat.titles,
-                moved: String(motion.mover || ""), motion: judged.motion })
+                moved: judged.moved, motion: judged.motion })
             // A seat with no readable keyboard gives the ingest no group to
             // configure, and may stay that way for good (a keyboard sharing
             // its device group with a touchpad, a mouse-only desk). Typing
@@ -444,7 +438,7 @@ function seatReply(p, reply) {
             // defaults, once per helper world, as without a seat backend.
             // The ingest has already emptied the switch set, so the
             // language button stays inert.
-            if (!Devices.hasReading(seat.devices, seat.safe) && unconfigured(p))
+            if (!SeatFollow.hasReading(p.state.follow, seat.devices) && unconfigured(p))
                 emit(p, { op: "configureUnseated" })
         } else {
             emit(p, { op: "warn", args: ["[oskar] unreadable seat reply"] })
@@ -468,11 +462,11 @@ function seatReply(p, reply) {
         emit(p, { op: "warn", args: ["[oskar] the helper could not read the seat:",
             reply] })
     }
-    if (p.state.seatAsk === "again") {
-        set(p, "seatAsk", "asked")
+    if (p.state.follow.ask === "again") {
+        follow(p, "ask", "asked")
         send(p, "seat")
     } else {
-        set(p, "seatAsk", "idle")
+        follow(p, "ask", "idle")
     }
 }
 
@@ -518,10 +512,10 @@ function helloAcked(p) {
         // — the helper is back at group 0 and whatever this panel followed
         // or commanded belongs to the old socket. The next reading
         // establishes and arms the post-reconnect window.
-        emit(p, { op: "settleGuardConnected" })
+        emit(p, { op: "followConnected" })
         // The old connection's events die with it; its last reading is the
         // base the first reading after the gap is compared with.
-        set(p, "seatMotion", SeatMotion.reconnected(p.state.seatMotion))
+        absorb(p, SeatFollow.reconnected(p.state.follow))
         emit(p, { op: "modifiers", event: { type: "releaseAll" } })
         // Session bookkeeping starts over with the connection: the next
         // configure's identity must be compared against what THIS helper
@@ -545,16 +539,6 @@ function helloAcked(p) {
     // panel's group cursor would send whatever it held before the first
     // sync).
     askSeat(p)
-}
-
-function inventory(p, names) {
-    set(p, "startupKeyboards", names)
-    if (!p.state.startupInventorySeen) {
-        set(p, "startupInventorySeen", true)
-        set(p, "startupKeyboardName", names.length > 0 ? names[0] : "")
-        if (!p.state.anchorKeyboardName)
-            set(p, "anchorKeyboardName", p.state.startupKeyboardName)
-    }
 }
 
 function configuredReply(p, reply, ctx) {

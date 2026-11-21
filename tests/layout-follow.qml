@@ -1,9 +1,12 @@
 // Which group the panel follows as the seat moves under it: the helper's
 // layout events and seat readings, through the reply dispatch and the quiet
-// timer, into the same decisions Keyboard.ingestSeatFacts makes
-// (LayoutDevices.select, the settle guard, LayoutDevices.anchorAfter).
-// Nothing on the host loads Keyboard.qml, so `ingest` below restates that
-// wiring; the modules it calls are the real ones.
+// timer, into SeatFollow.reading — the follow decision itself, not a copy.
+// `exec` below is Keyboard.runReplyActions over plain data: every action
+// applied to the live state in order (HelperReplies.apply), a reading's
+// program run where its `seatFacts` stands, and the panel's effects (the
+// timers, the configure) recorded. The helper's side — its virtual
+// keyboard moving on a changed configure, fcitx5 mirroring it, the
+// replies — is simulated around it.
 //
 // The replay is the owner's seat as captured on 2026-09-27
 // (.scratch/dev-ease/evidence/altshift-capture-2026-09-27.log): every
@@ -18,12 +21,11 @@
 // Run with tools/run-tests.sh — no compositor, no display.
 import QtQml
 import "../HelperReplies.js" as Replies
+import "../SeatFollow.js" as SeatFollow
 import "../ChordAcks.js" as ChordAcks
 import "../KeyboardSession.js" as Session
 import "../ModifierReducer.js" as Modifiers
-import "../SettleGuard.js" as SettleGuard
 import "../SeatMotion.js" as SeatMotion
-import "../LayoutDevices.js" as LayoutDevices
 import "harness.js" as T
 
 QtObject {
@@ -156,25 +158,27 @@ QtObject {
         // A panel mid-session: its reply state, the group it follows, the
         // remembered group (persisted from configure acks), its timers.
         function panel(s, anchor, remembered) {
+            var follow = SeatFollow.initial()
+            follow = SeatFollow.put(follow, "keyboards", SAFE)
+            follow = SeatFollow.put(follow, "inventorySeen", true)
+            follow = SeatFollow.put(follow, "firstKeyboard", SAFE[0])
+            follow = SeatFollow.put(follow, "anchor", anchor)
             return {
                 seat: s,
                 state: {
                     chordAcks: ChordAcks.initial(), session: Session.initial(),
-                    modifierState: Modifiers.initialState(),
-                    settleGuard: SettleGuard.initial(), inputReady: true,
+                    modifierState: Modifiers.initialState(), inputReady: true,
                     serviceIncompatible: false, capsFactsFailed: false,
-                    socketReconnected: false, startupKeyboards: SAFE,
-                    startupInventorySeen: true, startupKeyboardName: SAFE[0],
-                    anchorKeyboardName: anchor, seatMotion: SeatMotion.initial(),
-                    seatAsk: "idle"
+                    socketReconnected: false, follow: follow
                 },
                 remembered: remembered,
+                // The helper's installed group: -1 before its first configure.
+                installed: -1,
                 group: -1,
-                switchSet: [],
                 holds: 0,
                 quietAt: [],
                 recheckAt: -1,
-                anchors: []
+                persisted: []
             }
         }
 
@@ -182,54 +186,56 @@ QtObject {
             return { groupCount: 2, capsPositions: "AD01", now: now }
         }
 
-        // Keyboard.ingestSeatFacts' decisions, in its order.
-        function ingest(m, facts, now) {
-            var picked = LayoutDevices.select(facts.devices,
-                m.state.anchorKeyboardName, m.state.startupKeyboards,
-                m.remembered, facts.moved, facts.motion)
-            m.switchSet = picked.switchSet
-            if (!picked.reading) return
-            var settle = SettleGuard.decide(m.state.settleGuard, picked.group, now,
-                LayoutDevices.loneAnchor(picked, m.state.anchorKeyboardName))
-            m.state.settleGuard = settle.state
-            if (!settle.follow) {
-                m.holds += 1
-                m.recheckAt = now + SettleGuard.QUIESCE_MS + 100
-            }
-            var learned = LayoutDevices.anchorAfter(picked, settle.follow)
-            if (learned) m.state.anchorKeyboardName = learned
-            m.anchors.push(m.state.anchorKeyboardName)
-            var group = settle.follow ? picked.group : settle.held
-            if (group === m.group) return
-            m.group = group
-            m.remembered = group
-            // The configure moves the helper's virtual keyboard, and
-            // fcitx5's follows; both are announced, neither is evidence.
-            m.seat.groups[ours] = group
-            m.seat.groups[fcitx] = group
-            run(m, Replies.dispatch(m.state, "event\tlayout\t" + ours + "\t" + group,
-                ctx(now)), now)
+        // What the keyboard hands SeatFollow.reading beside the facts: no
+        // kb_file anywhere on this desk, nothing shared yet.
+        function followCtx(m, now) {
+            return { now: now, remembered: m.remembered, runtimeDir: "/run/user/1000",
+                userKeymapFile: "", kbFileExists: false, shared: 0 }
         }
 
-        function run(m, r, now) {
-            m.state = r.state
-            for (var i = 0; i < r.actions.length; i++) {
-                var a = r.actions[i]
-                if (a.op === "seatFacts") ingest(m, a, now)
+        // The configure: the helper installs the group, the ack persists it
+        // as `remembered`. A group-only change moves the helper's virtual
+        // keyboard, and fcitx5's follows; both are announced, neither is
+        // evidence. The same group again is the helper's no-op.
+        function configure(m, group, now) {
+            m.group = m.state.follow.group
+            if (group === m.installed) return
+            m.installed = group
+            m.remembered = group
+            m.seat.groups[ours] = group
+            m.seat.groups[fcitx] = group
+            line(m, "event\tlayout\t" + ours + "\t" + group, now)
+        }
+
+        // Keyboard.runReplyActions, in order, against the live state.
+        function exec(m, actions, now) {
+            for (var i = 0; i < actions.length; i++) {
+                var a = actions[i]
+                m.state = Replies.apply(m.state, a)
+                if (a.op === "seatFacts")
+                    exec(m, SeatFollow.reading(m.state.follow, a, followCtx(m, now)).actions, now)
                 else if (a.op === "quietAt") m.quietAt.push(a.at)
+                else if (a.op === "recheck") {
+                    m.holds += 1
+                    m.recheckAt = now + SeatFollow.RECHECK_MS
+                } else if (a.op === "persistDevice") m.persisted.push(a.name)
+                else if (a.op === "configure") configure(m, a.group, now)
             }
-            return r
         }
 
         function line(m, text, now) {
-            return run(m, Replies.dispatch(m.state, text, ctx(now)), now)
+            var popped = Replies.pop(m.state, text)
+            exec(m, popped.actions, now)
+            var routed = Replies.route(m.state, popped.reply, popped.verb, ctx(now))
+            exec(m, routed.actions, now)
+            return { actions: popped.actions.concat(routed.actions) }
         }
 
         // The helper answers every outstanding seat ask with the seat as
         // it stands.
         function drain(m, now) {
             var guard = 0
-            while (m.state.seatAsk !== "idle" && guard++ < 10)
+            while (m.state.follow.ask !== "idle" && guard++ < 10)
                 line(m, seatLine(m.seat), now)
         }
 
@@ -244,10 +250,10 @@ QtObject {
                 if (t > now) return
                 if (t === next) {
                     m.quietAt.shift()
-                    run(m, Replies.motionQuiet(m.state, t), t)
+                    exec(m, Replies.motionQuiet(m.state, t).actions, t)
                 } else {
                     m.recheckAt = -1
-                    run(m, Replies.seatWanted(m.state), t)
+                    exec(m, Replies.seatWanted(m.state).actions, t)
                 }
                 drain(m, t + 1)
             }
@@ -262,14 +268,18 @@ QtObject {
             drain(m, now + 1)
         }
 
-        // The panel's language button: record the command, then the loop
-        // moves each keyboard of the switch set that is not already there,
-        // 40 ms apart, each announced and read before the next lands.
+        // The panel's language button (SeatFollow.click): the command is
+        // recorded and one `switch` written per keyboard of the switch set,
+        // each answered `ok`; the compositor then moves each one that is not
+        // already there, 40 ms apart, each announced and read before the
+        // next lands.
         function click(m, group, now) {
             advance(m, now)
-            m.state.settleGuard = SettleGuard.commanded(m.state.settleGuard,
-                group, now, m.switchSet)
-            var set = m.switchSet.slice()
+            var set = m.state.follow.switchSet.slice()
+            var clicked = SeatFollow.click(m.state.follow, group, 2, now)
+            exec(m, clicked.actions, now)
+            for (var k = 0; k < clicked.actions.length; k++)
+                if (clicked.actions[k].op === "send") line(m, "ok", now)
             for (var i = 0; i < set.length; i++) {
                 if (m.seat.groups[set[i]] !== group)
                     move(m, set[i], group, now + 5 + 40 * i)
@@ -277,14 +287,14 @@ QtObject {
         }
 
         function establish(m, now) {
-            run(m, Replies.seatWanted(m.state), now)
+            exec(m, Replies.seatWanted(m.state).actions, now)
             drain(m, now)
         }
 
         // The helper goes away and a new one answers: the connection's
         // hello, its two oks, then the seat reading it asked for.
         function lose(m) {
-            m.state = Replies.connectionLost(m.state).state
+            exec(m, Replies.connectionLost(m.state).actions, 0)
         }
         function reconnect(m, now, before) {
             advance(m, now)
@@ -324,13 +334,13 @@ QtObject {
                     followed.push(m.group)
                 }
                 if (e[0] >= 47475 && e[0] <= 48244)
-                    anchorsInBursts.push(m.state.anchorKeyboardName)
+                    anchorsInBursts.push(m.state.follow.anchor)
             }
             advance(m, 90000)
             T.deepEqual(followed, [1, 0, 1, 0, 1, 0], "the six toggles before the bursts")
             T.deepEqual(anchorsInBursts.filter(function (name) { return name !== ite76 }), [],
                 "a burst re-anchored the panel — mid-burst readings see one keyboard changed")
-            T.equal(m.state.anchorKeyboardName, ite76, "the toggled keyboard is the anchor")
+            T.equal(m.state.follow.anchor, ite76, "the toggled keyboard is the anchor")
             T.equal(m.group, 0, "the last toggle (18:49:17.777) put the keyboard on 0")
             T.equal(m.holds, 0)
         })
@@ -361,19 +371,19 @@ QtObject {
             move(m, ite76, 1, 20000)
             advance(m, 20500)
             T.equal(m.group, 1)
-            T.equal(m.state.anchorKeyboardName, ite76)
+            T.equal(m.state.follow.anchor, ite76)
             // The panel follows; it issues no switch for the others.
             T.deepEqual(safeGroups(m), [0, 1, 0], "diverged: only the toggled keyboard moved")
             click(m, (m.group + 1) % 2, 25000)
             advance(m, 26000)
             T.deepEqual(safeGroups(m), [0, 0, 0], "reunited")
             T.equal(m.group, 0)
-            T.equal(m.state.anchorKeyboardName, ite76)
+            T.equal(m.state.follow.anchor, ite76)
             click(m, 1, 30000)
             advance(m, 31000)
             T.deepEqual(safeGroups(m), [1, 1, 1])
             T.equal(m.group, 1)
-            T.equal(m.state.anchorKeyboardName, ite76, "no echo re-anchored")
+            T.equal(m.state.follow.anchor, ite76, "no echo re-anchored")
         })
 
         T.test("the helper's own virtual keyboard moving after a configure is never an anchor, never a flip", function () {
@@ -393,7 +403,7 @@ QtObject {
             drain(m, 20560)
             advance(m, 21000)
             T.equal(m.group, 1, "no flip back")
-            T.equal(m.state.anchorKeyboardName, ite76)
+            T.equal(m.state.follow.anchor, ite76)
         })
 
         T.test("a lone mover the helper did not identify is ignored", function () {
@@ -404,7 +414,7 @@ QtObject {
             move(m, fcitx, 1, 22000)
             advance(m, 23000)
             T.equal(m.group, 0)
-            T.equal(m.state.anchorKeyboardName, at)
+            T.equal(m.state.follow.anchor, at)
         })
 
         T.test("two keyboards moved within the quiet are a burst, never an anchor", function () {
@@ -413,7 +423,7 @@ QtObject {
             move(m, ite95, 1, 20000)
             move(m, ite76, 1, 20030)
             advance(m, 21000)
-            T.equal(m.state.anchorKeyboardName, at, "not re-anchored")
+            T.equal(m.state.follow.anchor, at, "not re-anchored")
             T.equal(m.group, 0, "the older tiers answer: consensus device, remembered group")
         })
 
@@ -433,7 +443,7 @@ QtObject {
             move(m, at, 0, 12400)
             advance(m, 16000)
             T.equal(m.holds, 1, "the lone reset was held")
-            T.equal(m.state.anchorKeyboardName, ite76, "a held move teaches no anchor")
+            T.equal(m.state.follow.anchor, ite76, "a held move teaches no anchor")
             T.equal(m.group, 1, "the re-read answers from the anchor the panel had")
         })
 
@@ -444,7 +454,7 @@ QtObject {
             T.equal(m.group, 0, "not before the seat stayed quiet around it")
             advance(m, 2200)
             T.equal(m.group, 1, "followed inside the post-reconnect window")
-            T.equal(m.state.settleGuard.armed, true, "and the window stands")
+            T.equal(m.state.follow.settle.armed, true, "and the window stands")
             move(m, ite76, 0, 2500)
             advance(m, 2700)
             T.equal(m.group, 0, "and back")
@@ -461,8 +471,8 @@ QtObject {
             move(m, ite76, 1, 10223)
             advance(m, 10700)
             T.equal(m.group, 1, "followed after the quiet")
-            T.equal(m.state.settleGuard.armed, true)
-            T.equal(m.state.anchorKeyboardName, ite76)
+            T.equal(m.state.follow.settle.armed, true)
+            T.equal(m.state.follow.anchor, ite76)
         })
 
         T.test("with the flag on the typed keyboard, a burst over it inside the window is held", function () {
@@ -486,7 +496,7 @@ QtObject {
             T.equal(m.holds >= 1, true, "held: the panel does not read that keyboard")
             T.equal(m.group, 0)
             advance(m, 5000)
-            T.equal(m.state.anchorKeyboardName, ite76, "a held move teaches no anchor")
+            T.equal(m.state.follow.anchor, ite76, "a held move teaches no anchor")
             T.equal(m.group, 0, "the re-read answers from the keyboard the panel reads")
         })
 
@@ -525,7 +535,7 @@ QtObject {
             }
             T.equal(followed, 9, "two of the eleven had the next one inside the quiet")
             T.equal(m.group, 1, "the caps end where the keyboard is")
-            T.equal(m.state.anchorKeyboardName, ite76)
+            T.equal(m.state.follow.anchor, ite76)
         })
 
         T.test("after a click inside the window a lone toggle is held: the click's churn looks the same", function () {
@@ -549,7 +559,7 @@ QtObject {
             m.seat.groups[ite76] = 1   // Alt+Shift with nobody listening
             reconnect(m, 21000)
             T.equal(m.group, 1, "the toggle across the gap is followed")
-            T.equal(m.state.anchorKeyboardName, ite76)
+            T.equal(m.state.follow.anchor, ite76)
         })
 
         T.test("a keyboard toggled between `events on` and the first seat reply is found", function () {
@@ -562,7 +572,7 @@ QtObject {
             })
             advance(m, 22000)
             T.equal(m.group, 1)
-            T.equal(m.state.anchorKeyboardName, ite76)
+            T.equal(m.state.follow.anchor, ite76)
         })
 
         T.test("two keyboards toggled one after the other: the anchor moves with each", function () {
@@ -574,7 +584,7 @@ QtObject {
             for (var i = 0; i < steps.length; i++) {
                 move(m, steps[i][0], steps[i][1], 20000 + 1000 * i)
                 advance(m, 20500 + 1000 * i)
-                anchors.push(m.state.anchorKeyboardName)
+                anchors.push(m.state.follow.anchor)
                 groups.push(m.group)
             }
             T.deepEqual(anchors, [ite76, at, at, ite76, ite95])

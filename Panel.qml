@@ -2593,7 +2593,7 @@ Item {
                     height: tokens.space(30)
                     radius: tokens.cornerRadius
                     // Reads as disabled while the panel has no safe device to
-                    // switch (see ingestSeatFacts in Keyboard.qml).
+                    // switch (see SeatFollow.reading).
                     // Keyed on the SAME thing that gates the click — the
                     // filtered switch set — because greying on a different
                     // fact made the cap lie: it drew disabled while a click

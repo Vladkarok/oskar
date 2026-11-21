@@ -10,9 +10,7 @@ import "Dwell.js" as Dwell
 import "InputProfile.js" as InputProfile
 import "KeyboardSession.js" as Session
 import "Config.js" as ConfigFile
-import "LayoutDevices.js" as LayoutDevices
-import "SettleGuard.js" as SettleGuard
-import "SeatMotion.js" as SeatMotion
+import "SeatFollow.js" as SeatFollow
 import "ChordAcks.js" as ChordAcks
 import "HelperReplies.js" as HelperReplies
 import "ShareQueue.js" as ShareQueue
@@ -295,17 +293,23 @@ Item {
     property var modifierState: Modifiers.initialState()
     property string activeLayoutCode: "us"
     property var layoutCodes: ["us"]
+    // The seat as the panel sees it (SeatFollow.js): the settle guard, who
+    // moved, the seat request coalescer, the inventory, the anchor, the
+    // switch set and the followed group. Written only by running the
+    // programs SeatFollow and HelperReplies return (runReplyActions); the
+    // properties below project it for the bindings and the lab legs.
+    property var follow: SeatFollow.initial()
     // The active GROUP index, taken from the compositor's own
     // active_layout_index. Selects the
     // variant and kb_file group the keycap compile answers with; a repeated
     // layout code (`us,us` with distinct variants) makes code-position
     // guessing wrong, so nothing here derives the group from the code.
-    property int groupCursor: 0
+    readonly property int groupCursor: root.follow.group
     property var layoutTitles: ({})
     // The keyboard the switch is applied to. Switching "all" moves every device
     // on the seat, including pseudo-keyboards that never advance on their own,
     // which is how they end up sitting on different layouts from each other.
-    property string anchorKeyboardName: ""
+    readonly property string anchorKeyboardName: root.follow.anchor
     // The persisted identity of the keyboard the seat last typed on. Seeded
     // into anchorKeyboardName before the first refresh: a shell restart makes
     // Hyprland re-pick `main` by enumeration order, which need not match the
@@ -314,22 +318,14 @@ Item {
     // of the REAL device instead of a re-enumerated flag.
     property string rememberedLayoutDevice: ""
     signal layoutDeviceNamed(string name)
-    // Who moved on the seat, over time (SeatMotion.js): the newest mover,
-    // whether it was the panel's own echo, a lone move awaiting its quiet,
-    // the last reading. Written only by HelperReplies (its `seatMotion`
-    // state field); the ingest receives what it needs with each reading.
-    property var seatMotion: SeatMotion.initial()
-    // HelperReplies' seat request coalescer: one `seat` in flight at a time.
-    property string seatAsk: "idle"
     // Every device carrying the same layout list. A language-button click
     // moves this set to one absolute group, matching the shell's layout
     // widget and converging a seat whose per-device groups drifted apart.
-    property var switchKeyboards: []
-    // Names positively identified from the kernel/udev snapshot. A mouse's
-    // keyboard-shaped HID interface is rejected before it reaches this list.
-    property var startupKeyboards: []
-    property string startupKeyboardName: ""
-    property bool startupInventorySeen: false
+    readonly property var switchKeyboards: root.follow.switchSet
+    // Whether the helper's positively identified keyboards (the kernel/udev
+    // snapshot; a mouse's keyboard-shaped HID interface is rejected before
+    // it reaches the list) have arrived yet.
+    readonly property bool startupInventorySeen: root.follow.inventorySeen
     property string xkbRules: ""
     property string xkbModel: ""
     property string xkbLayouts: "us"
@@ -384,14 +380,6 @@ Item {
     // reply discardable and keeps the drawn caps from ever describing a
     // keymap the helper no longer has.
     property var session: Session.initial()
-    // The restart-settle guard's ledger: which group the panel
-    // last FOLLOWED into a configure, what the click's own loop last
-    // commanded, and the uncommanded flip currently held out. Everything
-    // the reading path consults before following a group change; pure, in
-    // SettleGuard.js with its tests. Reset by a genuinely new helper
-    // connection (HelperReplies' fresh-hello arm) — never by the repair
-    // timer's re-hello of a live socket, whose world is intact.
-    property var settleGuard: SettleGuard.initial()
     // Every drawn cap's facts. There is no second source: every cap is a
     // glyph cap, so nothing spawns a compile per layout change and nothing
     // can report a keymap unavailable for a map no cap draws from. Null
@@ -751,201 +739,31 @@ Item {
     /// `event\tdevices`, and HelperReplies turns each into a seat reading
     /// that lands here — events, never a timer.
     ///
-    /// One seat reading from the helper (HelperReplies' `seatFacts`): every
-    /// keyboard as the compositor reports it, the compositor's kb_file
-    /// (empty when unset — a failed read never arrives here), and the human
-    /// name of every layout code any keyboard carries.
-    ///
-    /// Two selections, deliberately different. The reading (group, layout
-    /// list, RMLVO) comes from whichever typed keyboard the evidence
-    /// favours: the seat's active keyboard if a filtered device holds it,
-    /// then a filtered keyboard that moved by itself (alone in time, not
-    /// the panel's own click, the only one changed — SeatMotion judges it
-    /// and HelperReplies hands the question over with the reading),
-    /// then the anchor learned before, then layout progress. The
-    /// compositor keeps XKB group state per device and announces a layout
-    /// move not only for deliberate switches but also for hotplug, keymap
-    /// (re)application and input-config reloads, so an event's device is
-    /// evidence only when it moved alone — and the flag is what "which
-    /// device will the next physical key come from" actually means. It
-    /// moves on every real keypress, which keeps the reading from going
-    /// stale after the user switches devices.
-    ///
-    /// The switch target (the devices the language button advances) comes
-    /// from those same two tiers. At startup the named tier is seeded by the
-    /// helper's positive physical-device list; a real layout event replaces
-    /// it. Advancing a guessed device would let a false positive (e.g. a
-    /// mouse) become the permanent switch target, with the indicator reading
-    /// it forever after and the label no longer saying what typing produced.
-    /// Until there is positive evidence, the language button does nothing.
-    ///
-    /// The active-keyboard flag (`main`) is literally the seat's current
-    /// keyboard. It only counts inside the filtered list: with an IME
-    /// running, fcitx5's virtual keyboard re-emits the keys and holds it
-    /// (on the owner's seat it never leaves), and it lands on this helper's
-    /// own device right after typing — which is why a keyboard that moved
-    /// by itself is the other way the anchor is learned. Residual windows
-    /// no reading can close: hotplug or a mouse's media keys can take the
-    /// flag until the next physical keypress, and the flag alone does not
-    /// prove the device was typed on rather than merely plugged in. The
-    /// upstream fix is an event
-    /// when the seat's current keyboard changes, or a seat-level layout
-    /// concept; Sway's keyboard groups are the prior art.
-    ///
-    /// One caveat the reading cannot answer: tied-at-zero devices are
-    /// assumed to share the seat's RMLVO, which holds unless the user
-    /// configures per-device keymaps (device:name { kb_layout }). Which
-    /// device answers and which ones the button moves is decided in
-    /// LayoutDevices.js, where it is tested (tests/layout-devices.qml
-    /// carries the zoo).
-    function ingestSeatFacts(devices, kbFile, discoveredTitles, movedDevice, motion) {
-        // Merge any newly discovered names into the map. Done before the
-        // selection can bail out: the names are a property of the machine's
-        // xkb rules, not of which keyboard answers today.
-        layoutTitles = Object.assign({}, layoutTitles, discoveredTitles)
-
-        var picked = LayoutDevices.select(devices, anchorKeyboardName,
-            startupKeyboards, root.rememberedLayoutGroup,
-            movedDevice, motion)
-        // Cleared unconditionally: a refresh that finds no safe target must
-        // not leave the language button aiming at a device that has gone
-        // missing or was never safe to advance.
-        switchKeyboards = picked.switchSet
-        // No readable keyboard: no group to follow. The configure typing
-        // needs comes from the held defaults (HelperReplies' seat reply
-        // emits configureUnseated once per helper world).
-        if (!picked.reading) return
-
-        var reading = picked.reading
-        var detected = String(reading.layout || "us").split(",")
-            .map(function (code) { return String(code || "").trim() })
-            .filter(function (code) { return code.length > 0 })
-        if (detected.length)
-            layoutCodes = detected
-        var configGroup = (typeof picked.group === "number" && picked.group >= 0)
-            ? picked.group : (reading.active_layout_index || 0)
-        console.log("[oskar] layout reading:", reading.name, "group:", configGroup,
-            "named:", anchorKeyboardName || "(none)",
-            "lone:", picked.lone || "(none)",
-            "remembered:", root.rememberedLayoutGroup)
-        // The restart-settle guard: for a short window after
-        // the establishing configure that follows a daemon (re)connect, an
-        // UNcommanded group flip is Hyprland's own keymap re-application
-        // churn — a fresh vkb registration makes the compositor re-apply
-        // keymaps, a devices read can return the reading keyboard at its
-        // pre-churn group, and following that echo once split the seat
-        // (ITE keyboards on the clicked group, at Translated back on 0)
-        // while dragging `remembered` onto the churn. The click's own
-        // switches (switchToGroup) are never gated: only this FOLLOW is.
-        // On hold, the panel keeps configuring the group it followed last
-        // — so the vkb, the caps, the cursor and `remembered` (persisted
-        // from configure acks) all stay on the clicked group, and one
-        // re-read after the quiesce interval supplies the second agreeing
-        // reading a genuine external switch deserves to be followed on.
-        // The establishing configure itself is never held, which keeps
-        // the remembered tie-breaker answering on a cold start
-        // (SettleGuard.decide's first arm). Nor is a lone move of the
-        // keyboard the panel already reads, while no click was made in the
-        // window: that is the user's own toggle.
-        var settle = SettleGuard.decide(root.settleGuard, configGroup,
-            root.clock(), LayoutDevices.loneAnchor(picked, anchorKeyboardName))
-        root.settleGuard = settle.state
-        if (!settle.follow) {
-            console.log("[oskar] settle guard: holding group", settle.held,
-                "— uncommanded reading", configGroup,
-                "inside the post-reconnect window")
-            configGroup = settle.held
-            settleRecheck.restart()
+    /// What a reading MEANS is SeatFollow.reading, pure and tested; this
+    /// hands it the facts only the panel can read and runs its program. The
+    /// two synchronous file reads happen HERE, at the decision point, so no
+    /// reading can build its configure before the recovered keymap source
+    /// has landed in memory, and only for a reading that has a keyboard to
+    /// follow — a seat without one takes no kb_file decision at all.
+    function followSeat(facts) {
+        var runtimeDir = Quickshell.env("XDG_RUNTIME_DIR")
+        var keymap = { userKeymapFile: "", kbFileExists: false }
+        if (SeatFollow.hasReading(root.follow, facts.devices)) {
+            recoverUserKeymapSource()
+            var file = String(facts.kbFile || "")
+            keymap.userKeymapFile = root.userKeymapFile
+            keymap.kbFileExists = file !== ""
+                && !Session.isPublishedKeymap(file, runtimeDir)
+                && keymapSourceExists(file)
         }
-        // Sticky, and only from typing evidence: the seat's own flag on a
-        // safe keyboard, or a safe keyboard that moved by itself — the
-        // latter only once its move is followed (LayoutDevices.anchorAfter).
-        // The flag lands on the helper's virtual keyboard for a moment
-        // after every OSK keystroke, so "no answer" has to mean "keep what
-        // we knew", not "forget".
-        var learned = LayoutDevices.anchorAfter(picked, settle.follow)
-        if (learned) {
-            if (learned !== anchorKeyboardName)
-                root.layoutDeviceNamed(learned)
-            anchorKeyboardName = learned
-        }
-        var active = (configGroup !== (reading.active_layout_index || 0))
-            ? LayoutDevices.activeLayoutForGroup(reading, configGroup)
-            : LayoutDevices.activeLayout(reading)
-        xkbRules = String(reading.rules || "")
-        xkbModel = String(reading.model || "")
-        xkbLayouts = String(reading.layout || "")
-        xkbVariants = String(reading.variant || "")
-        xkbOptions = String(reading.options || "")
-        // A kb_file that is the helper's own published keymap is not an input
-        // to the helper: feeding it back would compile our own output and
-        // freeze the layout list, so the compositor's configured RMLVO stays
-        // the source and the published file stays the compositor's copy of
-        // the result. A kb_file the USER set is a real input and is passed on.
-        // Ours or the user's. When the compositor is on the published keymap
-        // the helper is fed whatever the user had configured — remembered
-        // above, or recovered from the helper's sidecar after a shell that
-        // died without its destruction hook — so `kb_layout`
-        // edits and a custom keymap both keep working. When it is NOT on the
-        // published keymap, something dropped it: a `hyprctl reload` for a
-        // theme change resets a runtime `kb_file` to whatever the config
-        // file says, and the configure that follows is byte-identical, so
-        // the helper's generation never moves and the once-per-generation
-        // guard would never fire again. Re-arm instead.
-        //
-        // Exact identity, never a substring: a user's own file under a
-        // directory ending in our suffix is the user's, and the substring
-        // test adopted it as ours. The seed read happens HERE,
-        // at the decision point, so no snapshot can build its configure
-        // before the recovered source has landed in memory.
-        recoverUserKeymapSource()
-        if (Session.isPublishedKeymap(kbFile, Quickshell.env("XDG_RUNTIME_DIR"))) {
-            xkbFile = userKeymapFile
-        } else {
-            // A live observation of the user's own setting — including an
-            // explicit empty: from here the recovery seed stays silent.
-            userKeymapObserved = true
-            userKeymapLiteral = kbFile
-            // The live arm of the existence rule: a compositor setting that
-            // names a file which does not exist — a foreign runtime's
-            // published map, deleted with it while this panel watched —
-            // is not a user keymap either, and adopting it wedges every
-            // later configure exactly like the seed's dead path. Emptied,
-            // this snapshot compiles from RMLVO and the share below
-            // points the compositor back at the published keymap.
-            if (kbFile !== "" && !keymapSourceExists(kbFile)) {
-                console.warn("[oskar] the compositor's kb_file names a"
-                    + " keymap that no longer exists; configuring from"
-                    + " RMLVO instead:", kbFile)
-                kbFile = ""
-            }
-            userKeymapFile = kbFile
-            xkbFile = kbFile
-            if (root.shareQueue.shared !== 0) {
-                root.shareQueue = ShareQueue.displaced(root.shareQueue)
-                shareKeymapWithCompositor()
-            }
-        }
-
-        // Always follow the system: adopting the layout once and freezing
-        // would leave the caps showing the previous alphabet after a switch
-        // made with Caps Lock or the bar indicator, while the compositor
-        // produced the new one.
-        var codeShown = active || detected[0] || ""
-        if (codeShown) {
-            // The compositor is authoritative for both the group and its
-            // human-facing layout code.
-            activeLayoutCode = codeShown
-            // The group index is the compositor's own `active_layout_index`,
-            // not the position of the active layout code in the list. The
-            // two differ exactly when a code repeats — `us,us` with distinct
-            // variants is the ordinary case — and `indexOf` would find only
-            // the first twin, making the keycap compile below answer group
-            // 0's variant while typing used the active group. The index is
-            // authoritative; the code is a label.
-            groupCursor = configGroup
-            configureHeld(configGroup)
-        }
+        root.runReplyActions(SeatFollow.reading(root.follow, facts, {
+            now: root.clock(),
+            remembered: root.rememberedLayoutGroup,
+            runtimeDir: runtimeDir,
+            userKeymapFile: keymap.userKeymapFile,
+            kbFileExists: keymap.kbFileExists,
+            shared: root.shareQueue.shared
+        }).actions)
     }
 
     /// The one configure a helper gets when it has no seat backend, or its
@@ -993,34 +811,15 @@ Item {
 
     // The one switch primitive both language-control shapes use: move every
     // device in the switch set to one ABSOLUTE group. The chooser passes the
-    // picked index; stepLayout passes the two-layout cycle.
+    // picked index; stepLayout passes the two-layout cycle. The group index
+    // is the seat's truth — xkb lists can repeat a code across variants, so
+    // a code is not an address — and SeatFollow.click bounds it against the
+    // list as it stands NOW. (A pick still in range after a REORDER lands on
+    // whatever code now owns that index — rare, and the seat still converges
+    // on one group.)
     function switchToGroup(next) {
-        // The group index is the seat's truth — xkb lists can repeat a code
-        // across variants, so a code is not an address. Bounded against the
-        // list as it stands NOW: a pick a configure shrank out of range
-        // while a chooser stood open becomes a no-op. (A pick still in range
-        // after a REORDER lands on whatever code now owns that index — rare,
-        // and the seat still converges on one group.)
-        if (next < 0 || next >= layoutCodes.length) return
-        if (switchKeyboards.length === 0) return
-        // The click is user intent. Told to the settle guard so
-        // its echo reading is followed immediately inside the post-reconnect
-        // window (a guard that held its own click would break language
-        // switching for the window's length) and so any flip the guard was
-        // holding dies when the user clicks through it. The loop below is
-        // untouched — the guard only gates the panel's FOLLOW of what the
-        // seat then reads.
-        root.settleGuard = SettleGuard.commanded(root.settleGuard, next,
-            root.clock(), switchKeyboards)
-        // The compositor stores the group per device. Move every device
-        // with this layout list to one absolute index; switching one guessed
-        // physical keyboard changed the panel while another keyboard kept
-        // typing the previous group. The socket keeps the moves ordered; a
-        // refused one is a warning, and the next reading shows the seat as
-        // it really stands.
-        for (var i = 0; i < switchKeyboards.length; i++)
-            root.sendCommandUnchecked("switch\t" + String(switchKeyboards[i])
-                + "\t" + next)
+        root.runReplyActions(SeatFollow.click(root.follow, next,
+            layoutCodes.length, root.clock()).actions)
     }
 
     function stepLayout() {
@@ -1034,7 +833,8 @@ Item {
         // blockLoading makes the local read synchronous.
         recoverUserKeymapSource()
         if (root.rememberedLayoutDevice !== "")
-            root.anchorKeyboardName = root.rememberedLayoutDevice
+            root.follow = SeatFollow.put(root.follow, "anchor",
+                root.rememberedLayoutDevice)
         // Nothing is read here: the first reading is the helper's answer to
         // the first hello.
     }
@@ -1047,7 +847,7 @@ Item {
     // window's expiry is the ultimate bound on how long any of this runs.
     Timer {
         id: settleRecheck
-        interval: SettleGuard.QUIESCE_MS + 100
+        interval: SeatFollow.RECHECK_MS
         repeat: false
         onTriggered: root.askSeat()
     }
@@ -1404,17 +1204,11 @@ Item {
             chordAcks: root.chordAcks,
             session: root.session,
             modifierState: root.modifierState,
-            settleGuard: root.settleGuard,
             inputReady: root.inputReady,
             serviceIncompatible: root.serviceIncompatible,
             capsFactsFailed: root.capsFactsFailed,
             socketReconnected: helperLink.socketReconnected,
-            startupKeyboards: root.startupKeyboards,
-            startupInventorySeen: root.startupInventorySeen,
-            startupKeyboardName: root.startupKeyboardName,
-            anchorKeyboardName: root.anchorKeyboardName,
-            seatMotion: root.seatMotion,
-            seatAsk: root.seatAsk
+            follow: root.follow
         }
     }
 
@@ -1459,8 +1253,11 @@ Item {
                 root.modifierState = Modifiers.reduce(root.modifierState,
                     a.event).state
                 break
-            case "settleGuardConnected":
-                root.settleGuard = SettleGuard.connected(root.settleGuard)
+            case "follow":
+                root.follow = SeatFollow.put(root.follow, a.key, a.value)
+                break
+            case "followConnected":
+                root.follow = SeatFollow.connected(root.follow)
                 break
             case "gateFromSession":
                 root.inputReady = Session.typingReady(root.session)
@@ -1484,8 +1281,7 @@ Item {
                 root.groupConfirmed(a.group)
                 break
             case "seatFacts":
-                root.ingestSeatFacts(a.devices, a.kbFile, a.titles, a.moved,
-                    a.motion)
+                root.followSeat(a)
                 break
             case "quietAt":
                 motionQuietTimer.interval = Math.max(1, a.at - root.clock())
@@ -1497,7 +1293,26 @@ Item {
             case "seatUnavailable":
                 // Drawn disabled as well as acting inert: the button keys
                 // both off the switch set. The next good reading refills it.
-                root.switchKeyboards = []
+                root.follow = SeatFollow.unavailable(root.follow)
+                break
+            case "titles":
+                root.layoutTitles = Object.assign({}, root.layoutTitles, a.titles)
+                break
+            case "project":
+                setFollowProjection(a.key, a.value)
+                break
+            case "recheck":
+                settleRecheck.restart()
+                break
+            case "persistDevice":
+                root.layoutDeviceNamed(a.name)
+                break
+            case "rearmShare":
+                root.shareQueue = ShareQueue.displaced(root.shareQueue)
+                root.shareKeymapWithCompositor()
+                break
+            case "configure":
+                root.configureHeld(a.group)
                 break
             case "shareKeymap":
                 root.shareKeymapWithCompositor()
@@ -1526,18 +1341,30 @@ Item {
         case "chordAcks": root.chordAcks = value; break
         case "session": root.session = value; break
         case "modifierState": root.modifierState = value; break
-        case "settleGuard": root.settleGuard = value; break
         case "inputReady": root.inputReady = value; break
         case "serviceIncompatible": root.serviceIncompatible = value; break
         case "capsFactsFailed": root.capsFactsFailed = value; break
         case "socketReconnected": helperLink.socketReconnected = value; break
-        case "startupKeyboards": root.startupKeyboards = value; break
-        case "startupInventorySeen": root.startupInventorySeen = value; break
-        case "startupKeyboardName": root.startupKeyboardName = value; break
-        case "anchorKeyboardName": root.anchorKeyboardName = value; break
-        case "seatMotion": root.seatMotion = value; break
-        case "seatAsk": root.seatAsk = value; break
+        case "follow": root.follow = value; break
         default: console.error("[oskar] unknown reply state field:", key)
+        }
+    }
+
+    // One panel projection by SeatFollow's name (its PROJECTIONS).
+    function setFollowProjection(key, value) {
+        switch (key) {
+        case "layoutCodes": root.layoutCodes = value; break
+        case "xkbRules": root.xkbRules = value; break
+        case "xkbModel": root.xkbModel = value; break
+        case "xkbLayouts": root.xkbLayouts = value; break
+        case "xkbVariants": root.xkbVariants = value; break
+        case "xkbOptions": root.xkbOptions = value; break
+        case "xkbFile": root.xkbFile = value; break
+        case "userKeymapObserved": root.userKeymapObserved = value; break
+        case "userKeymapLiteral": root.userKeymapLiteral = value; break
+        case "userKeymapFile": root.userKeymapFile = value; break
+        case "activeLayoutCode": root.activeLayoutCode = value; break
+        default: console.error("[oskar] unknown follow projection:", key)
         }
     }
 

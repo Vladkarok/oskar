@@ -9,8 +9,8 @@ import "../ChordAcks.js" as ChordAcks
 import "../KeyboardSession.js" as Session
 import "../ModifierReducer.js" as Modifiers
 import "../SettleGuard.js" as SettleGuard
-import "../LayoutDevices.js" as LayoutDevices
 import "../SeatMotion.js" as SeatMotion
+import "../SeatFollow.js" as SeatFollow
 import "harness.js" as T
 
 QtObject {
@@ -47,17 +47,11 @@ QtObject {
             chordAcks: ChordAcks.initial(),
             session: Session.initial(),
             modifierState: Modifiers.initialState(),
-            settleGuard: SettleGuard.initial(),
             inputReady: false,
             serviceIncompatible: false,
             capsFactsFailed: false,
             socketReconnected: false,
-            startupKeyboards: [],
-            startupInventorySeen: false,
-            startupKeyboardName: "",
-            anchorKeyboardName: "",
-            seatMotion: SeatMotion.initial(),
-            seatAsk: "idle"
+            follow: SeatFollow.initial()
         }
     }
 
@@ -66,6 +60,13 @@ QtObject {
         for (var k in state) out[k] = state[k]
         for (var f in fields) out[f] = fields[f]
         return out
+    }
+
+    // The same state with some fields of its `follow` record replaced.
+    function withFollow(state, fields) {
+        var follow = state.follow
+        for (var f in fields) follow = SeatFollow.put(follow, f, fields[f])
+        return with_(state, { follow: follow })
     }
 
     // A write the panel makes outside the dispatch (HelperLink's hello and
@@ -130,12 +131,11 @@ QtObject {
         T.test("hello on a new connection resets device-held state, subscribes and reads the seat", function () {
             var s = withLocked(initialState(), ["shift"])
             s.modifierState.caps = true
-            s = with_(s, {
+            s = withFollow(with_(s, {
                 socketReconnected: true,
                 capsFactsFailed: true,
-                serviceIncompatible: true,
-                settleGuard: SettleGuard.decide(SettleGuard.initial(), 0, 0).state
-            })
+                serviceIncompatible: true
+            }), { settle: SettleGuard.decide(SettleGuard.initial(), 0, 0).state })
             s = panelSends(s, "hello " + Session.PROTOCOL_VERSION)
             var r = feed(s, ["hello " + Session.PROTOCOL_VERSION])
             // The releases are NOT emitted: the helper already let go
@@ -146,12 +146,12 @@ QtObject {
             T.equal(r.state.socketReconnected, false, "the flag is consumed")
             T.equal(r.state.capsFactsFailed, false)
             T.equal(r.state.serviceIncompatible, false)
-            T.equal(r.state.settleGuard.armed, false, "the guard's world restarts")
+            T.equal(r.state.follow.settle.armed, false, "the guard's world restarts")
             T.equal(r.state.session.helloOk, true)
             T.equal(r.state.inputReady, false, "hello alone never opens the gate")
             T.deepEqual(r.state.chordAcks.queue.map(function (q) { return q.verb }),
                 ["mods", "events", "seat"])
-            T.equal(r.state.seatAsk, "asked")
+            T.equal(r.state.follow.ask, "asked")
         })
 
         T.test("the repair timer's re-hello of a live socket resets nothing", function () {
@@ -175,12 +175,12 @@ QtObject {
             T.equal(r.state.inputReady, false)
             r = feed(r.state, [seatLine([kbd("kbd-a", false, 1), kbd("kbd-b", false, 1)],
                 ["kbd-a", "kbd-b"])])
-            T.deepEqual(r.state.startupKeyboards, ["kbd-a", "kbd-b"])
-            T.equal(r.state.startupKeyboardName, "kbd-a")
-            T.equal(r.state.anchorKeyboardName, "kbd-a")
+            T.deepEqual(r.state.follow.keyboards, ["kbd-a", "kbd-b"])
+            T.equal(r.state.follow.firstKeyboard, "kbd-a")
+            T.equal(r.state.follow.anchor, "kbd-a")
             T.equal(opsNamed(r.actions, "seatFacts").length, 1,
                 "the reading reaches the layout ingest")
-            T.equal(r.state.seatAsk, "idle")
+            T.equal(r.state.follow.ask, "idle")
             T.equal(r.state.inputReady, false)
             s = sendConfigure(r.state, configureLine("us,de", 1))
             r = feed(s, ["configured\t4"], { groupCount: 2, capsPositions: "AD01 AD02" })
@@ -207,11 +207,11 @@ QtObject {
         })
 
         T.test("a second inventory keeps the startup keyboard and the anchor", function () {
-            var s = with_(initialState(), { anchorKeyboardName: "remembered" })
+            var s = withFollow(initialState(), { anchor: "remembered" })
             var r = feed(s, [seatLine([], ["kbd-a"]), seatLine([], ["kbd-b"])])
-            T.deepEqual(r.state.startupKeyboards, ["kbd-b"])
-            T.equal(r.state.startupKeyboardName, "kbd-a")
-            T.equal(r.state.anchorKeyboardName, "remembered")
+            T.deepEqual(r.state.follow.keyboards, ["kbd-b"])
+            T.equal(r.state.follow.firstKeyboard, "kbd-a")
+            T.equal(r.state.follow.anchor, "remembered")
         })
 
         T.test("err not ready reads the seat now and leaves the gate shut", function () {
@@ -219,7 +219,7 @@ QtObject {
             s = panelSends(s, "hello " + Session.PROTOCOL_VERSION)
             var r = feed(s, ["err not ready"])
             T.deepEqual(r.actions.map(function (a) { return a.op }),
-                ["set", "set", "send"])
+                ["set", "follow", "send"])
             T.deepEqual(sends(r.actions), ["seat"])
             T.equal(r.state.inputReady, false)
             T.equal(r.state.serviceIncompatible, false, "not ready is not incompatible")
@@ -230,7 +230,7 @@ QtObject {
             // the repair timer's next hello is answered: the new-connection
             // reset runs then.
             r = feed(r.state, [seatLine([kbd("kbd", true, 0)], ["kbd"])])
-            T.equal(r.state.seatAsk, "idle")
+            T.equal(r.state.follow.ask, "idle")
             s = panelSends(r.state, "hello " + Session.PROTOCOL_VERSION)
             r = feed(s, ["hello " + Session.PROTOCOL_VERSION])
             T.deepEqual(sends(r.actions), ["mods 0", "events on", "seat"])
@@ -298,7 +298,7 @@ QtObject {
                 "the Ctrl press's ok is not the verdict")
             var lost = Replies.connectionLost(ok.state)
             T.deepEqual(lost.actions.map(function (a) { return a.op }),
-                ["chordTimedOut", "set", "set", "set"])
+                ["chordTimedOut", "set", "follow", "follow"])
             T.deepEqual(lost.state.chordAcks, ChordAcks.initial(), "the ledger is drained")
             // The new connection's traffic — and a straggler — settle nothing.
             var s2 = with_(lost.state, { socketReconnected: true })
@@ -308,9 +308,9 @@ QtObject {
             T.equal(opsNamed(r.actions, "chordTimedOut").length, 0)
             // No chord armed: a drop has nothing to fail.
             var idle = Replies.connectionLost(readyAt(3))
-            T.deepEqual(idle.actions.map(function (a) { return a.op }), ["set", "set", "set"])
-            T.deepEqual(opsNamed(idle.actions, "set").map(function (a) { return a.key }),
-                ["chordAcks", "seatAsk", "seatMotion"])
+            T.deepEqual(idle.actions.map(function (a) { return a.op }), ["set", "follow", "follow"])
+            T.deepEqual(idle.actions.map(function (a) { return a.key }),
+                ["chordAcks", "ask", "motion"])
         })
 
         T.test("only an err of the chord's own key lines poisons its region", function () {
@@ -327,8 +327,9 @@ QtObject {
                 acks = ChordAcks.sent(acks, "down AB04")
                 acks = ChordAcks.sent(acks, "up AB04")
                 acks = ChordAcks.sent(acks, "up LCTL")
-                return with_(state, { chordAcks: ChordAcks.chordArmed(acks, function () {}),
-                    seatAsk: "asked" })
+                return withFollow(with_(state,
+                    { chordAcks: ChordAcks.chordArmed(acks, function () {}) }),
+                    { ask: "asked" })
             }
             function verdictOf(r) {
                 var v = opsNamed(r.actions, "chordVerdict")
@@ -364,8 +365,9 @@ QtObject {
             acks = ChordAcks.chordStart(acks)
             acks = ChordAcks.sent(acks, "down LCTL")
             acks = ChordAcks.sent(acks, "up LCTL")
-            s = with_(s, { chordAcks: ChordAcks.chordArmed(acks, function () {}),
-                seatAsk: "asked" })
+            s = withFollow(with_(s,
+                { chordAcks: ChordAcks.chordArmed(acks, function () {}) }),
+                { ask: "asked" })
             var lines = ["ok", seatLine([kbd("kbd", true, 0, "us")], ["kbd"]), "ok", "ok"]
             var progress = []
             for (var i = 0; i < lines.length; i++) {
@@ -389,7 +391,7 @@ QtObject {
             s = with_(s, { chordAcks: ChordAcks.chordArmed(acks, function () {}) })
             var r = feed(s, ["err not ready"])
             T.deepEqual(r.actions.map(function (a) { return a.op }),
-                ["set", "chordVerdict", "set", "send"])
+                ["set", "chordVerdict", "follow", "send"])
             var popped = Replies.pop(s, "err not ready")
             T.equal(popped.verb, "tap")
             T.equal(popped.reply, "err not ready")
@@ -521,30 +523,30 @@ QtObject {
         T.test("event layout records who moved and asks the seat, coalesced", function () {
             var s = readyAt(3)
             var r = feed(s, ["event\tlayout\tkbd-b\t1"])
-            T.equal(r.state.seatMotion.mover, "kbd-b",
+            T.equal(r.state.follow.motion.mover, "kbd-b",
                 "recorded before the reading it triggers")
             T.deepEqual(sends(r.actions), ["seat"])
-            T.equal(r.state.seatAsk, "asked")
+            T.equal(r.state.follow.ask, "asked")
             // A burst while the ask is out: no second line, one repeat owed.
             r = feed(r.state, ["event\tlayout\tkbd-a\t1", "event\tdevices"])
             T.deepEqual(sends(r.actions), [])
-            T.equal(r.state.seatAsk, "again")
-            T.equal(r.state.seatMotion.mover, "kbd-a", "the newest mover")
+            T.equal(r.state.follow.ask, "again")
+            T.equal(r.state.follow.motion.mover, "kbd-a", "the newest mover")
             // The answer lands and the owed ask goes out once.
             r = feed(r.state, [seatLine([kbd("kbd-a", false, 1)], ["kbd-a"])])
             T.deepEqual(sends(r.actions), ["seat"])
-            T.equal(r.state.seatAsk, "asked")
+            T.equal(r.state.follow.ask, "asked")
             r = feed(r.state, [seatLine([kbd("kbd-a", false, 1)], ["kbd-a"])])
             T.deepEqual(sends(r.actions), [])
-            T.equal(r.state.seatAsk, "idle")
+            T.equal(r.state.follow.ask, "idle")
             // A device-less layout event still asks; it names nobody.
             r = feed(r.state, ["event\tlayout"])
-            T.equal(r.state.seatMotion.mover, "kbd-a")
+            T.equal(r.state.follow.motion.mover, "kbd-a")
             T.deepEqual(sends(r.actions), ["seat"])
             // The panel's own wish rides the same coalescer.
             var wanted = Replies.seatWanted(r.state)
             T.deepEqual(sends(wanted.actions), [])
-            T.equal(wanted.state.seatAsk, "again")
+            T.equal(wanted.state.follow.ask, "again")
         })
 
         T.test("a layout event from a virtual or pseudo device is not evidence", function () {
@@ -553,20 +555,20 @@ QtObject {
             // seat on that echo raced the configure's ack and undid the
             // panel's own follow (seen live: Alt+Shift moved the physical
             // keyboard, the panel followed, then fell back to the old group).
-            var s = with_(readyAt(3), { startupKeyboards: ["kbd-a", "kbd-b"],
-                seatMotion: SeatMotion.event(SeatMotion.initial(), "kbd-b", false, 0,
+            var s = withFollow(readyAt(3), { keyboards: ["kbd-a", "kbd-b"],
+                motion: SeatMotion.event(SeatMotion.initial(), "kbd-b", false, 0,
                     ["kbd-a", "kbd-b"]).state })
             var noise = ["hl-virtual-keyboard-oskar-daemon", "hl-virtual-keyboard-fcitx5",
                 "power-button", "video-bus-1"]
             for (var i = 0; i < noise.length; i++) {
                 var r = feed(s, ["event\tlayout\t" + noise[i] + "\t1"])
                 T.deepEqual(sends(r.actions), [], noise[i] + " asked the seat")
-                T.equal(r.state.seatMotion.mover, "kbd-b", noise[i] + " became the mover")
+                T.equal(r.state.follow.motion.mover, "kbd-b", noise[i] + " became the mover")
             }
             // A named physical keyboard's move still is.
             var real = feed(s, ["event\tlayout\tkbd-a\t1"])
             T.deepEqual(sends(real.actions), ["seat"])
-            T.equal(real.state.seatMotion.mover, "kbd-a")
+            T.equal(real.state.follow.motion.mover, "kbd-a")
             // A compositor suffix on a duplicate is the same keyboard.
             T.deepEqual(sends(feed(s, ["event\tlayout\tkbd-a-2\t1"]).actions), ["seat"])
             // A typed device the helper has not named (a mouse's keyboard
@@ -577,26 +579,26 @@ QtObject {
         })
 
         T.test("a layout event is judged the click's echo at arrival on the context's clock", function () {
-            var s = with_(readyAt(3), {
-                settleGuard: SettleGuard.commanded(SettleGuard.initial(), 1, 1000,
+            var s = withFollow(readyAt(3), {
+                settle: SettleGuard.commanded(SettleGuard.initial(), 1, 1000,
                     ["kbd-a", "kbd-b"]) })
             var at = function (now) {
                 return { groupCount: 2, capsPositions: "AD01", now: now }
             }
             var r = feed(s, ["event\tlayout\tkbd-a\t1"], at(1100))
-            T.equal(r.state.seatMotion.commanded, true, "the click's own move")
+            T.equal(r.state.follow.motion.commanded, true, "the click's own move")
             T.equal(opsNamed(r.actions, "quietAt").length, 0, "an echo is never a candidate")
             r = feed(s, ["event\tlayout\tkbd-a\t0"], at(1100))
-            T.equal(r.state.seatMotion.commanded, false, "another group is not the click's")
+            T.equal(r.state.follow.motion.commanded, false, "another group is not the click's")
             r = feed(s, ["event\tlayout\tkbd-a\t1"], at(1000 + SettleGuard.ECHO_MS))
-            T.equal(r.state.seatMotion.commanded, false, "too late to be the click's")
+            T.equal(r.state.follow.motion.commanded, false, "too late to be the click's")
             r = feed(s, ["event\tlayout\tkbd-c\t1"], at(1100))
-            T.equal(r.state.seatMotion.commanded, false, "not a device the click moved")
+            T.equal(r.state.follow.motion.commanded, false, "not a device the click moved")
             // A virtual keyboard's event changes nothing.
             var echo = feed(s, ["event\tlayout\tkbd-a\t1"], at(1100)).state
             r = feed(echo, ["event\tlayout\thl-virtual-keyboard-oskar-daemon\t0"], at(1200))
-            T.equal(r.state.seatMotion.mover, "kbd-a")
-            T.equal(r.state.seatMotion.commanded, true)
+            T.equal(r.state.follow.motion.mover, "kbd-a")
+            T.equal(r.state.follow.motion.commanded, true)
         })
 
         T.test("a lone move asks for its quiet, the tick asks the seat, and the reading carries the question", function () {
@@ -605,7 +607,7 @@ QtObject {
             }
             var first = [kbd("kbd-a", false, 0), kbd("kbd-b", false, 0)]
             var moved = [kbd("kbd-a", false, 1), kbd("kbd-b", false, 0)]
-            var s = with_(readyAt(3), { startupKeyboards: ["kbd-a", "kbd-b"] })
+            var s = withFollow(readyAt(3), { keyboards: ["kbd-a", "kbd-b"] })
             var r = feed(s, [seatLine(first, ["kbd-a", "kbd-b"])], at(900))
             T.equal(opsNamed(r.actions, "seatFacts")[0].motion, null)
             r = feed(r.state, ["event\tlayout\tkbd-a\t1"], at(1000))
@@ -629,16 +631,16 @@ QtObject {
             var at = function (now) {
                 return { groupCount: 2, capsPositions: "AD01", now: now }
             }
-            var s = with_(readyAt(3), { startupKeyboards: ["kbd-a", "kbd-b"] })
+            var s = withFollow(readyAt(3), { keyboards: ["kbd-a", "kbd-b"] })
             var r = feed(s, [seatLine([kbd("kbd-a", false, 0), kbd("kbd-b", false, 0)],
                 ["kbd-a", "kbd-b"]), "event\tlayout\tkbd-b\t0"], at(1000))
-            T.equal(r.state.seatMotion.mover, "kbd-b")
+            T.equal(r.state.follow.motion.mover, "kbd-b")
             var fresh = panelSends(with_(r.state, { socketReconnected: true }),
                 "hello " + Session.PROTOCOL_VERSION)
             fresh = feed(fresh, ["hello " + Session.PROTOCOL_VERSION], at(5000)).state
-            T.equal(fresh.seatMotion.mover, "", "the dead connection's mover is gone")
-            T.equal(fresh.seatMotion.commanded, false)
-            T.equal(fresh.seatMotion.gap, true)
+            T.equal(fresh.follow.motion.mover, "", "the dead connection's mover is gone")
+            T.equal(fresh.follow.motion.commanded, false)
+            T.equal(fresh.follow.motion.gap, true)
             var after = feed(fresh, [seatLine([kbd("kbd-a", false, 1), kbd("kbd-b", false, 0)],
                 ["kbd-a", "kbd-b"])], at(5100))
             var facts = opsNamed(after.actions, "seatFacts")[0]
@@ -647,17 +649,17 @@ QtObject {
             // The repair timer's re-hello of a live socket keeps everything.
             var live = panelSends(r.state, "hello " + Session.PROTOCOL_VERSION)
             live = feed(live, ["hello " + Session.PROTOCOL_VERSION], at(5000)).state
-            T.equal(live.seatMotion.mover, "kbd-b")
-            T.equal(live.seatMotion.gap, false)
+            T.equal(live.follow.motion.mover, "kbd-b")
+            T.equal(live.follow.motion.gap, false)
         })
 
         T.test("event devices asks the seat, and the facts reach the ingest", function () {
             var r = feed(readyAt(3), ["event\tdevices"])
             T.deepEqual(sends(r.actions), ["seat"])
-            T.equal(r.state.seatMotion.mover, "", "hotplug names no mover")
+            T.equal(r.state.follow.motion.mover, "", "hotplug names no mover")
             r = feed(r.state, [seatLine([kbd("kbd-a", false, 0), kbd("kbd-b", true, 1)],
                 ["kbd-a", "kbd-b"], "/home/u/my.xkb")])
-            T.deepEqual(r.state.startupKeyboards, ["kbd-a", "kbd-b"], "hotplug refreshes the list")
+            T.deepEqual(r.state.follow.keyboards, ["kbd-a", "kbd-b"], "hotplug refreshes the list")
             var facts = opsNamed(r.actions, "seatFacts")
             T.equal(facts.length, 1)
             T.equal(facts[0].kbFile, "/home/u/my.xkb")
@@ -687,44 +689,51 @@ QtObject {
             var holes = Replies.parseSeat("seat\t" + JSON.stringify({ keyboards: [null,
                 7, { main: true }, kbd("kbd", true, 0)], safe: [], kb_file: "", titles: {} }))
             T.deepEqual(holes.devices.map(function (d) { return d.name }), ["kbd"])
-            var bad = feed(panelSends(with_(readyAt(3), { seatAsk: "asked" }), "seat"),
+            var bad = feed(panelSends(withFollow(readyAt(3), { ask: "asked" }), "seat"),
                 ["seat\t{not json"])
             T.equal(opsNamed(bad.actions, "seatFacts").length, 0)
             T.equal(opsNamed(bad.actions, "warn").length, 1)
             T.equal(bad.state.inputReady, true, "the gate is not the seat's")
-            T.equal(bad.state.seatAsk, "idle")
+            T.equal(bad.state.follow.ask, "idle")
         })
 
         T.test("an event-layout reading is judged by the same tiers and settle guard", function () {
             // The raw compositor event fed two things: who moved (to
             // LayoutDevices.select) and a re-read (whose group the settle
             // guard judges). The helper's event feeds both, through the
-            // dispatch, into the same calls the ingest makes.
+            // dispatch, into SeatFollow.reading.
             var s = readyAt(3)
             // A diverged seat: the vkb holds main, the typist moved to 1,
             // its sibling sleeps on 0; the anchor is the typist.
-            s = with_(s, { anchorKeyboardName: "kbd-a",
-                settleGuard: SettleGuard.decide(SettleGuard.initial(), 0, 1000).state })
+            s = withFollow(s, { anchor: "kbd-a",
+                settle: SettleGuard.decide(SettleGuard.initial(), 0, 1000).state })
             var r = feed(s, ["event\tlayout\tkbd-a\t1"])
             r = feed(r.state, [seatLine([kbd("kbd-a", false, 1), kbd("kbd-b", false, 0),
                 kbd("hl-virtual-keyboard", true, 0)], ["kbd-a", "kbd-b"])])
             var facts = opsNamed(r.actions, "seatFacts")[0]
-            var picked = LayoutDevices.select(facts.devices, r.state.anchorKeyboardName,
-                r.state.startupKeyboards, 0, r.state.seatMotion.mover)
-            T.equal(picked.reading.name, "kbd-a", "the mover answers, not the vote")
-            T.equal(picked.group, 1)
-            // Inside the post-reconnect window an uncommanded flip is held;
-            // the same reading a quiesce later is followed.
-            var held = SettleGuard.decide(r.state.settleGuard, picked.group, 2000)
-            T.equal(held.follow, false)
-            T.equal(held.held, 0)
-            var later = SettleGuard.decide(held.state, picked.group,
-                2000 + SettleGuard.QUIESCE_MS)
-            T.equal(later.follow, true)
+            T.equal(facts.moved, "kbd-a", "the event named the mover")
+            var at = function (now) {
+                return { now: now, remembered: 0, runtimeDir: "/run/user/1000",
+                    userKeymapFile: "", kbFileExists: false, shared: 0 }
+            }
+            var configured = function (step) {
+                return opsNamed(step.actions, "configure").map(function (a) { return a.group })
+            }
+            // Inside the post-reconnect window an uncommanded flip is held:
+            // the mover answers (group 1, not the vote's 0), and the guard
+            // keeps configuring the group it followed.
+            var held = SeatFollow.reading(r.state.follow, facts, at(2000))
+            T.deepEqual(configured(held), [0])
+            T.equal(opsNamed(held.actions, "recheck").length, 1)
+            // The same reading a quiesce later is followed.
+            var later = SeatFollow.reading(held.state, facts, at(2000 + SettleGuard.QUIESCE_MS))
+            T.deepEqual(configured(later), [1], "the mover answers, not the vote")
+            T.equal(opsNamed(later.actions, "recheck").length, 0)
             // Without the event the sleeper-majority tie-break answers.
-            var unmoved = LayoutDevices.select(facts.devices, "kbd-a",
-                ["kbd-a", "kbd-b"], 0, "")
-            T.equal(unmoved.group, 0)
+            var unmoved = SeatFollow.reading(r.state.follow,
+                with_(facts, { moved: "" }), at(2000))
+            T.deepEqual(configured(unmoved), [0])
+            T.equal(opsNamed(unmoved.actions, "recheck").length, 0)
         })
 
         T.test("err no seat backend is inert: a warn, no gate, one fallback configure", function () {
@@ -737,7 +746,7 @@ QtObject {
                 "typing still needs one configure")
             T.equal(opsNamed(r.actions, "seatFacts").length, 0)
             T.equal(r.state.serviceIncompatible, false)
-            T.equal(r.state.seatAsk, "idle")
+            T.equal(r.state.follow.ask, "idle")
             // A seat-verb refusal the FIFO cannot attribute (a bypassed
             // write) is still the seat's, never typing drift.
             r = feed(readyAt(3), ["err no seat backend", "err seat refused no such device",
@@ -745,7 +754,7 @@ QtObject {
             T.equal(r.state.inputReady, true)
             T.equal(opsNamed(r.actions, "warn").length, 3)
             // Mid-session (a configure already acked) there is no second one.
-            var ready = panelSends(with_(readyAt(3), { seatAsk: "asked" }), "seat")
+            var ready = panelSends(withFollow(readyAt(3), { ask: "asked" }), "seat")
             r = feed(ready, ["err no seat backend"])
             T.equal(opsNamed(r.actions, "configureUnseated").length, 0)
             T.equal(r.state.inputReady, true, "typing is not the seat's")
@@ -757,7 +766,7 @@ QtObject {
                 ["[oskar] the helper refused `switch`:"])
             T.equal(opsNamed(r.actions, "configureUnseated").length, 0)
             // Any other seat refusal: a warn, no reading, no gate.
-            r = feed(panelSends(with_(readyAt(3), { seatAsk: "asked" }), "seat"),
+            r = feed(panelSends(withFollow(readyAt(3), { ask: "asked" }), "seat"),
                 ["err seat unreachable"])
             T.equal(r.state.inputReady, true)
             T.equal(opsNamed(r.actions, "warn").length, 1)
@@ -797,7 +806,7 @@ QtObject {
             T.equal(opsNamed(r.actions, "configureUnseated").length, 1)
             // Once per helper world: a configure already acked or queued
             // is never repeated over.
-            var ready = panelSends(with_(readyAt(3), { seatAsk: "asked" }), "seat")
+            var ready = panelSends(withFollow(readyAt(3), { ask: "asked" }), "seat")
             r = feed(ready, [seatLine([kbd("Type Cover Keyboard", true, 0, "us")], [])])
             T.equal(opsNamed(r.actions, "configureUnseated").length, 0, "acked")
             var queued = with_(initialState(), { socketReconnected: true })
@@ -843,10 +852,10 @@ QtObject {
             T.deepEqual(opsNamed(down.actions, "shareFinished"),
                 [{ op: "shareFinished", ok: false, reply: "err shutting down" }])
             T.equal(down.state.inputReady, true)
-            var seat = feed(panelSends(with_(readyAt(3), { seatAsk: "asked" }), "seat"),
+            var seat = feed(panelSends(withFollow(readyAt(3), { ask: "asked" }), "seat"),
                 ["err shutting down"])
             T.equal(seat.state.inputReady, true)
-            T.equal(seat.state.seatAsk, "idle")
+            T.equal(seat.state.follow.ask, "idle")
             T.equal(opsNamed(seat.actions, "seatFacts").length, 0)
             var sw = feed(panelSends(readyAt(3), "switch\tkbd\t1"), ["err shutting down"])
             T.equal(sw.state.inputReady, true)
@@ -889,7 +898,7 @@ QtObject {
         })
 
         T.test("no seat backend empties the switch set, from any seat verb", function () {
-            var seat = feed(panelSends(with_(readyAt(3), { seatAsk: "asked" }), "seat"),
+            var seat = feed(panelSends(withFollow(readyAt(3), { ask: "asked" }), "seat"),
                 ["err no seat backend"])
             T.equal(opsNamed(seat.actions, "seatUnavailable").length, 1)
             var sw = feed(panelSends(readyAt(3), "switch\tkbd\t1"), ["err no seat backend"])
@@ -915,7 +924,7 @@ QtObject {
         })
 
         T.test("every action the suite saw is one the executor knows", function () {
-            var known = ["set", "session", "modifiers", "settleGuardConnected",
+            var known = ["set", "session", "modifiers", "follow", "followConnected",
                 "gateFromSession", "gateOpenIfReady", "send", "chordVerdict", "chordProgress", "chordTimedOut",
                 "groupConfirmed", "seatFacts", "quietAt", "configureUnseated", "seatUnavailable",
                 "shareKeymap",
@@ -925,6 +934,8 @@ QtObject {
                 if (known.indexOf(a.op) === -1) T.fail("unknown op " + a.op)
                 if (a.op === "set" && Replies.STATE_KEYS.indexOf(a.key) === -1)
                     T.fail("unknown state key " + a.key)
+                if (a.op === "follow" && SeatFollow.FIELDS.indexOf(a.key) === -1)
+                    T.fail("unknown follow field " + a.key)
             }
             T.equal(allActions.length > 0, true)
         })
