@@ -1,5 +1,4 @@
 .pragma library
-.import "Dwell.js" as Dwell
 
 // The input profile — the panel knows which pointer world is talking to
 // it. Two decisions live here, both pure data so the host suite can pin
@@ -80,8 +79,8 @@ function isTouchSource(mouseSource) {
     return mouseSource !== MOUSE_SOURCE_NOT_SYNTHESIZED
 }
 
-/// The mouse world: press-typing with the column-only defer (composed
-/// through Dwell.holdDefers), a deferred cap's release typing wherever it
+/// The mouse world: press-typing with the column-only defer
+/// (CapPress.defers), a deferred cap's release typing wherever it
 /// lands, dwell following its own setting, hover tooltips, hit areas
 /// exactly as drawn, no stealing guarantees. The regression pin as data —
 /// tests/input-profile.qml deepEquals this whole table.
@@ -128,54 +127,6 @@ var TOUCH_AFFORDANCES = {
 function affordances(profile) {
     if (profile === "touch") return TOUCH_AFFORDANCES
     return MOUSE_AFFORDANCES
-}
-
-/// Whether this cap defers its typing to the pointer's RELEASE — the
-/// one typing decision the profile owns. Mouse: Dwell.holdDefers verbatim
-/// (the column-only defer, with dwell's veto over it — the composition
-/// lives here so the interplay is pinned, not re-wired). Touch: every
-/// character cap defers, on the rule below.
-function defersTyping(profile, dwellEnabled, capData, entries,
-    searchMode, inputReady) {
-    if (affordances(profile).typesOnRelease !== true)
-        return Dwell.holdDefers(dwellEnabled, capData, entries,
-            searchMode, inputReady)
-    return touchDefers(capData, searchMode, inputReady)
-}
-
-/// The touch defer rule. Touch fingers drift and land imprecisely, so
-/// press-typing strands phantom characters — a character cap sends NOTHING
-/// at press and types at the lift; leaving the cap before the lift cancels
-/// (the wiring's slide-off check, affordances().slideOffCancels). What
-/// keeps press semantics is what repeat is the point of: `key` caps
-/// (BackSpace, the arrows, the modifiers — the compositor's own repeat)
-/// and fixed-label caps (Space, the most-held key on the board). The
-/// hold-menu threshold rides the same machinery (beginCapHold /
-/// endCapHold): a columnless hold stays pending past the threshold and
-/// the release then types, exactly the columnless shape. The moment gates
-/// (readiness, the press-fed emoji search, availability, spacers) are the
-/// gates the press path already keeps, restated here so the two cannot
-/// drift.
-function touchDefers(capData, searchMode, inputReady) {
-    if (inputReady !== true) return false
-    if (searchMode === true) return false
-    if (!capData) return false
-    if (capData.spacer === true) return false
-    if (capData.unavailable === true) return false
-    if (capData.key) return false
-    // drawsFixedLabel's own test (Space's empty label is the panel's own
-    // drawing of a real character), restated the HoldColumn way.
-    if (Object.prototype.hasOwnProperty.call(capData, "label")) return false
-    return true
-}
-
-/// Whether dwell may arm at all: the user's setting AND a profile that
-/// has hover. In touch the answer is simply never — a finger cannot rest
-/// without pressing, and a synthesized press supersedes the rest anyway;
-/// a leftover dwell_enabled override must not strand anything.
-function dwellArms(profile, dwellEnabled) {
-    if (dwellEnabled !== true) return false
-    return affordances(profile).dwellPossible === true
 }
 
 /// Invisible hit-area growth (px per side) that raises a chrome control's

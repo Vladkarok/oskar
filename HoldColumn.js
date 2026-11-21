@@ -2,8 +2,9 @@
 
 // Hold a character cap to open its keymap column, not a repeat.
 //
-// Two pure decisions, kept out of QML so the host suite can pin them
-// (tests/hold-column.qml), in the spirit of ModifierReducer.js:
+// The column's pure facts, kept out of QML so the host suite can pin them
+// (tests/hold-column.qml); which caps defer their typing so a hold can open
+// the menu is CapPress.js's, which reads this column:
 //
 //   columnEntries — what one keymap position offers as a hold column:
 //     the layout's OWN extra levels 3..4 and nothing else. Level 2 is not
@@ -19,18 +20,7 @@
 //     no column at all — such a cap keeps press-types plus the
 //     compositor's own repeat.
 //
-//   shouldDefer — which caps move their typing from mouse-press to
-//     mouse-release so a hold can open the column menu without typing
-//     first. ONLY character caps with a column defer: a deferred cap
-//     sends nothing at press, so the threshold firing strands no stray
-//     character and starts no compositor repeat — the entire point. The
-//     search arm (typeCap) feeds the emoji query on press and stays
-//     immediate; exact caps (the &123 glyph caps, whose press IS the
-//     level-routing this menu offers), `key` caps (modifiers, commands,
-//     keysym caps like BackSpace and the arrows), fixed-label caps
-//     (Space — the most-held key on the board keeps its repeat), and
-//     anything the readiness or availability gates already refuse never
-//     defer.
+//   marksVariant — which caps draw the corner dot.
 
 /// How long the button must stay down before the hold counts as a hold
 /// rather than a click, in milliseconds. ~300-350 ms reads as deliberate
@@ -60,37 +50,10 @@ function columnEntries(facts) {
     return out
 }
 
-/// Whether this cap defers its typing to mouse-release: `capData` is the
-/// resolved cap, `entries` the cap's column from columnEntries (computed
-/// by the caller so the press decision and the menu content cannot
-/// disagree), `searchMode` the keyboard's search interception state and
-/// `inputReady` its typing gate. See the module header for the whole
-/// rule; the short form is: a ready, non-searching character cap that is
-/// neither exact nor fixed-label, has a position, and has a column.
-function shouldDefer(capData, entries, searchMode, inputReady) {
-    if (inputReady !== true) return false
-    if (searchMode === true) return false
-    if (!capData) return false
-    if (capData.unavailable === true) return false
-    // `key` names the modifier, command and keysym caps; every one of
-    // them keeps the semantics it has today.
-    if (capData.key) return false
-    // A fixed label means the panel draws its own text (Space's is
-    // empty on purpose): not a character the keymap resolved, so not
-    // this menu's to offer. drawsFixedLabel's own rule, restated here
-    // because KeyboardLayout.js is not this module's to import.
-    if (Object.prototype.hasOwnProperty.call(capData, "label")) return false
-    // Exactness is typeCap's own test (exact flag or a baseLvl) and is
-    // restated, not re-derived, so the two cannot drift.
-    if (capData.exact === true || capData.baseLvl !== undefined) return false
-    if (!capData.xkb) return false
-    return Array.isArray(entries) && entries.length > 0
-}
-
 /// Whether a cap CARRIES a hold column — the corner-dot marker's fact:
 /// mark what is worth holding, very lightly; never draw the variants
 /// themselves. The structural twin
-/// of shouldDefer MINUS the moment gates (search arming, readiness,
+/// of the mouse defer (CapPress.defers) MINUS the moment gates (search arming, readiness,
 /// the unavailable mark): the dot is static information about the
 /// keymap, so it stands on caps that would not defer RIGHT NOW (a
 /// gated keyboard, the emoji page's search) exactly as loudly as on

@@ -19,7 +19,7 @@ Two venues, one finding between them:
   other content is a command file — because the lab guest has no pointer
   synthesis tool, the leg drives the very functions the cap delegate's
   onPressed/onReleased and the menu entry's onClicked call
-  (beginCapHold / endCapHold / pickHoldEntry), with the real delegate
+  (capPressed / capReleased / capCanceled / pickHoldEntry), with the real delegate
   items found by walking the scene. That is the FileView debug-hook
   technique that drove tickets 28/34's panel evidence.
 
@@ -301,11 +301,13 @@ PanelWindow {
             case "hold": {
                 var item = delegateFor(parts[1])
                 if (!item) { log("no-cap " + parts[1]); break }
-                if (!testKb.capDefersHold(item.capData)) {
+                // The delegate's own press path: a cap that does not
+                // defer types at the press and leaves no hold pending.
+                testKb.capPressed(item.capData, item)
+                if (!testKb.capHoldPending) {
                     log("no-defer " + parts[1])
                     break
                 }
-                testKb.beginCapHold(item.capData, item)
                 log("held " + parts[1])
                 break
             }
@@ -313,14 +315,15 @@ PanelWindow {
                 var rel = delegateFor(parts[1])
                 if (!rel) { log("no-cap " + parts[1]); break }
                 log("released " + parts[1] + " consumed="
-                    + (testKb.endCapHold(rel) ? "true" : "false"))
+                    + (testKb.capReleased(rel.capData, rel, true, false)
+                        ? "true" : "false"))
                 break
             }
             case "cancel": {
                 var can = delegateFor(parts[1])
                 if (!can) { log("no-cap " + parts[1]); break }
                 log("canceled " + parts[1] + " consumed="
-                    + (testKb.cancelCapHold(can) ? "true" : "false"))
+                    + (testKb.capCanceled(can.capData, can) ? "true" : "false"))
                 break
             }
             case "pick": {

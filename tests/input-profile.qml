@@ -12,8 +12,6 @@
 import QtQml
 import QtQuick
 import "../InputProfile.js" as InputProfile
-import "../Dwell.js" as Dwell
-import "../HoldColumn.js" as HoldColumn
 import "../UiStrings.js" as UiStrings
 import "harness.js" as T
 
@@ -111,7 +109,7 @@ QtObject {
 
         T.test("the mouse profile's table is byte-today", function () {
             // The regression pin as data: press-typing (37's column-only
-            // defer composed in Dwell.holdDefers), release types wherever
+            // defer, tests/cap-press.qml), release types wherever
             // it lands, dwell follows its own setting, tooltips hover,
             // chrome hit areas stay exactly as drawn, nothing prevents
             // stealing. Every value is the shipped behaviour.
@@ -163,105 +161,6 @@ QtObject {
             // area, never a redesign (the ticket's own rule).
             T.equal(InputProfile.affordances("touch").minChromeTargetPx, 44)
             T.equal(InputProfile.affordances("mouse").minChromeTargetPx, 0)
-        })
-
-        // ---- release-typing: which caps defer their typing to the lift ----
-
-        // Fixtures in the hold-column suite's own shapes.
-        function letterCap() { return { chr: "\u0439", chrShift: "\u0419", xkb: "AD01" } }
-        function columnCap() { return { chr: "3", chrShift: "\u2116", xkb: "AE03" } }
-        function column() {
-            return [{ level: 3, text: "\u00a7" }, { level: 4, text: "\u20b4" }]
-        }
-
-        T.test("mouse defers exactly as today: Dwell.holdDefers verbatim", function () {
-            // The composition lives in the seam so the 37/50 interplay
-            // cannot drift: dwell off is HoldColumn.shouldDefer, dwell on
-            // defers nothing. Pinned across the cap matrix.
-            T.equal(InputProfile.defersTyping("mouse", false,
-                columnCap(), column(), false, true),
-                Dwell.holdDefers(false, columnCap(), column(), false, true))
-            T.equal(InputProfile.defersTyping("mouse", true,
-                columnCap(), column(), false, true), false)
-            T.equal(InputProfile.defersTyping("mouse", false,
-                letterCap(), [], false, true), false)
-            T.equal(InputProfile.defersTyping("mouse", false,
-                columnCap(), column(), true, true), false)
-            T.equal(InputProfile.defersTyping("mouse", false,
-                columnCap(), column(), false, false), false)
-        })
-
-        T.test("touch defers every character cap, column or not", function () {
-            // The generalisation: a drifting finger strands phantom
-            // characters under press-typing, so EVERY character cap
-            // types on release. The column requirement was 37's scoping
-            // of the menu, not of the release semantics; the threshold
-            // still rides the same timer (openHoldMenu leaves a
-            // columnless hold pending, and the release then types).
-            T.equal(InputProfile.defersTyping("touch", false,
-                letterCap(), [], false, true), true)
-            T.equal(InputProfile.defersTyping("touch", false,
-                columnCap(), column(), false, true), true)
-        })
-
-        T.test("touch defers the exact &123 glyph caps too", function () {
-            // Their press is typeCap's exact arm; deferred, the pair
-            // (typeCap + releaseKey) moves to the release whole — the
-            // same endCapHold path every deferred cap already takes.
-            var glyph = { chr: "\u00a3", xkb: "AB11", baseLvl: 5,
-                exact: true, level3: true }
-            T.equal(InputProfile.defersTyping("touch", false,
-                glyph, [], false, true), true)
-        })
-
-        T.test("touch keeps press semantics where repeat is the point", function () {
-            // BackSpace, the arrows and the modifiers are `key` caps —
-            // hold-to-repeat is their touch idiom (the compositor's own
-            // repeat). Space (fixed label) keeps it too: the
-            // most-held key on the board must not lose its repeat to the
-            // release-typing rule.
-            T.equal(InputProfile.defersTyping("touch", false,
-                { key: "BackSpace", label: "\u232b" }, [], false, true), false)
-            T.equal(InputProfile.defersTyping("touch", false,
-                { key: "shift", label: "Shift" }, [], false, true), false)
-            T.equal(InputProfile.defersTyping("touch", false,
-                { chr: " ", label: "", w: 4.5, xkb: "SPCE" }, [], false, true), false)
-        })
-
-        T.test("touch never defers a gated, searching or dead cap", function () {
-            // The moment gates are the same gates the press path keeps:
-            // readiness, the emoji search's press-fed
-            // query (hold-column's rule, restated), the unavailable mark,
-            // spacers.
-            T.equal(InputProfile.defersTyping("touch", false,
-                letterCap(), [], false, false), false)
-            T.equal(InputProfile.defersTyping("touch", false,
-                letterCap(), [], true, true), false)
-            T.equal(InputProfile.defersTyping("touch", false,
-                { chr: "\u2603", unavailable: true, xkb: "AB11" }, [], false, true), false)
-            T.equal(InputProfile.defersTyping("touch", false,
-                { spacer: true, w: 1 }, [], false, true), false)
-            T.equal(InputProfile.defersTyping("touch", false,
-                null, [], false, true), false)
-        })
-
-        T.test("touch ignores the dwell setting in the defer decision", function () {
-            // Dwell never arms in touch, so its "the dwell IS the click"
-            // veto over defers (Dwell.holdDefers) has nothing to veto —
-            // a leftover dwell_enabled override must not strand the
-            // release-typing contract.
-            T.equal(InputProfile.defersTyping("touch", true,
-                letterCap(), [], false, true), true)
-        })
-
-        // ---- dwell: the touch profile never arms it ----
-
-        T.test("dwell composes: the setting AND the profile must allow it", function () {
-            T.equal(InputProfile.dwellArms("mouse", true), true)
-            T.equal(InputProfile.dwellArms("mouse", false), false)
-            T.equal(InputProfile.dwellArms("touch", true), false)
-            T.equal(InputProfile.dwellArms("touch", false), false)
-            T.equal(InputProfile.dwellArms(undefined, true), true)
         })
 
         // ---- chrome hit growth: the invisible minimum target ----

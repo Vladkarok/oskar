@@ -6,8 +6,8 @@ import qs.Commons
 import "KeyboardLayout.js" as Layout
 import "ModifierReducer.js" as Modifiers
 import "HoldColumn.js" as HoldColumn
-import "Dwell.js" as Dwell
 import "InputProfile.js" as InputProfile
+import "CapPress.js" as CapPress
 import "KeyboardSession.js" as Session
 import "Config.js" as ConfigFile
 import "SeatFollow.js" as SeatFollow
@@ -58,11 +58,7 @@ Item {
         // which for a deferred hold is nothing. A dwell dies with it:
         // the emoji page is excluded chrome (Dwell.eligible), so a rest
         // standing when the page opened never fires into the query.
-        if (searchMode) {
-            clearCapHold()
-            closeHoldMenu()
-            dwellReset()
-        }
+        if (searchMode) capPressFold("search")
     }
 
     // ---- the hold column ----
@@ -78,19 +74,20 @@ Item {
     // the release after it is spent — nothing was ever down. Caps
     // without a column never enter this state at all. The pure decisions
     // (which levels a position offers, which caps defer) live in
-    // HoldColumn.js with their tests; this is the state and the chrome.
+    // HoldColumn.js; the whole press lifecycle — the defer, the
+    // threshold, the release, the rest below — is CapPress.js with
+    // tests/cap-press.qml, and this is its state, its timers and the
+    // chrome.
     //
-    // `holdCap`/`holdDelegate` stand while the hold is pending (timer
-    // running); the menu carries its own baked copies, because the grid
-    // the delegate lives in can rebuild under a standing menu and the
-    // menu's pick must still name the position that was held. The
-    // menu's copies live in HoldMenu.qml (the structural split's step
-    // six); these two forward its surface under the names the hosted
-    // keyboard's integration leg probes (tools/integration/
-    // hold_column.py reads holdMenuOpen and holdMenuEntries, and calls
-    // pickHoldEntry and closeHoldMenu).
-    property var holdCap: null
-    property Item holdDelegate: null
+    // The menu carries its own baked copies of the held cap and delegate,
+    // because the grid the delegate lives in can rebuild under a standing
+    // menu and the menu's pick must still name the position that was
+    // held. Those live in HoldMenu.qml; these two forward its surface
+    // under the names the hosted keyboard's integration leg probes
+    // (tools/integration/hold_column.py reads holdMenuOpen and
+    // holdMenuEntries, and calls pickHoldEntry and closeHoldMenu).
+    property var capPress: CapPress.initial()
+    readonly property bool capHoldPending: CapPress.holdPending(capPress)
     readonly property bool holdMenuOpen: holdMenu.menuOpen
     readonly property var holdMenuEntries: holdMenu.entries
 
@@ -101,26 +98,18 @@ Item {
     // cap send — and resting PAST the type on a cap whose position
     // carries a hold column opens the hold menu: the menu deadline is
     // the delay plus the hold column's own hold window, one vocabulary. The pure
-    // machine (thresholds, cancellation, which caps dwell at all — the
-    // chrome exclusions) is Dwell.js with tests/dwell.qml; this is the
-    // state and the chrome: hover events in, one deadline timer, the
-    // returned action mapped onto the press paths that already exist.
+    // clock (thresholds, which caps dwell at all — the chrome exclusions)
+    // is Dwell.js with tests/dwell.qml, driven by CapPress.js; this is
+    // the chrome: hover events in, one deadline timer, the returned
+    // actions mapped onto the press paths that already exist.
     //
     // Off by default; the panel resolves the setting pair over the
     // maintained defaults and hands both down. A rest in progress dies
     // when either changes — the next hover re-arms with the new value.
     property bool dwellEnabled: false
     property int dwellDelayMs: 800
-    onDwellEnabledChanged: if (!dwellEnabled) dwellReset()
-    onDwellDelayMsChanged: dwellReset()
-    property var dwellState: null
-    property var dwellCap: null
-    property Item dwellDelegate: null
-    // Slice two: the hold menu's entry the rest is deciding on. An
-    // entry rest and a cap rest share the machine, the timer and the
-    // delegate bookkeeping; this field is the discriminator the fire
-    // path reads — null for a cap rest, the entry for an entry rest.
-    property var dwellEntry: null
+    onDwellEnabledChanged: if (!dwellEnabled) capPressFold("rest")
+    onDwellDelayMsChanged: capPressFold("rest")
 
     // ---- the input profile ----
     //
@@ -139,12 +128,7 @@ Item {
     signal pointerSourceObserved(var source)
     readonly property var profileAfford: InputProfile.affordances(
         effectiveInputProfile)
-    // The dwell veto the profile owns: the user's setting AND a profile
-    // with hover. In touch this is simply false — a finger cannot rest
-    // without pressing, and a synthesized press supersedes a rest anyway.
-    readonly property bool dwellActive: InputProfile.dwellArms(
-        effectiveInputProfile, dwellEnabled)
-    onEffectiveInputProfileChanged: dwellReset()
+    onEffectiveInputProfileChanged: capPressFold("rest")
 
     // The size preset's multiplier on top of the theme's own scaling.
     // Everything the grid measures in pixels goes through it, so
@@ -424,18 +408,14 @@ Item {
     // time, in the same spirit as reportMisses in KeyboardLayout.js.
     onRowModelChanged: {
         // A rebuild destroys every cap delegate (page switch, language
-        // change, facts refresh): a dwell pointing at one of them dies
-        // with it — its underline died with the delegate — and never
-        // fires into a cap that no longer exists. A PRESS mid-hold dies
-        // the same way, since its release lives only in the delegate's own
-        // handlers — otherwise a rebuild under a held key never sends `up`
-        // and the key repeats into the focused window until the daemon's
-        // 15s cap. The reducer's release is a no-op with nothing pending,
-        // so this lifts only what the destroyed delegate could no longer
-        // lift; rows that came out identical never rebuild and the live
-        // delegate keeps owning its own release.
-        dwellReset()
-        releaseKey()
+        // change, facts refresh): a rest or a pending hold pointing at
+        // one of them dies with it, and any held key is released —
+        // otherwise a rebuild under a held key never sends `up` and the
+        // key repeats into the focused window until the daemon's 15s cap
+        // (CapPress.invalidate's "rows"). Rows that came out identical
+        // never rebuild and the live delegate keeps owning its own
+        // release.
+        capPressFold("rows")
         for (var i = 0; i < rowModel.length; i++) {
             var sum = 0
             for (var j = 0; j < rowModel[i].length; j++) {
@@ -487,15 +467,10 @@ Item {
     // delegates; refresh it when the facts it draws from change.
     onCapsFactsChanged: {
         rebuildRowModel()
-        // A standing hold menu offers the OLD facts' levels (the entries
-        // were baked at open). Fold it rather than let a pick type a
-        // column the acknowledged keymap no longer carries. A hold still
-        // pending needs nothing: the threshold re-derives its column, and
-        // a release before then types the cap the user pressed. A dwell
-        // armed its menu window against the old facts' column and dies
-        // with them (the rebuild below would kill its delegate anyway).
-        closeHoldMenu()
-        dwellReset()
+        // A standing menu offers the OLD facts' levels and a rest armed
+        // against the old column: both fold (CapPress.invalidate's
+        // "facts"); a pending hold re-reads its column at the threshold.
+        capPressFold("facts")
     }
 
     /// The one key in and the same key out. The reducer is told, so that what
@@ -994,14 +969,10 @@ Item {
     function releaseModifiers() {
         if (pasteChords.pastePacing) pasteChords.abortPacedPaste()
         // The panel is closing (this runs from its close branch): a
-        // pending hold can never reach its release and a standing menu
-        // has no panel left to stand on — both fold here, before the
-        // releaseAll, so the close leaves neither behind.
-        // A dwell dies with the panel for the same reason: its timer
-        // must not type into whatever the user opens next.
-        clearCapHold()
-        closeHoldMenu()
-        dwellReset()
+        // pending hold, a standing menu and a rest all fold here, before
+        // the releaseAll, so the close leaves none behind and no timer
+        // types into whatever the user opens next.
+        capPressFold("closing")
         applyModifierEvent({ type: "releaseAll" })
     }
 
@@ -1386,100 +1357,97 @@ Item {
         return true
     }
 
-    // ---- the hold column's event path ----
+    // ---- the cap press ----
     //
     // The column one cap would offer right now: the position's extra
-    // levels, read from the live caps facts. Both the defer decision and
-    // the menu content flow through here so they cannot disagree about
-    // what the keymap carries.
+    // levels, read from the live caps facts. The defer decision, the rest's
+    // menu arm and the menu content all read it, so they cannot disagree
+    // about what the keymap carries.
     function capHoldColumn(capData) {
         if (!capData || !capData.xkb || !capsFacts) return []
         return HoldColumn.columnEntries(capsFacts[capData.xkb])
     }
 
-    function capDefersHold(capData) {
-        // Composed at the seam so it is pinned (tests/input-profile.qml):
-        // in the MOUSE profile this is Dwell.holdDefers verbatim — a
-        // column-only defer with the dwell veto over it, byte-today.
-        // In the TOUCH profile every character cap defers — a drifting
-        // finger must never strand a phantom character under
-        // press-typing — on InputProfile.touchDefers's own rule (the
-        // hold-menu threshold rides the same beginCapHold/endCapHold
-        // machinery; a columnless hold stays pending past the threshold
-        // and the release then types).
-        return InputProfile.defersTyping(effectiveInputProfile, dwellEnabled,
-            capData, capHoldColumn(capData), searchMode, inputReady)
-    }
-
-    function beginCapHold(capData, delegate) {
-        holdCap = capData
-        holdDelegate = delegate
-        capHoldTimer.restart()
-    }
-
-    function clearCapHold() {
-        holdCap = null
-        holdDelegate = null
-        capHoldTimer.stop()
-    }
-
-    /// The release half of a deferred cap. True when this delegate's hold
-    /// consumed the release: before the threshold, the usual press+
-    /// release pair goes out NOW — one character, today's chord rules and
-    /// current latches, exactly the pair a non-deferred cap sends across
-    /// press and release, only both at the release (the click sound moves
-    /// with it, inside typeCap: no sound for a key that goes nowhere).
-    /// After the threshold opened the menu the release is the hold's own
-    /// and sends nothing; the menu stands for its own pick. Readiness can
-    /// drop between press and release — then nothing is typed, like a
-    /// canceled hold, rather than sounding a dead key.
-    ///
-    /// `inside` is the touch profile's slide-off half: false
-    /// means the pointer LIFTED outside the cap's hit area, and a lifted
-    /// finger that left first cancels — the drift a touch screen is for
-    /// must never type. Undefined (the mouse profile's call) keeps
-    /// byte-today semantics: a mouse hold's release types wherever the
-    /// cursor sits when the button comes up.
-    function endCapHold(delegate, inside) {
-        if (holdCap) {
-            if (holdDelegate !== delegate) return false
-            var cap = holdCap
-            clearCapHold()
-            if (inside === false) return true
-            if (!inputReady) return true
-            typeCap(cap)
-            releaseKey()
-            return true
+    // The live facts every cap-press event is decided on, read at the
+    // moment of the event.
+    function capPressFacts() {
+        return {
+            profile: effectiveInputProfile,
+            dwellEnabled: dwellEnabled,
+            searchMode: searchMode,
+            inputReady: inputReady,
+            delayMs: dwellDelayMs,
+            columnFor: capHoldColumn,
+            menuOpen: holdMenu.menuOpen,
+            menuDelegate: holdMenu.menuOpen ? holdMenu.delegate : null
         }
-        return holdMenuOpen && holdMenu.delegate === delegate
     }
 
-    /// A deferred hold that lost its grab: nothing was ever down, so
-    /// nothing is typed — strictly better than the stray character a
-    /// press-typing cap leaves — and a menu that had opened folds with
-    /// the hold that opened it.
-    function cancelCapHold(delegate) {
-        if (holdDelegate !== delegate && holdMenu.delegate !== delegate)
-            return false
-        clearCapHold()
-        closeHoldMenu()
-        return true
-    }
-
-    /// The threshold fired: open the menu over the held cap, or leave the
-    /// hold pending when the position turns out to have nothing to offer
-    /// (facts changed under the hold) — a release then still types, which
-    /// is as close to "behaves exactly as today" as a deferred press can
-    /// come, and no character was typed by the hold itself either way.
-    /// The baking is HoldMenu's open(); the hold is cleared only when a
-    /// menu actually opened.
-    function openHoldMenu() {
-        if (!holdCap || !holdDelegate) {
-            clearCapHold()
-            return
+    /// Commit the reducer's state, then run its actions in order. The
+    /// state goes first because an action can re-enter (a typed key that
+    /// rebuilds the rows folds the press from the committed state); the
+    /// rest of the list still runs, as the press it belongs to intends.
+    function capPressRun(result) {
+        capPress = result.state
+        var actions = result.actions
+        for (var i = 0; i < actions.length; i++) {
+            var a = actions[i]
+            var timer = a.timer === "hold" ? capHoldTimer : dwellTimer
+            if (a.type === "typeCap") typeCap(a.cap)
+            else if (a.type === "releaseKey") releaseKey()
+            else if (a.type === "special") triggerSpecial(a.cap, false)
+            else if (a.type === "openMenu") holdMenu.open(a.cap, a.delegate)
+            else if (a.type === "closeMenu") closeHoldMenu()
+            else if (a.type === "pickEntry") pickHoldEntry(a.entry)
+            else if (a.type === "arm") {
+                timer.interval = a.ms
+                timer.restart()
+            } else if (a.type === "disarm") timer.stop()
+            else if (a.type === "fill") capFill(a.delegate, a.ms)
+            else if (a.type === "stopFill") capStopFill(a.delegate)
         }
-        if (holdMenu.open(holdCap, holdDelegate))
-            clearCapHold()
+        return result
+    }
+
+    // A delegate the row rebuild already destroyed is a wrapper whose
+    // methods are gone; the underline must survive it.
+    function capFill(delegate, ms) {
+        try { delegate.startDwellFill(ms) } catch (error) {}
+    }
+    function capStopFill(delegate) {
+        try { delegate.stopDwellFill() } catch (error) {}
+    }
+
+    // The delegates' entry points, one per pointer event. `release` and
+    // `cancel` answer whether a deferred hold (or the menu it opened)
+    // consumed the event.
+    function capPressed(capData, delegate) {
+        capPressRun(CapPress.press(capPress, capData, delegate, capPressFacts()))
+    }
+    function capReleased(capData, delegate, inside, hovering) {
+        return capPressRun(CapPress.release(capPress, capData, delegate,
+            inside, hovering, capPressFacts(), Date.now())).consumed
+    }
+    function capCanceled(capData, delegate) {
+        return capPressRun(CapPress.cancel(capPress, capData, delegate,
+            capPressFacts())).consumed
+    }
+    function capEntered(capData, delegate) {
+        capPressRun(CapPress.enter(capPress, capData, delegate, capPressFacts(),
+            Date.now()))
+    }
+    function entryEntered(entry, delegate) {
+        capPressRun(CapPress.enterEntry(capPress, entry, delegate,
+            capPressFacts(), Date.now()))
+    }
+    function capExited(delegate) {
+        capPressRun(CapPress.leave(capPress, delegate))
+    }
+    function capPressTick(timer) {
+        capPressRun(CapPress.tick(capPress, timer, capPressFacts(), Date.now()))
+    }
+    function capPressFold(reason) {
+        capPressRun(CapPress.invalidate(capPress, reason))
     }
 
     function closeHoldMenu() {
@@ -1519,199 +1487,6 @@ Item {
             configureStamp: session.sends
         })
         applyModifierEvent({ type: "release" })
-    }
-
-    // ---- the dwell event path ----
-    //
-    // The chrome around Dwell.js's machine: enter/leave ride the cap's
-    // hit area (the same bounds hover lights), one timer per threshold
-    // crossing, and the returned action maps onto the press paths a
-    // physical click takes — typeCap/triggerSpecial plus releaseKey, so
-    // every chord, latch and search rule is decided by the code that
-    // already owns it and a dwell press is indistinguishable from a
-    // click at the socket.
-
-    /// The pointer entered a cap's hit area. A previous rest dies here
-    /// (a new enter always supersedes), then eligibility is Dwell's and
-    /// the machine arms with the live facts' column — the same
-    /// capHoldColumn the press-based hold reads, so the dwell menu and
-    /// the hold menu cannot disagree about what a position offers.
-    function dwellEnter(capData, delegate) {
-        dwellReset()
-        // dwellActive, not the raw setting: a touch finger
-        // cannot hover, so the touch profile never arms a rest — the
-        // profile's veto, composed in InputProfile.dwellArms.
-        if (!dwellActive) return
-        // The pure-dwell user's menu dismissal: the
-        // standing hold menu's own dismissal routes are all clicks or
-        // external folds, and a lingering rest is exactly this
-        // audience's cadence — so a dwell arming anywhere else folds
-        // the menu first. Pointer-only, one line, no chrome added.
-        if (holdMenuOpen) closeHoldMenu()
-        if (!Dwell.eligible(capData, searchMode, inputReady)) return
-        var delay = Dwell.delayFor(dwellDelayMs)
-        dwellState = Dwell.enter(Date.now(), delay,
-            Dwell.menuDelayFor(delay), capHoldColumn(capData).length > 0)
-        dwellCap = capData
-        dwellDelegate = delegate
-        dwellTimer.interval = delay
-        dwellTimer.restart()
-        dwellStartFill(delegate, delay)
-    }
-
-    /// The pointer left the cap's hit area: the rest and its pending menu
-    /// arm die (the machine's leave owns that decision; the wiring only
-    /// clears). A leave from a delegate that is no longer the dwelled one
-    /// is a rebuild's stray signal and changes nothing.
-    function dwellLeave(delegate) {
-        if (dwellDelegate !== delegate) return
-        dwellReset()
-    }
-
-    /// The entry arm: the hold menu's ENTRIES are
-    /// dwell targets — a pure-dwell user opened the column menu by
-    /// resting PAST the type, and needing one click to PICK breaks the
-    /// click-free promise. Same machine, same delay, same quiet
-    /// underline the caps draw; the fire is the entry's own click
-    /// semantics (pickHoldEntry). The menu itself is never folded here —
-    /// the fold-on-dwell-arm is the CAP arm's pointer-only dismissal,
-    /// and this arm lives ON the menu. A rest on the padding or a gap
-    /// never reaches this function at all: the hover shield (0105888)
-    /// swallows it, so only the entry hit areas gained dwell. A previous
-    /// rest dies first, so moving between entries re-targets — the new
-    /// enter supersedes, exactly the caps' rule.
-    function dwellEnterEntry(entry, delegate) {
-        dwellReset()
-        var delay = Dwell.delayFor(dwellDelayMs)
-        var state = Dwell.enterEntry(entry, Date.now(), delay,
-            dwellActive, searchMode, inputReady)
-        if (!state) return
-        dwellState = state
-        dwellEntry = entry
-        dwellDelegate = delegate
-        dwellTimer.interval = delay
-        dwellTimer.restart()
-        dwellStartFill(delegate, delay)
-    }
-
-    /// The deadline timer fired: hand the machine the clock and map the
-    /// crossing. A column cap's press re-arms the timer for the menu
-    /// deadline (elapsed-from-enter, so a late delivery still waits the
-    /// designed window); nothing ever re-arms for a repeat — a rest types
-    /// once (Dwell.tick's own rule).
-    function dwellTick() {
-        if (!dwellState) return
-        var now = Date.now()
-        var result = Dwell.tick(dwellState, now)
-        dwellState = result.state
-        if (result.action === "press") {
-            if (dwellState && dwellState.phase === "spent") {
-                dwellTimer.interval = Dwell.nextArmMs(dwellState, now)
-                dwellTimer.restart()
-            }
-            dwellFire()
-        } else if (result.action === "menu") {
-            dwellOpenMenu()
-        } else if (dwellState && dwellState.phase !== "done") {
-            // A delivery can land BEFORE the deadline — Qt's timers carry
-            // coarse-timer slack and may fire a few percent EARLY (measured
-            // live: 782ms into an 800ms rest). The
-            // machine correctly answers "none" below the deadline, and
-            // `repeat: false` means that early fire was the timer's one
-            // delivery, so it must be re-armed here or the rest stays
-            // armed forever with no error. Re-arm for the REMAINING time
-            // against the absolute deadline (t0-anchored, so repeated
-            // early deliveries converge on the crossing), covering both
-            // crossings — the type deadline and the menu window alike.
-            // nextArmMs owns that arithmetic; it is spelled twice, here
-            // and in the press branch above.
-            dwellTimer.interval = Dwell.nextArmMs(dwellState, now)
-            dwellTimer.restart()
-        }
-    }
-
-    /// The delay fired: the cap types. Readiness, search and availability
-    /// are re-checked because they can drop while the pointer rests —
-    /// endCapHold's rule: a press that cannot type sends nothing and
-    /// sounds nothing. The release half goes to exactly the caps whose
-    /// physical release sends it (capRect.types' rule, restated): a
-    /// character cap's key lifts, a modifier's click is self-contained.
-    function dwellFire() {
-        // The entry arm first (slice two): an entry rest fires the
-        // entry's own click semantics — pickHoldEntry — with the pick's
-        // gate restated because readiness can drop while the pointer
-        // rests. A gated entry's click returns before the pick and so
-        // does its dwell: nothing is picked, nothing sounds, and the
-        // menu keeps standing for the pointer's next move.
-        if (dwellEntry) {
-            var entry = dwellEntry
-            dwellReset()
-            if (!inputReady || searchMode) return
-            pickHoldEntry(entry)
-            return
-        }
-        var cap = dwellCap
-        if (!cap) {
-            dwellReset()
-            return
-        }
-        if (!inputReady || searchMode || cap.unavailable === true) {
-            dwellReset()
-            return
-        }
-        // The underline's uniform rule: progress, never state — it
-        // vanishes the instant the rest ends, typed or not, on EVERY
-        // cap alike, character or special; a pinned-full line through
-        // the menu window would read as state, and the menu opening is
-        // its own signal.
-        try { dwellDelegate.stopDwellFill() } catch (error) {}
-        if (!cap.key) {
-            typeCap(cap)
-            releaseKey()
-            return
-        }
-        triggerSpecial(cap, false)
-        if (Layout.positionForKeysym(cap.key)) releaseKey()
-    }
-
-    /// The second threshold: the continued rest opens the hold menu,
-    /// reusing openHoldMenu whole — geometry, catch area, the pick's
-    /// chord. The entries are re-read from the live facts: a keymap that
-    /// stopped carrying a column mid-rest ends the dwell quietly, never
-    /// leaving the phantom hold a press-based open would (whose release
-    /// would type on this cap's next click).
-    function dwellOpenMenu() {
-        var cap = dwellCap
-        var delegate = dwellDelegate
-        dwellReset()
-        if (!cap || !delegate) return
-        if (capHoldColumn(cap).length === 0) return
-        holdCap = cap
-        holdDelegate = delegate
-        openHoldMenu()
-    }
-
-    /// One place clears a dwell: leave, a physical press superseding the
-    /// rest, search arming, facts or rows rebuilding under the pointer,
-    /// the panel closing, the setting turning off. The underline stops
-    /// with it — the affordance IS the rest, and the rest is over.
-    function dwellReset() {
-        dwellState = null
-        dwellCap = null
-        dwellEntry = null
-        var delegate = dwellDelegate
-        dwellDelegate = null
-        dwellTimer.stop()
-        if (delegate) {
-            // A delegate the row rebuild already destroyed is a wrapper
-            // whose methods are gone; clearing must survive it.
-            try { delegate.stopDwellFill() } catch (error) {}
-        }
-    }
-
-    function dwellStartFill(delegate, delay) {
-        if (!delegate) return
-        try { delegate.startDwellFill(delay) } catch (error) {}
     }
 
     // Shift is applied as a real Shift press rather than by picking the shifted
@@ -2392,44 +2167,15 @@ Item {
                                     // on the way the world flipped. A real
                                     // mouse button observes nothing.
                                     root.pointerSourceObserved(mouse.source)
-                                    // A physical press supersedes any rest:
-                                    // dwell and click never double-type, and
-                                    // the press keeps exactly the semantics
-                                    // it has today (in dwell mode no cap
-                                    // defers — Dwell.holdDefers).
-                                    root.dwellReset()
-                                    // Not-ready gating and the
-                                    // unavailable mark are properties of
-                                    // the cap, so the whole press path —
-                                    // including the click sound and the
-                                    // pressed fill — never starts for a cap
-                                    // that could not type.
-                                    if (capRect.disabled) return
-                                    if (!capData.key) {
-                                        // A character cap whose
-                                        // position carries extra levels types
-                                        // on RELEASE — the press arms a hold
-                                        // and sends nothing, so the threshold
-                                        // can open the column menu with no
-                                        // stray character and no repeat. The
-                                        // defer decision is HoldColumn's, on
-                                        // the live facts.
-                                        if (root.capDefersHold(capData)) {
-                                            root.beginCapHold(capData,
-                                                capDelegate)
-                                            return
-                                        }
-                                        root.typeCap(capData)
-                                        return
-                                    }
-                                    if (Layout.positionForKeysym(capData.key)
-                                            || Modifiers.isModifier(capData.key)
-                                            || capData.key === "caps"
-                                            || capData.key === "fn"
-                                            || capData.key === "page"
-                                            || capData.key === "emoji") {
-                                        root.triggerSpecial(capData, false)
-                                    }
+                                    // A physical press supersedes any rest,
+                                    // then types now, defers to the release
+                                    // (a character cap with a column, or any
+                                    // character cap in touch), or acts as
+                                    // its key — CapPress.press. A cap that
+                                    // could not type (gated, unavailable)
+                                    // starts nothing, click sound and
+                                    // pressed fill included.
+                                    root.capPressed(capData, capDelegate)
                                 }
 
                                 // The key is held for as long as the button
@@ -2451,44 +2197,22 @@ Item {
                                 // it is the hold's own and types nothing,
                                 // leaving the menu standing for its pick.
                                 onReleased: (mouse) => {
-                                    // The slide-off half of
-                                    // release-typing: in the touch profile a
-                                    // lift that left the cap first CANCELS
-                                    // the hold (never types) — capHit still
-                                    // holds the grab, so the release arrives
-                                    // here wherever the finger wandered, and
-                                    // contains() is the honest inside test.
-                                    // The mouse profile passes undefined:
-                                    // byte-today, a deferred hold's release
-                                    // types wherever the button comes up.
-                                    if (root.endCapHold(capDelegate,
-                                            root.profileAfford.slideOffCancels
-                                                ? capHit.contains(mouse)
-                                                : undefined))
-                                        return
-                                    if (capRect.types) root.releaseKey()
-                                    // A release with the pointer still on
-                                    // the cap re-arms the dwell:
-                                    // a click-and-rest user — or a click
-                                    // that ends where it began, as they all
-                                    // do — must not need to leave the key
-                                    // and come back before resting works.
-                                    // dwellActive, not dwellEnabled: a
-                                    // touch profile never arms a rest even
-                                    // with the setting left on.
-                                    if (root.dwellActive && capHit.containsMouse)
-                                        root.dwellEnter(capData, capDelegate)
+                                    // capHit still holds the grab, so the
+                                    // release arrives here wherever the
+                                    // pointer wandered, and contains() is
+                                    // the honest inside test for the touch
+                                    // profile's slide-off cancel. A pointer
+                                    // still on the cap re-arms the rest.
+                                    root.capReleased(capData, capDelegate,
+                                        capHit.contains(mouse),
+                                        capHit.containsMouse)
                                 }
                                 // A deferred hold that loses its grab types
                                 // NOTHING — no press line was ever sent, so
                                 // there is no stray character and nothing to
-                                // lift, strictly better than today. A hold
-                                // that had opened its menu folds it here too.
-                                onCanceled: {
-                                    root.dwellReset()
-                                    if (root.cancelCapHold(capDelegate)) return
-                                    if (capRect.types) root.releaseKey()
-                                }
+                                // lift. A hold that had opened its menu
+                                // folds it here too.
+                                onCanceled: root.capCanceled(capData, capDelegate)
 
                                 // The dwell path's enter/leave:
                                 // the hit area's own bounds — the same ones
@@ -2496,8 +2220,8 @@ Item {
                                 // and ends; cancellation is on leave, never
                                 // on motion inside the cap (Dwell.move's
                                 // rule, for the trembling hand dwell is for).
-                                onEntered: root.dwellEnter(capData, capDelegate)
-                                onExited: root.dwellLeave(capDelegate)
+                                onEntered: root.capEntered(capData, capDelegate)
+                                onExited: root.capExited(capDelegate)
 
                                 // What is left on the click is only the
                                 // command cap that would tear something out
@@ -2552,22 +2276,22 @@ Item {
         // no press line at threshold, has no repeat to manage at all.
         interval: HoldColumn.HOLD_THRESHOLD_MS
         repeat: false
-        onTriggered: root.openHoldMenu()
+        onTriggered: root.capPressTick("hold")
     }
 
     Timer {
         id: dwellTimer
         // The dwell path's one timer, and like the hold column's it
         // repeats nothing by itself: it is deadline-driven — the delay,
-        // then the menu window for a column cap — and Dwell.tick decides
+        // then the menu window for a column cap — and CapPress decides
         // what a crossing means. A crossing may take several fires: Qt's
-        // coarse slack fires ~2% early and dwellTick re-arms for the
-        // remaining time against the absolute deadline. A cleared dwell never fires:
-        // the machine's dead state answers "none" whatever a stray
-        // trigger delivers.
+        // coarse slack fires ~2% early and the reducer re-arms for the
+        // remaining time against the absolute deadline. A cleared rest
+        // never fires: with no rest the reducer answers nothing, whatever
+        // a stray trigger delivers.
         interval: 800
         repeat: false
-        onTriggered: root.dwellTick()
+        onTriggered: root.capPressTick("dwell")
     }
 
     // The hold column's menu — the card, its catch area
@@ -2602,8 +2326,8 @@ Item {
         pickEntry: (entry) => root.pickHoldEntry(entry)
         // The dwell machine's entry arm: the machine and the fire path
         // are the keyboard's; only the menu's affordance moved.
-        dwellEnterEntry: (entry, delegate) => root.dwellEnterEntry(entry, delegate)
-        dwellLeave: (delegate) => root.dwellLeave(delegate)
-        dwellReset: () => root.dwellReset()
+        dwellEnterEntry: (entry, delegate) => root.entryEntered(entry, delegate)
+        dwellLeave: (delegate) => root.capExited(delegate)
+        dwellReset: () => root.capPressFold("rest")
     }
 }

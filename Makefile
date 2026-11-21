@@ -22,7 +22,7 @@ PLUGIN_RUNTIME := Panel.qml BarWidget.qml Keyboard.qml HelperLink.qml PasteChord
 	CursorPolicy.js CursorPolicy.qml LayoutDevices.js SettleGuard.js SeatMotion.js SeatFollow.js \
 	EmojiPage.qml EmojiPage.js EmojiCatalog.js EmojiCatalogData1.js EmojiCatalogData2.js EmojiCatalogData3.js TextGlyphs.js \
 	LanguageControl.js HoldColumn.js SocketWatch.js Dwell.js \
-	InputProfile.js HintLine.js \
+	InputProfile.js HintLine.js CapPress.js \
 	UiStrings.js \
 	ClipboardPaste.js HoverTooltip.qml KeyClickSound.qml \
 	ChordAcks.js HelperReplies.js ShareQueue.js PasteFlow.js GapsNudge.js \

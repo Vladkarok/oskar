@@ -6,14 +6,14 @@ Item {
     // The hold column's menu: the everywhere-outside catch area, the
     // popup card over the held cap's column, and the entry delegates
     // with their own dwell underline affordance. What stayed in the
-    // keyboard is everything a pick is ABOUT: the pending hold and its
-    // threshold timer (holdCap/holdDelegate, beginCapHold/endCapHold —
-    // the release typing path), the column facts (capHoldColumn, handed
+    // keyboard is everything a pick is ABOUT: the press lifecycle and its
+    // timers (CapPress.js — the pending hold, the release typing path, the
+    // rests), the column facts (capHoldColumn, handed
     // in as `columnFor` so the menu's content and the caps' corner dot
     // cannot disagree about what the keymap carries), and the pick's
     // dispatch to typing (pickHoldEntry, handed in as `pickEntry` — the
     // chord is the keyboard's, through applyModifierEvent exactly as a
-    // glyph cap's press). The dwell MACHINE stayed too: the entry arm's
+    // glyph cap's press). The rest stayed too: the entry arm's
     // enter/leave/reset ride the callbacks below, and only this menu's
     // own affordance and hit-area wiring live here.
     //
@@ -47,9 +47,9 @@ Item {
     property var columnFor: null
     // The pick's dispatch to typing (pickHoldEntry): (entry) => void.
     property var pickEntry: null
-    // The dwell machine's entry arm (dwellEnterEntry/dwellLeave/
-    // dwellReset on the keyboard): the fire path is a typing path and
-    // stays there; these are only the hit area's wiring.
+    // The entry rest (the keyboard's entryEntered/capExited/
+    // capPressFold): the fire path is a typing path and stays there;
+    // these are only the hit area's wiring.
     property var dwellEnterEntry: null
     property var dwellLeave: null
     property var dwellReset: null

@@ -1,0 +1,527 @@
+// One press on a cap, replayed as whole sequences: press, threshold,
+// release, lost grab, rest, entry rest, and the folds from outside. The
+// reducer is pure (CapPress.js); the keyboard only runs the actions it
+// returns, so what each sequence sends — and what it never sends — is
+// pinned here. Run with tools/run-tests.sh — no compositor, no display.
+import QtQml
+import "../CapPress.js" as CapPress
+import "../Dwell.js" as Dwell
+import "../HoldColumn.js" as HoldColumn
+import "harness.js" as T
+
+QtObject {
+    Component.onCompleted: {
+        var DELAY = 800
+        var MENU = DELAY + Dwell.MENU_WINDOW_MS
+        var HOLD = HoldColumn.HOLD_THRESHOLD_MS
+
+        // Fixtures in the shapes the keyboard really hands over: a
+        // main-page cap whose position carries levels 3-4, a plain letter
+        // whose position carries none, and the delegates as opaque tokens.
+        function columnCap() { return { chr: "3", chrShift: "№", xkb: "AE03" } }
+        function letterCap() { return { chr: "й", chrShift: "Й", xkb: "AD01" } }
+        function richColumn() {
+            return [{ level: 3, text: "§" }, { level: 4, text: "₴" }]
+        }
+        var capA = { name: "delegate A" }
+        var capB = { name: "delegate B" }
+        var entryA = { name: "entry card A" }
+
+        function facts(over) {
+            var f = {
+                profile: "mouse",
+                dwellEnabled: false,
+                searchMode: false,
+                inputReady: true,
+                delayMs: DELAY,
+                columnFor: function (cap) {
+                    return cap && cap.xkb === "AE03" ? richColumn() : []
+                },
+                menuOpen: false,
+                menuDelegate: null
+            }
+            for (var k in over) f[k] = over[k]
+            return f
+        }
+        function dwellFacts(over) {
+            var f = facts({ dwellEnabled: true })
+            for (var k in over) f[k] = over[k]
+            return f
+        }
+        // What a menu that opened over `delegate` looks like to the next
+        // event: HoldMenu owns it, the reducer reads it as a fact.
+        function menuFacts(delegate, over) {
+            var f = facts({ menuOpen: true, menuDelegate: delegate })
+            for (var k in over) f[k] = over[k]
+            return f
+        }
+
+        // The actions without the delegate/cap payloads, for terse
+        // sequence assertions; the payloads are checked where they carry
+        // the decision.
+        function kinds(result) {
+            var out = []
+            for (var i = 0; i < result.actions.length; i++) {
+                var a = result.actions[i]
+                out.push(a.timer ? a.type + ":" + a.timer : a.type)
+            }
+            return out
+        }
+        function sends(result) {
+            var out = []
+            for (var i = 0; i < result.actions.length; i++) {
+                var t = result.actions[i].type
+                if (t === "typeCap" || t === "releaseKey" || t === "special"
+                        || t === "pickEntry")
+                    out.push(t)
+            }
+            return out
+        }
+        function action(result, type) {
+            for (var i = 0; i < result.actions.length; i++)
+                if (result.actions[i].type === type) return result.actions[i]
+            return null
+        }
+
+        // ---- plain click ----
+
+        T.test("a plain click on a columnless cap types on press, lifts on release", function () {
+            var s = CapPress.initial()
+            var p = CapPress.press(s, letterCap(), capA, facts({}))
+            T.deepEqual(kinds(p), ["disarm:dwell", "typeCap"])
+            T.equal(CapPress.holdPending(p.state), false)
+            var r = CapPress.release(p.state, letterCap(), capA, true, true,
+                facts({}), 100)
+            T.deepEqual(kinds(r), ["releaseKey"])
+            T.equal(r.consumed, false)
+        })
+
+        T.test("a column cap's click before the threshold sends the pair at the release", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            T.deepEqual(sends(p), [])
+            T.deepEqual(action(p, "arm"), { type: "arm", timer: "hold", ms: HOLD })
+            T.equal(CapPress.holdPending(p.state), true)
+            var r = CapPress.release(p.state, columnCap(), capA, true, true,
+                facts({}), 100)
+            T.deepEqual(kinds(r), ["disarm:hold", "typeCap", "releaseKey"])
+            T.equal(action(r, "typeCap").cap.xkb, "AE03")
+            T.equal(r.consumed, true)
+            T.equal(CapPress.holdPending(r.state), false)
+        })
+
+        T.test("key caps act on press; close is left to the click", function () {
+            var bs = CapPress.press(CapPress.initial(),
+                { key: "BackSpace", label: "⌫" }, capA, facts({}))
+            T.deepEqual(sends(bs), ["special"])
+            var shift = CapPress.press(CapPress.initial(),
+                { key: "shift", label: "Shift" }, capA, facts({}))
+            T.deepEqual(sends(shift), ["special"])
+            var close = CapPress.press(CapPress.initial(),
+                { key: "close", label: "x" }, capA, facts({}))
+            T.deepEqual(sends(close), [])
+            // A modifier's click is self-contained: its release lifts
+            // nothing; a keysym cap's release lifts its key.
+            T.deepEqual(sends(CapPress.release(shift.state,
+                { key: "shift", label: "Shift" }, capA, true, true, facts({}), 0)), [])
+            T.deepEqual(sends(CapPress.release(bs.state,
+                { key: "BackSpace", label: "⌫" }, capA, true, true, facts({}), 0)),
+                ["releaseKey"])
+        })
+
+        T.test("a cap that could not type starts nothing at the press", function () {
+            T.deepEqual(kinds(CapPress.press(CapPress.initial(), columnCap(), capA,
+                facts({ inputReady: false }))), ["disarm:dwell"])
+            T.deepEqual(kinds(CapPress.press(CapPress.initial(),
+                { chr: "☃", unavailable: true, xkb: "AB11" }, capA, facts({}))),
+                ["disarm:dwell"])
+        })
+
+        T.test("a release is never gated: a key down before the gate still lifts", function () {
+            var r = CapPress.release(CapPress.initial(), letterCap(), capA, true,
+                false, facts({ inputReady: false }), 0)
+            T.deepEqual(sends(r), ["releaseKey"])
+        })
+
+        // ---- hold to menu and pick ----
+
+        T.test("holding past the threshold opens the menu; that release sends nothing", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            var t = CapPress.tick(p.state, "hold", facts({}), HOLD)
+            T.equal(t.actions.length, 1)
+            T.equal(action(t, "openMenu").cap.xkb, "AE03")
+            T.equal(action(t, "openMenu").delegate, capA)
+            T.equal(CapPress.holdPending(t.state), false)
+            var r = CapPress.release(t.state, columnCap(), capA, true, true,
+                menuFacts(capA), HOLD + 50)
+            T.deepEqual(kinds(r), [])
+            T.equal(r.consumed, true)
+        })
+
+        T.test("a hold whose column vanished stays pending, and its release types", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            var gone = facts({ columnFor: function () { return [] } })
+            var t = CapPress.tick(p.state, "hold", gone, HOLD)
+            T.deepEqual(kinds(t), [])
+            T.equal(CapPress.holdPending(t.state), true)
+            T.deepEqual(sends(CapPress.release(t.state, columnCap(), capA, true,
+                true, gone, HOLD + 10)), ["typeCap", "releaseKey"])
+        })
+
+        T.test("a threshold with nothing held is inert", function () {
+            T.deepEqual(kinds(CapPress.tick(CapPress.initial(), "hold", facts({}), 0)), [])
+        })
+
+        // ---- release outside, and the lost grab ----
+
+        T.test("mouse: a deferred hold's release types wherever the button comes up", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            var r = CapPress.release(p.state, columnCap(), capA, false, false,
+                facts({}), 100)
+            T.deepEqual(sends(r), ["typeCap", "releaseKey"])
+        })
+
+        T.test("touch: a lift outside the cap cancels the deferred press", function () {
+            var touch = facts({ profile: "touch" })
+            var p = CapPress.press(CapPress.initial(), letterCap(), capA, touch)
+            T.equal(CapPress.holdPending(p.state), true)
+            var r = CapPress.release(p.state, letterCap(), capA, false, false,
+                touch, 100)
+            T.deepEqual(kinds(r), ["disarm:hold"])
+            T.equal(r.consumed, true)
+            var inside = CapPress.release(p.state, letterCap(), capA, true, true,
+                touch, 100)
+            T.deepEqual(sends(inside), ["typeCap", "releaseKey"])
+        })
+
+        T.test("readiness dropping before the release types nothing", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            var r = CapPress.release(p.state, columnCap(), capA, true, true,
+                facts({ inputReady: false }), 100)
+            T.deepEqual(sends(r), [])
+            T.equal(r.consumed, true)
+        })
+
+        T.test("another delegate's release does not spend the hold", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            var r = CapPress.release(p.state, letterCap(), capB, true, true,
+                facts({}), 100)
+            T.equal(r.consumed, false)
+            T.deepEqual(sends(r), ["releaseKey"])
+            T.equal(CapPress.holdPending(r.state), true)
+        })
+
+        T.test("a lost grab types nothing for a hold and folds its menu", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            var c = CapPress.cancel(p.state, columnCap(), capA, facts({}))
+            T.deepEqual(kinds(c), ["disarm:dwell", "disarm:hold", "closeMenu"])
+            T.equal(c.consumed, true)
+            var menu = CapPress.cancel(CapPress.initial(), columnCap(), capA,
+                menuFacts(capA))
+            T.deepEqual(kinds(menu), ["disarm:dwell", "disarm:hold", "closeMenu"])
+            // A press-typing cap's lost grab lifts its key.
+            var plain = CapPress.cancel(CapPress.initial(), letterCap(), capB,
+                menuFacts(capA))
+            T.deepEqual(kinds(plain), ["disarm:dwell", "releaseKey"])
+            T.equal(plain.consumed, false)
+        })
+
+        // ---- the one defer decision ----
+
+        T.test("mouse defers only a ready, non-searching character cap with a column", function () {
+            var f = facts({})
+            T.equal(CapPress.defers(columnCap(), f), true)
+            T.equal(CapPress.defers(letterCap(), f), false)
+            T.equal(CapPress.defers(columnCap(), facts({ searchMode: true })), false)
+            T.equal(CapPress.defers(columnCap(), facts({ inputReady: false })), false)
+            T.equal(CapPress.defers(null, f), false)
+            T.equal(CapPress.defers({ chr: "q" }, f), false)
+            T.equal(CapPress.defers({ chr: "☃", unavailable: true,
+                xkb: "AE03" }, f), false)
+            T.equal(CapPress.defers({ spacer: true, w: 1 }, f), false)
+            T.equal(CapPress.defers(columnCap(),
+                facts({ columnFor: function () { return null } })), false)
+        })
+
+        T.test("mouse keeps the exact &123 glyph caps, key caps and Space on press", function () {
+            var f = facts({ columnFor: function () { return richColumn() } })
+            T.equal(CapPress.defers({ chr: "£", xkb: "AB11", baseLvl: 5,
+                exact: true, level3: true }, f), false)
+            T.equal(CapPress.defers({ chr: "§", xkb: "AE03", baseLvl: 3 }, f),
+                false)
+            T.equal(CapPress.defers({ key: "shift", label: "Shift" }, f), false)
+            T.equal(CapPress.defers({ key: "BackSpace", label: "⌫" }, f), false)
+            T.equal(CapPress.defers({ key: "Escape", label: "esc" }, f), false)
+            T.equal(CapPress.defers({ chr: " ", label: "", w: 4.5, xkb: "SPCE" }, f),
+                false)
+        })
+
+        T.test("dwell mode defers nothing in the mouse profile: the dwell is the click", function () {
+            T.equal(CapPress.defers(columnCap(), facts({ dwellEnabled: true })), false)
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA,
+                facts({ dwellEnabled: true }))
+            T.deepEqual(sends(p), ["typeCap"])
+        })
+
+        T.test("touch source deferral: every character cap types at the lift", function () {
+            var touch = facts({ profile: "touch" })
+            T.equal(CapPress.defers(letterCap(), touch), true)
+            T.equal(CapPress.defers(columnCap(), touch), true)
+            T.equal(CapPress.defers({ chr: "£", xkb: "AB11", baseLvl: 5,
+                exact: true, level3: true }, touch), true)
+            // A leftover dwell setting does not veto the touch rule.
+            T.equal(CapPress.defers(letterCap(),
+                facts({ profile: "touch", dwellEnabled: true })), true)
+            // Repeat is the point of key caps and Space.
+            T.equal(CapPress.defers({ key: "BackSpace", label: "⌫" }, touch), false)
+            T.equal(CapPress.defers({ key: "shift", label: "Shift" }, touch), false)
+            T.equal(CapPress.defers({ chr: " ", label: "", w: 4.5, xkb: "SPCE" },
+                touch), false)
+            // The moment gates.
+            T.equal(CapPress.defers(letterCap(),
+                facts({ profile: "touch", inputReady: false })), false)
+            T.equal(CapPress.defers(letterCap(),
+                facts({ profile: "touch", searchMode: true })), false)
+            T.equal(CapPress.defers({ chr: "☃", unavailable: true,
+                xkb: "AB11" }, touch), false)
+            T.equal(CapPress.defers({ spacer: true, w: 1 }, touch), false)
+            T.equal(CapPress.defers(null, touch), false)
+        })
+
+        T.test("a columnless touch hold stays pending past the threshold, then types", function () {
+            var touch = facts({ profile: "touch" })
+            var p = CapPress.press(CapPress.initial(), letterCap(), capA, touch)
+            var t = CapPress.tick(p.state, "hold", touch, HOLD)
+            T.deepEqual(kinds(t), [])
+            T.deepEqual(sends(CapPress.release(t.state, letterCap(), capA, true,
+                true, touch, HOLD + 200)), ["typeCap", "releaseKey"])
+        })
+
+        // ---- dwell: type, menu, entry ----
+
+        T.test("the dwell gate: the setting AND a profile with hover", function () {
+            T.equal(CapPress.dwellArms(facts({ dwellEnabled: true })), true)
+            T.equal(CapPress.dwellArms(facts({ dwellEnabled: false })), false)
+            T.equal(CapPress.dwellArms(facts({ dwellEnabled: true, profile: "touch" })), false)
+            T.equal(CapPress.dwellArms(facts({ dwellEnabled: true, profile: undefined })), true)
+            T.deepEqual(kinds(CapPress.enter(CapPress.initial(), letterCap(), capA,
+                facts({ dwellEnabled: true, profile: "touch" }), 0)), ["disarm:dwell"])
+        })
+
+        T.test("dwell type: a rest types once at the delay, press and release", function () {
+            var e = CapPress.enter(CapPress.initial(), letterCap(), capA, dwellFacts({}), 0)
+            T.deepEqual(kinds(e), ["disarm:dwell", "arm:dwell", "fill"])
+            T.deepEqual(action(e, "fill"), { type: "fill", delegate: capA, ms: DELAY })
+            var fire = CapPress.tick(e.state, "dwell", dwellFacts({}), DELAY)
+            T.deepEqual(kinds(fire), ["stopFill", "typeCap", "releaseKey"])
+            // Done: a later stray delivery types nothing and arms nothing.
+            T.deepEqual(kinds(CapPress.tick(fire.state, "dwell", dwellFacts({}),
+                DELAY + 60000)), [])
+            // The leave then ends it.
+            var left = CapPress.leave(fire.state, capA)
+            T.deepEqual(kinds(left), ["stopFill", "disarm:dwell"])
+            T.equal(left.state.rest, null)
+        })
+
+        T.test("dwell to menu: a column cap types, re-arms, then opens the menu", function () {
+            var f = dwellFacts({})
+            var e = CapPress.enter(CapPress.initial(), columnCap(), capA, f, 0)
+            var fire = CapPress.tick(e.state, "dwell", f, DELAY)
+            T.deepEqual(kinds(fire), ["arm:dwell", "stopFill", "typeCap", "releaseKey"])
+            T.equal(action(fire, "arm").ms, MENU - DELAY)
+            var menu = CapPress.tick(fire.state, "dwell", f, MENU)
+            T.deepEqual(kinds(menu), ["stopFill", "disarm:dwell", "disarm:hold", "openMenu"])
+            T.equal(action(menu, "openMenu").delegate, capA)
+            T.equal(menu.state.rest, null)
+            T.equal(menu.state.hold, null)
+        })
+
+        T.test("a menu deadline after the column vanished ends the rest quietly", function () {
+            var e = CapPress.enter(CapPress.initial(), columnCap(), capA, dwellFacts({}), 0)
+            var fire = CapPress.tick(e.state, "dwell", dwellFacts({}), DELAY)
+            var gone = dwellFacts({ columnFor: function () { return [] } })
+            var menu = CapPress.tick(fire.state, "dwell", gone, MENU)
+            T.deepEqual(kinds(menu), ["stopFill", "disarm:dwell"])
+            T.equal(menu.state.hold, null)
+        })
+
+        T.test("leaving before the delay types nothing; a stray leave changes nothing", function () {
+            var e = CapPress.enter(CapPress.initial(), letterCap(), capA, dwellFacts({}), 0)
+            T.deepEqual(kinds(CapPress.leave(e.state, capB)), [])
+            var left = CapPress.leave(e.state, capA)
+            T.equal(left.state.rest, null)
+            T.deepEqual(kinds(CapPress.tick(left.state, "dwell", dwellFacts({}), DELAY)), [])
+        })
+
+        T.test("a rest that cannot type at the delay ends and sends nothing", function () {
+            var e = CapPress.enter(CapPress.initial(), letterCap(), capA, dwellFacts({}), 0)
+            var gated = CapPress.tick(e.state, "dwell", dwellFacts({ inputReady: false }), DELAY)
+            T.deepEqual(sends(gated), [])
+            T.equal(gated.state.rest, null)
+        })
+
+        T.test("a rest folds a standing menu; command caps and search never dwell", function () {
+            var e = CapPress.enter(CapPress.initial(), letterCap(), capB,
+                dwellFacts({ menuOpen: true, menuDelegate: capA }), 0)
+            T.deepEqual(kinds(e), ["disarm:dwell", "closeMenu", "arm:dwell", "fill"])
+            T.deepEqual(kinds(CapPress.enter(CapPress.initial(),
+                { key: "close", label: "x" }, capA, dwellFacts({}), 0)), ["disarm:dwell"])
+            T.deepEqual(kinds(CapPress.enter(CapPress.initial(), letterCap(), capA,
+                dwellFacts({ searchMode: true }), 0)), ["disarm:dwell"])
+        })
+
+        T.test("a dwelled modifier latches like a click; a keysym cap also lifts", function () {
+            var shift = { key: "shift", label: "Shift" }
+            var e = CapPress.enter(CapPress.initial(), shift, capA, dwellFacts({}), 0)
+            T.deepEqual(sends(CapPress.tick(e.state, "dwell", dwellFacts({}), DELAY)),
+                ["special"])
+            var bs = { key: "BackSpace", label: "⌫" }
+            var e2 = CapPress.enter(CapPress.initial(), bs, capA, dwellFacts({}), 0)
+            T.deepEqual(sends(CapPress.tick(e2.state, "dwell", dwellFacts({}), DELAY)),
+                ["special", "releaseKey"])
+        })
+
+        T.test("a physical press supersedes a rest: dwell and click never double-type", function () {
+            var e = CapPress.enter(CapPress.initial(), letterCap(), capA, dwellFacts({}), 0)
+            var p = CapPress.press(e.state, letterCap(), capA, dwellFacts({}))
+            T.deepEqual(kinds(p), ["stopFill", "disarm:dwell", "typeCap"])
+            T.equal(p.state.rest, null)
+        })
+
+        T.test("a release still on the cap re-arms the rest; touch never does", function () {
+            var p = CapPress.press(CapPress.initial(), letterCap(), capA, dwellFacts({}))
+            var r = CapPress.release(p.state, letterCap(), capA, true, true,
+                dwellFacts({}), 500)
+            T.deepEqual(kinds(r), ["releaseKey", "disarm:dwell", "arm:dwell", "fill"])
+            T.equal(r.state.rest.clock.t0, 500)
+            var off = CapPress.release(p.state, letterCap(), capA, true, false,
+                dwellFacts({}), 500)
+            T.deepEqual(kinds(off), ["releaseKey"])
+            var touch = CapPress.release(CapPress.initial(),
+                { key: "BackSpace", label: "⌫" }, capA, true, true,
+                dwellFacts({ profile: "touch" }), 500)
+            T.deepEqual(kinds(touch), ["releaseKey"])
+        })
+
+        T.test("entry dwell: a rest on a menu entry picks it once, menu untouched", function () {
+            var entry = { level: 3, text: "§" }
+            var f = dwellFacts({ menuOpen: true, menuDelegate: capA })
+            var e = CapPress.enterEntry(CapPress.initial(), entry, entryA, f, 0)
+            T.deepEqual(kinds(e), ["disarm:dwell", "arm:dwell", "fill"])
+            T.deepEqual(kinds(CapPress.tick(e.state, "dwell", f, DELAY - 1)),
+                ["arm:dwell"])
+            var fire = CapPress.tick(e.state, "dwell", f, DELAY)
+            T.deepEqual(kinds(fire), ["stopFill", "disarm:dwell", "pickEntry"])
+            T.equal(action(fire, "pickEntry").entry, entry)
+            T.equal(fire.state.rest, null)
+        })
+
+        T.test("entry dwell refuses where the pick would, and re-targets on a new enter", function () {
+            var entry = { level: 3, text: "§" }
+            T.deepEqual(kinds(CapPress.enterEntry(CapPress.initial(), entry, entryA,
+                facts({}), 0)), ["disarm:dwell"])
+            T.deepEqual(kinds(CapPress.enterEntry(CapPress.initial(), entry, entryA,
+                dwellFacts({ inputReady: false }), 0)), ["disarm:dwell"])
+            T.deepEqual(kinds(CapPress.enterEntry(CapPress.initial(), entry, entryA,
+                dwellFacts({ searchMode: true }), 0)), ["disarm:dwell"])
+            T.deepEqual(kinds(CapPress.enterEntry(CapPress.initial(), null, entryA,
+                dwellFacts({}), 0)), ["disarm:dwell"])
+            var a = CapPress.enterEntry(CapPress.initial(), entry, entryA, dwellFacts({}), 0)
+            var b = CapPress.enterEntry(a.state, { level: 4, text: "₴" },
+                capB, dwellFacts({}), 350)
+            T.deepEqual(kinds(b), ["stopFill", "disarm:dwell", "arm:dwell", "fill"])
+            T.deepEqual(sends(CapPress.tick(b.state, "dwell", dwellFacts({}),
+                350 + DELAY - 1)), [])
+            T.deepEqual(sends(CapPress.tick(b.state, "dwell", dwellFacts({}),
+                350 + DELAY)), ["pickEntry"])
+            // Readiness dropping during the rest: the pick is refused.
+            var gated = CapPress.tick(a.state, "dwell", dwellFacts({ inputReady: false }), DELAY)
+            T.deepEqual(sends(gated), [])
+        })
+
+        // ---- the early timer fire ----
+
+        T.test("an early delivery re-arms for the remaining time, for both deadlines", function () {
+            var f = dwellFacts({})
+            var e = CapPress.enter(CapPress.initial(), columnCap(), capA, f, 0)
+            // Measured live: 782ms into an 800ms rest.
+            var early = CapPress.tick(e.state, "dwell", f, 782)
+            T.deepEqual(kinds(early), ["arm:dwell"])
+            T.equal(action(early, "arm").ms, DELAY - 782)
+            var fire = CapPress.tick(early.state, "dwell", f, DELAY)
+            T.deepEqual(sends(fire), ["typeCap", "releaseKey"])
+            var earlyMenu = CapPress.tick(fire.state, "dwell", f, MENU - 9)
+            T.deepEqual(kinds(earlyMenu), ["arm:dwell"])
+            T.equal(action(earlyMenu, "arm").ms, 9)
+            T.equal(action(CapPress.tick(earlyMenu.state, "dwell", f, MENU), "openMenu")
+                .delegate, capA)
+        })
+
+        T.test("a late delivery past both deadlines still converges: type, 1ms, menu", function () {
+            var f = dwellFacts({})
+            var e = CapPress.enter(CapPress.initial(), columnCap(), capA, f, 0)
+            var fire = CapPress.tick(e.state, "dwell", f, MENU + 50)
+            T.equal(action(fire, "arm").ms, 1)
+            T.deepEqual(sends(fire), ["typeCap", "releaseKey"])
+            T.equal(!!action(CapPress.tick(fire.state, "dwell", f, MENU + 51), "openMenu"),
+                true)
+        })
+
+        // ---- folds from outside ----
+
+        T.test("rows rebuilt under a hold: the key is released and the hold is gone", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            var inv = CapPress.invalidate(p.state, "rows")
+            T.deepEqual(kinds(inv), ["disarm:hold", "disarm:dwell", "releaseKey"])
+            T.equal(CapPress.holdPending(inv.state), false)
+            // The threshold after the rebuild opens nothing.
+            T.deepEqual(kinds(CapPress.tick(inv.state, "hold", facts({}), HOLD)), [])
+        })
+
+        T.test("a row rebuild releases any held key, even with nothing pending", function () {
+            var inv = CapPress.invalidate(CapPress.initial(), "rows")
+            T.equal(action(inv, "releaseKey") !== null, true)
+            T.equal(action(inv, "closeMenu"), null)
+        })
+
+        T.test("rows rebuilt under a rest: it dies with its delegate", function () {
+            var e = CapPress.enter(CapPress.initial(), letterCap(), capA, dwellFacts({}), 0)
+            var inv = CapPress.invalidate(e.state, "rows")
+            T.equal(inv.state.rest, null)
+            T.deepEqual(action(inv, "stopFill"), { type: "stopFill", delegate: capA })
+            T.deepEqual(kinds(CapPress.tick(inv.state, "dwell", dwellFacts({}), DELAY)), [])
+        })
+
+        T.test("search mode armed under a hold folds hold, menu and rest", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            var inv = CapPress.invalidate(p.state, "search")
+            T.deepEqual(kinds(inv), ["disarm:hold", "closeMenu", "disarm:dwell"])
+            T.equal(CapPress.holdPending(inv.state), false)
+            // The release after it can only lift what the press sent:
+            // nothing was typed, and nothing is typed now.
+            var r = CapPress.release(inv.state, columnCap(), capA, true, true,
+                facts({ searchMode: true }), 100)
+            T.equal(r.consumed, false)
+            T.equal(action(r, "typeCap"), null)
+        })
+
+        T.test("caps facts changed: the menu and the rest fold, a pending hold stays", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            var inv = CapPress.invalidate(p.state, "facts")
+            T.deepEqual(kinds(inv), ["closeMenu", "disarm:dwell"])
+            T.equal(CapPress.holdPending(inv.state), true)
+            T.deepEqual(sends(CapPress.release(inv.state, columnCap(), capA, true,
+                true, facts({}), 100)), ["typeCap", "releaseKey"])
+        })
+
+        T.test("closing folds everything; a rest-only fold leaves the hold", function () {
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, facts({}))
+            T.deepEqual(kinds(CapPress.invalidate(p.state, "closing")),
+                ["disarm:hold", "closeMenu", "disarm:dwell"])
+            var rest = CapPress.invalidate(p.state, "rest")
+            T.deepEqual(kinds(rest), ["disarm:dwell"])
+            T.equal(CapPress.holdPending(rest.state), true)
+        })
+
+        Qt.exit(T.report("cap-press"))
+    }
+}

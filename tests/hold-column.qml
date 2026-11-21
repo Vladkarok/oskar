@@ -1,11 +1,10 @@
-// A pure seam: which levels a keymap position offers as a hold
-// column, and which caps defer their typing to mouse-release so a hold can
-// open a menu without typing first. Run with tools/run-tests.sh — no
-// compositor, no display. The menu chrome itself (MouseAreas, the timer)
-// is QML and is proven in the VM leg; what is pinned here is that the two
-// decisions the chrome feeds on cannot drift, because they are the whole
-// contract: no menu content outside the layout's own levels 2-4, and no
-// cap ever defers unless holding it can actually offer something.
+// A pure seam: which levels a keymap position offers as a hold column,
+// and which caps draw the corner dot. Run with tools/run-tests.sh — no
+// compositor, no display. Which caps defer their typing so a hold can open
+// the menu is tests/cap-press.qml's; the menu chrome itself (MouseAreas,
+// the timer) is QML and is proven in the VM leg. What is pinned here is
+// the content contract: no menu content outside the layout's own levels
+// 3-4.
 import QtQml
 import "../HoldColumn.js" as HoldColumn
 import "harness.js" as T
@@ -117,99 +116,6 @@ QtObject {
             T.equal(HoldColumn.columnEntries({}).length, 0)
         })
 
-        // ---- the defer decision: which caps type on release ----
-
-        // A main-page typed cap (typedRow's shape, overlaid with the
-        // keymap's own levels) whose position carries a level-3 symbol.
-        function deferredCap() {
-            return { chr: "3", chrShift: "\u2116", xkb: "AE03" }
-        }
-        function richColumn() {
-            return [
-                { level: 3, text: "\u00a7" },
-                { level: 4, text: "\u20b4" }
-            ]
-        }
-
-        T.test("a character cap with a column defers, ready and not searching", function () {
-            T.equal(HoldColumn.shouldDefer(deferredCap(), richColumn(),
-                false, true), true)
-        })
-
-        T.test("a cap with no column never defers", function () {
-            // The regression the whole design turns on: without content
-            // there is no menu, and such a cap keeps today's press-types
-            // plus the compositor's own repeat.
-            T.equal(HoldColumn.shouldDefer(deferredCap(), [], false, true), false)
-            T.equal(HoldColumn.shouldDefer(deferredCap(), null, false, true), false)
-        })
-
-        T.test("searchMode never defers", function () {
-            // The emoji search feeds its query on PRESS (typeCap's search
-            // arm); deferring would eat the first letter of every search.
-            T.equal(HoldColumn.shouldDefer(deferredCap(), richColumn(),
-                true, true), false)
-        })
-
-        T.test("a not-ready keyboard never defers", function () {
-            // The gated cap's press path never starts, and
-            // a hold is part of that press path.
-            T.equal(HoldColumn.shouldDefer(deferredCap(), richColumn(),
-                false, false), false)
-        })
-
-        T.test("exact caps never defer", function () {
-            // The &123 glyph caps type the level they draw on press and
-            // are the menu's own routing, not a customer of it.
-            var glyph = { chr: "\u00a3", xkb: "AB11", baseLvl: 5, exact: true,
-                level3: true }
-            T.equal(HoldColumn.shouldDefer(glyph, richColumn(), false, true), false)
-        })
-
-        T.test("a level-bearing cap without the exact flag never defers either", function () {
-            // typeCap treats `baseLvl !== undefined` as exactness; the
-            // defer decision must not split that hair differently.
-            var levelled = { chr: "\u00a7", xkb: "AE03", baseLvl: 3 }
-            T.equal(HoldColumn.shouldDefer(levelled, richColumn(),
-                false, true), false)
-        })
-
-        T.test("modifier, command and keysym caps never defer", function () {
-            // `key` names the modifier/command/keysym caps — Shift, Fn,
-            // BackSpace, the arrows — and all of them keep press or click
-            // semantics entirely.
-            T.equal(HoldColumn.shouldDefer({ key: "shift", label: "Shift" },
-                richColumn(), false, true), false)
-            T.equal(HoldColumn.shouldDefer({ key: "BackSpace", label: "\u232b" },
-                richColumn(), false, true), false)
-            T.equal(HoldColumn.shouldDefer({ key: "Escape", label: "esc" },
-                richColumn(), false, true), false)
-        })
-
-        T.test("Space never defers: a fixed-label cap keeps press semantics", function () {
-            // Space carries `label: ""` rather than a `key`, so the label
-            // property is what tells it apart from a typed character cap.
-            // A deferred Space would eat hold-repeat of the most-held key
-            // on the board.
-            var space = { chr: " ", label: "", w: 4.5, xkb: "SPCE" }
-            T.equal(HoldColumn.shouldDefer(space, [
-                { level: 2, text: " " }, { level: 3, text: "\u00a0" }
-            ], false, true), false)
-        })
-
-        T.test("a cap without a position never defers", function () {
-            T.equal(HoldColumn.shouldDefer({ chr: "q" }, richColumn(),
-                false, true), false)
-            T.equal(HoldColumn.shouldDefer(null, richColumn(), false, true), false)
-        })
-
-        T.test("an unavailable or spacer cap never defers", function () {
-            T.equal(HoldColumn.shouldDefer({ chr: "\u2603", unavailable: true,
-                xkb: "AB11" }, richColumn(), false, true), false)
-            T.equal(HoldColumn.shouldDefer({ spacer: true, w: 1 },
-                richColumn(), false, true), false)
-        })
-
         // ---- the threshold ----
 
         T.test("the hold threshold sits in the designed window", function () {
@@ -225,7 +131,7 @@ QtObject {
         T.test("the corner-dot marker marks exactly the caps the menu would open for", function () {
             // A very light dot on caps worth holding — never the
             // variants themselves. The marker's fact is
-            // shouldDefer's structural twin: same exclusions, MINUS the
+            // the mouse defer's structural twin (CapPress.defers): same exclusions, MINUS the
             // moment gates (search, readiness, availability), so the dot is
             // static keymap information and cannot disagree with the menu.
             var column = [{ level: 3, text: "\u00a7" }]
@@ -233,7 +139,7 @@ QtObject {
             T.equal(HoldColumn.marksVariant({ xkb: "AE03", chr: "3" }, column), true)
             T.equal(HoldColumn.marksVariant(
                 { xkb: "AD01", chr: "\u0439", chrShift: "\u0419" }, column), true)
-            // The moment gates do NOT gate the marker (unlike shouldDefer).
+            // The moment gates do NOT gate the marker (unlike CapPress.defers).
             T.equal(HoldColumn.marksVariant({ xkb: "AE03" }, column), true)
             // Everything the menu would refuse forever, the dot refuses too.
             T.equal(HoldColumn.marksVariant({ xkb: "AE03" }, []), false)

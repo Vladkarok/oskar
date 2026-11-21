@@ -2,15 +2,13 @@
 .import "HoldColumn.js" as HoldColumn
 
 // Dwell-to-type: hover a cap for D milliseconds and it types, press+release
-// as one click. The pure state machine, kept out of QML so the host suite
-// can pin it (tests/dwell.qml), following the ModifierReducer.js and
-// HoldColumn.js discipline. The QML side delivers enter/move/leave events,
-// runs one deadline timer, and maps the returned action onto the SAME
-// press paths a physical click takes — the machine owns every
+// as one click. The rest's clock, pinned by tests/dwell.qml: CapPress.js
+// drives it as one phase of a cap press and maps its crossings onto the
+// SAME press paths a physical click takes. The clock owns every
 // timing-shaped decision and reads no clock of its own: `now` is always
 // injected, which is what makes the seam testable.
 //
-// Three decisions live here beside the machine:
+// Beside the clock:
 //
 //   eligible — which caps dwell at all. Dwell is an INPUT affordance:
 //     character caps (Space included — its fixed label is the panel's own
@@ -30,23 +28,12 @@
 //     search arm never dwells — the page is excluded chrome, and its
 //     search is immediate by contract.
 //
-//   holdDefers — the interplay with the hold-column menu. In dwell mode no
-//     cap defers its typing to mouse-release: the dwell IS the click, a
-//     press types immediately, and the column menu is reached by dwelling
-//     PAST the type, never by holding a button. With dwell off, holdDefers
-//     is HoldColumn.shouldDefer unchanged — today's press/release/menu
-//     behaviour is regression-pinned by tests/hold-column.qml and
-//     tests/dwell.qml together.
-//
 //   the menu window — the span between the type and the menu is DERIVED
 //     from HoldColumn.HOLD_THRESHOLD_MS, not copied: one hold vocabulary,
 //     and the two numbers cannot drift.
 //
-//   the menu's own entries — a pure-dwell user opened the column menu by
-//     resting past the type; the entries are dwell targets too, or one
-//     click is still owed to PICK. An entry is not a cap, so eligibility
-//     is its own rule, and the rest has no second threshold: the pick is
-//     the destination.
+// Whether a press defers in dwell mode, and the rest on a hold-menu
+// entry, are CapPress.js's: they compose this clock with the press.
 
 /// The delay's designed window, in milliseconds: 400 is faster than a
 /// deliberate pause, 2000 slower than anyone would wait, ~800 reads as
@@ -95,47 +82,6 @@ function eligible(capData, searchMode, inputReady) {
     if (capData.unavailable === true) return false
     if (!capData.key) return true
     return COMMAND_CAPS[capData.key] !== true
-}
-
-/// Whether the release-defer stands for this cap: never in dwell
-/// mode (the dwell is the click), exactly HoldColumn.shouldDefer outside
-/// it. The composition is here, not in the QML, so the interplay is a
-/// pinned decision rather than an untestable wiring detail.
-function holdDefers(dwellEnabled, capData, entries, searchMode, inputReady) {
-    if (dwellEnabled === true) return false
-    return HoldColumn.shouldDefer(capData, entries, searchMode, inputReady)
-}
-
-/// Whether a hold-menu ENTRY is a dwell target: a pure-dwell user OPENED
-/// the column menu by resting past the type, and needing one click to
-/// PICK breaks the click-free promise. An entry is not a cap — no xkb
-/// position, no key, no chrome exclusion — so this is its own rule, not
-/// `eligible`'s: dwell must be on, and the pick's own gate applies
-/// (pickHoldEntry's guard, restated — a gated entry draws dim and refuses
-/// its click, and its dwell refuses identically). The menu's padding and
-/// the gaps between entries are not entries: the hover shield swallows a
-/// rest there whole, and only the entry hit areas ever carry an entry
-/// here.
-function entryEligible(entry, dwellEnabled, searchMode, inputReady) {
-    if (!entry) return false
-    if (dwellEnabled !== true) return false
-    if (searchMode === true) return false
-    if (inputReady !== true) return false
-    return true
-}
-
-/// The entry arm, composed the holdDefers way — the interplay pinned in
-/// the module, not the QML: eligibility plus the machine's enter, with
-/// no column by construction (an entry's rest has no second threshold;
-/// the pick IS the destination, so the state is spent-proof and the
-/// menu window is never consulted). Answers null when nothing armed,
-/// which is the wiring's cue to leave the previous rest dead and arm
-/// nothing.
-function enterEntry(entry, now, delay, dwellEnabled, searchMode, inputReady) {
-    if (!entryEligible(entry, dwellEnabled, searchMode, inputReady))
-        return null
-    var d = delayFor(delay)
-    return enter(now, d, menuDelayFor(d), false)
 }
 
 /// Arm a rest. `now` is the caller's clock; `delay`/`menuDelay` come from
