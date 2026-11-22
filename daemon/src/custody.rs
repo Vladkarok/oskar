@@ -194,26 +194,27 @@ pub(crate) fn persist_user_source(dir: &Path, source: Option<&str>) -> std::io::
 /// The custody of the compositor's `kb_file`: the helper's own files and
 /// what the compositor was last seen to hold.
 ///
-/// The record — the sidecar together with the last-seen value its decision
-/// reads — is read and written only under `seen`, a lock of its own that is
-/// never held across a compositor request and never taken by a path that
-/// holds the typing lock. Lock order: `seen`, then the typing lock (the
-/// configure's shutdown check), never the reverse. That gives three
+/// Lock order: the typing lock (`Shared`), then `seen`, never the reverse.
+/// `seen` guards only the last-seen value and is held for one assignment or
+/// one clone — never across a filesystem call or a compositor request — so
+/// nothing that waits on it can be held up by a stuck mount or a silent
+/// compositor. The recovery record itself is the sidecar file, renamed
+/// into place whole, and its readers take no lock. That gives three
 /// orderings:
 ///
 /// - The record is persisted before the published keymap it belongs to can
-///   reach the compositor: `note_configure` returns before the configure
-///   takes the typing lock to compile and publish, and the compositor is
-///   only ever pointed at the published keymap by a `share` the panel sends
-///   after the configure's reply.
-/// - A share or a restore never reads a half-made record: the decision,
-///   from the last-seen value to the file it writes, runs under `seen`, and
-///   the readers take `seen` too (the file is also renamed into place).
+///   reach the compositor: `note_configure` runs inside the configure's
+///   typing-lock acquisition, before the compile and publish, and the
+///   compositor is only ever pointed at the published keymap by a `share`
+///   the panel sends after the configure's reply.
+/// - Two configures never interleave their records and installs, and a
+///   configure that recorded is never refused by the shutdown gate: the
+///   gate check, the record and the install are one typing-lock
+///   acquisition.
 /// - Once shutdown has begun no record is written after the restore reads
-///   it: `note_configure` asks `closed` (the typing gate) under `seen`, the
-///   gate is closed before the restore starts, and the restore reads the
-///   record under `seen`, so a decision in flight finishes first and every
-///   later one sees the gate closed and writes nothing.
+///   it: the gate is closed under the typing lock before the restore
+///   starts, so a configure in flight finishes its record first and every
+///   later one is refused before recording.
 pub(crate) struct Custody {
     own: OwnFiles,
     seen: Mutex<LastSeen>,
@@ -228,7 +229,7 @@ impl Custody {
     }
 
     /// A poisoned lock still guards a whole value: every write under it is
-    /// one assignment or one renamed file.
+    /// one assignment.
     fn record(&self) -> MutexGuard<'_, LastSeen> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -274,17 +275,10 @@ impl Custody {
     /// intent — and not from whether the compile succeeds: even a refused
     /// configure is evidence of what the user had configured, and the
     /// recovery read happens on a shell that no longer has the value
-    /// anywhere else. Nothing is recorded once `closed` says shutdown has
-    /// begun. Returns the decision taken, `None` when closed.
-    pub(crate) fn note_configure(
-        &self,
-        kb_file: &str,
-        closed: &dyn Fn() -> bool,
-    ) -> Option<SourceDecision> {
-        let seen = self.record();
-        if closed() {
-            return None;
-        }
+    /// anywhere else. Called under the typing lock, after the configure's
+    /// shutdown gate check (the type states why). Returns the decision taken.
+    pub(crate) fn note_configure(&self, kb_file: &str) -> SourceDecision {
+        let seen = self.record().clone();
         let decision = self.decide(kb_file, &seen);
         let dir = self.own.dir();
         let outcome = match &decision {
@@ -295,7 +289,7 @@ impl Custody {
         if let Err(error) = outcome {
             eprintln!("[oskar] could not record the user keymap source: {error}");
         }
-        Some(decision)
+        decision
     }
 
     /// What the compositor's current `kb_file` would have to be put back to
@@ -303,7 +297,6 @@ impl Custody {
     /// already on the published keymap — the user's own recorded source.
     fn capture(&self, current: &str) -> String {
         if self.own.is_published(current) {
-            let _record = self.record();
             self.own.recorded_source()
         } else {
             current.to_string()
@@ -406,12 +399,9 @@ impl Custody {
 
     /// What the user's `kb_file` should be once the helper is gone: the
     /// recorded source, or empty (unset) when none is recorded or it cannot
-    /// be put back.
+    /// be put back. Takes no lock, so the exit watchdog can always ask it.
     pub(crate) fn shutdown_value(&self) -> String {
-        let value = {
-            let _record = self.record();
-            self.own.recorded_source()
-        };
+        let value = self.own.recorded_source();
         if restorable(&value) {
             value
         } else {
@@ -584,8 +574,6 @@ mod tests {
             .to_string()
     }
 
-    const OPEN: &dyn Fn() -> bool = &|| false;
-
     /// The helper's own published keymap is never an input.
     ///
     /// The compositor is pointed at that file so the seat has one keymap,
@@ -680,25 +668,25 @@ mod tests {
     fn a_configure_remembers_a_user_source_leaves_ours_and_clears_on_empty() {
         let (custody, dir) = scratch("decide", None);
         assert_eq!(
-            custody.note_configure("/home/u/custom.xkb", OPEN),
-            Some(SourceDecision::Remember("/home/u/custom.xkb".into()))
+            custody.note_configure("/home/u/custom.xkb"),
+            SourceDecision::Remember("/home/u/custom.xkb".into())
         );
         assert_eq!(recorded(&dir).as_deref(), Some("/home/u/custom.xkb\n"));
         // An unrelated custom path whose suffix resembles the published path
         // is still the user's.
         let lookalike = "/home/u/backups/oskar/keymap.xkb";
         assert_eq!(
-            custody.note_configure(lookalike, OPEN),
-            Some(SourceDecision::Remember(lookalike.into()))
+            custody.note_configure(lookalike),
+            SourceDecision::Remember(lookalike.into())
         );
         let ours = published(&custody);
         assert_eq!(
-            custody.note_configure(&ours, OPEN),
-            Some(SourceDecision::Leave)
+            custody.note_configure(&ours),
+            SourceDecision::Leave
         );
         assert_eq!(
-            custody.note_configure(&ours.replace("/keymap.xkb", "//keymap.xkb"), OPEN),
-            Some(SourceDecision::Leave),
+            custody.note_configure(&ours.replace("/keymap.xkb", "//keymap.xkb")),
+            SourceDecision::Leave,
             "another spelling of our own file is still ours"
         );
         assert_eq!(
@@ -706,14 +694,14 @@ mod tests {
             Some("/home/u/backups/oskar/keymap.xkb\n")
         );
         assert_eq!(
-            custody.note_configure("  ", OPEN),
-            Some(SourceDecision::Clear)
+            custody.note_configure("  "),
+            SourceDecision::Clear
         );
         assert_eq!(recorded(&dir), None);
         custody.observe("");
         assert_eq!(
-            custody.note_configure("", OPEN),
-            Some(SourceDecision::Clear)
+            custody.note_configure(""),
+            SourceDecision::Clear
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -727,17 +715,17 @@ mod tests {
         let (custody, dir) = scratch("survives", Some("/home/u/custom.xkb"));
         custody.observe(&published(&custody));
         assert_eq!(
-            custody.note_configure("", OPEN),
-            Some(SourceDecision::Leave)
+            custody.note_configure(""),
+            SourceDecision::Leave
         );
         assert_eq!(
-            custody.note_configure(" ", OPEN),
-            Some(SourceDecision::Leave)
+            custody.note_configure(" "),
+            SourceDecision::Leave
         );
         assert_eq!(custody.shutdown_value(), "/home/u/custom.xkb");
         assert_eq!(
-            custody.note_configure("/home/u/new.xkb", OPEN),
-            Some(SourceDecision::Remember("/home/u/new.xkb".into()))
+            custody.note_configure("/home/u/new.xkb"),
+            SourceDecision::Remember("/home/u/new.xkb".into())
         );
         assert_eq!(custody.shutdown_value(), "/home/u/new.xkb");
         let _ = std::fs::remove_dir_all(dir);
@@ -751,25 +739,12 @@ mod tests {
         let (custody, dir) = scratch("missing", None);
         custody.observe("  /home/u/on-unplugged-media.xkb ");
         assert_eq!(
-            custody.note_configure("", OPEN),
-            Some(SourceDecision::Remember(
+            custody.note_configure(""),
+            SourceDecision::Remember(
                 "/home/u/on-unplugged-media.xkb".into()
-            ))
+            )
         );
         assert_eq!(custody.shutdown_value(), "/home/u/on-unplugged-media.xkb");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// From the moment shutdown begins no configure writes the record: the
-    /// restore reads it, and a record changed after that read would be a
-    /// value nobody puts back, left for the next helper to restore.
-    #[test]
-    fn no_record_is_written_once_shutdown_has_begun() {
-        let (custody, dir) = scratch("closed", Some("/home/u/custom.xkb"));
-        let closed: &dyn Fn() -> bool = &|| true;
-        assert_eq!(custody.note_configure("/home/u/other.xkb", closed), None);
-        assert_eq!(custody.note_configure("", closed), None);
-        assert_eq!(recorded(&dir).as_deref(), Some("/home/u/custom.xkb\n"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

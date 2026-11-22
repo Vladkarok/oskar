@@ -174,22 +174,15 @@ pub(crate) fn apply(
     command: Command,
     conn_id: u64,
 ) -> String {
-    // A configure records the user's own `kb_file` source first, outside
-    // the typing lock: the record is custody's, under its own lock, and is
-    // written before this configure can compile and publish a keymap
-    // (`Custody` states the ordering). Nothing is recorded once shutdown
-    // has closed the gate.
-    if let Command::Configure(ref config) = command {
-        custody.note_configure(&config.kb_file, &|| shared.lock().unwrap().shutting_down);
-    }
     // Every command runs under the lock; the lock is held only for bounded
     // work — compiles pay the churn budget at the gate.
     let mut guard = shared.lock().unwrap();
-    apply_locked(&mut guard, connection, command, conn_id)
+    apply_locked(&mut guard, custody, connection, command, conn_id)
 }
 
 fn apply_locked(
     shared: &mut Shared,
+    custody: &Custody,
     connection: &Connection,
     command: Command,
     conn_id: u64,
@@ -198,6 +191,10 @@ fn apply_locked(
         return "err shutting down".to_string();
     }
     if let Command::Configure(ref config) = command {
+        // The user's own `kb_file` source is recorded first, in this same
+        // typing-lock acquisition as the gate check above and the install
+        // below (`Custody` states the orderings this keeps).
+        custody.note_configure(&config.kb_file);
         // A group the configure's own map cannot carry is refused whole,
         // with no device state changed. Bounded by the incoming map, never
         // the installed one, or a correct grow (one group to two) would be
@@ -405,6 +402,149 @@ mod tests {
         for command in [Command::Mods(0), Command::Group(0), parse("tap AD01").unwrap()] {
             assert_eq!(apply(&shared, &custody, &connection, command, 1), "err shutting down");
         }
+        // A refused configure records nothing: the shutdown restore reads
+        // the record, and one changed after that read would be a value
+        // nobody puts back.
+        crate::custody::persist_user_source(&scratch, Some("/home/u/custom.xkb")).unwrap();
+        for kb_file in ["/home/u/other.xkb", ""] {
+            assert_eq!(
+                apply(&shared, &custody, &connection, configure_of(kb_file), 1),
+                "err shutting down"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("user-keymap-source")).unwrap(),
+            "/home/u/custom.xkb\n"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    /// A scratch custody, a connection nothing reads and an empty state.
+    fn rig(tag: &str) -> (SharedRef, Custody, Connection, std::path::PathBuf) {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        std::mem::forget(theirs);
+        let connection = Connection::from_socket(ours).unwrap();
+        let shared: SharedRef = std::sync::Arc::new(std::sync::Mutex::new(Shared::default()));
+        let scratch = std::env::temp_dir().join(format!("osk-apply-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let custody = Custody::new(crate::custody::OwnFiles::in_dir(&scratch));
+        (shared, custody, connection, scratch)
+    }
+
+    /// Puts a FIFO where the record is staged, so the record write blocks
+    /// until `unstall` reads it; nothing else a configure does opens it.
+    fn stall_the_record(dir: &std::path::Path) -> std::path::PathBuf {
+        let staging = dir.join(format!("user-keymap-source.tmp-{}", std::process::id()));
+        let c_path = std::ffi::CString::new(staging.to_string_lossy().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        staging
+    }
+
+    fn unstall(staging: &std::path::Path) {
+        use std::io::Read;
+        let mut sink = Vec::new();
+        let _ = std::fs::File::open(staging).and_then(|mut fifo| fifo.read_to_end(&mut sink));
+    }
+
+    fn configure_of(kb_file: &str) -> Command {
+        Command::Configure(crate::keymap::XkbConfig {
+            kb_file: kb_file.into(),
+            ..Default::default()
+        })
+    }
+
+    /// A configure's record and its answer are one typing-lock acquisition:
+    /// while the record is being written nothing else may take the lock,
+    /// so another configure cannot install between this one's record and
+    /// its install, and the shutdown gate cannot close between them — a
+    /// configure that recorded is never answered `err shutting down`.
+    #[test]
+    fn a_configure_records_and_answers_under_one_typing_lock() {
+        let (shared, custody, connection, scratch) = rig("record-lock");
+        let staging = stall_the_record(&scratch);
+        let (locked, reply) = std::thread::scope(|scope| {
+            let configure = scope.spawn(|| {
+                apply(&shared, &custody, &connection, configure_of("/nonexistent-osk/a.xkb"), 1)
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let locked = matches!(shared.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+            let gate = scope.spawn(|| shared.lock().unwrap().shutting_down = true);
+            std::thread::sleep(Duration::from_millis(100));
+            unstall(&staging);
+            let reply = configure.join().unwrap();
+            gate.join().unwrap();
+            (locked, reply)
+        });
+        assert!(locked, "the record is written under the typing lock");
+        assert!(
+            std::fs::symlink_metadata(scratch.join("user-keymap-source")).is_ok(),
+            "the configure recorded its source"
+        );
+        assert_eq!(
+            reply, "err cannot configure keymap",
+            "a configure that recorded is answered for its own keymap, never refused by the gate"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    /// The value the exit watchdog prints never waits on a record write:
+    /// a configure stuck in the filesystem holds no lock the watchdog needs.
+    #[test]
+    fn the_watchdog_value_never_waits_on_a_stalled_record() {
+        let (shared, custody, connection, scratch) = rig("record-watchdog");
+        let custody = std::sync::Arc::new(custody);
+        let staging = stall_the_record(&scratch);
+        let answered = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                apply(&shared, &custody, &connection, configure_of("/nonexistent-osk/a.xkb"), 1)
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            // Detached: a value that waits is the failure, and must not
+            // hold the suite up behind it.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let watchdog = std::sync::Arc::clone(&custody);
+            std::thread::spawn(move || {
+                let _ = tx.send(watchdog.shutdown_value());
+            });
+            let answered = rx.recv_timeout(Duration::from_secs(1));
+            unstall(&staging);
+            answered
+        });
+        assert_eq!(answered, Ok(String::new()), "nothing recorded yet, and no wait");
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    /// decisions §3, through the socket's configure branch: a configure for
+    /// the keymap already installed compiles nothing, keeps the generation
+    /// and only moves the group.
+    #[test]
+    fn an_identical_socket_configure_compiles_nothing_and_keeps_the_generation() {
+        let (shared, custody, connection, scratch) = rig("same-keymap");
+        let config = crate::keymap::XkbConfig {
+            layouts: "us,ua".into(),
+            ..Default::default()
+        };
+        {
+            let mut state = shared.lock().unwrap();
+            state.installed = InstalledKeymap::compile(&config, None);
+            state.caps_gen = 1;
+        }
+        let regrouped = crate::keymap::XkbConfig {
+            group: 1,
+            ..config.clone()
+        };
+        let before = crate::keymap::xkb_compiles();
+        assert_eq!(
+            apply(&shared, &custody, &connection, Command::Configure(regrouped), 1),
+            "configured\t1"
+        );
+        assert_eq!(crate::keymap::xkb_compiles(), before, "an identical configure compiles nothing");
+        let state = shared.lock().unwrap();
+        assert_eq!(state.caps_gen, 1, "and keeps the generation");
+        assert_eq!(state.group, 1);
+        drop(state);
         let _ = std::fs::remove_dir_all(scratch);
     }
 

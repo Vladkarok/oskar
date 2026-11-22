@@ -203,7 +203,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn xkb_compiles() -> usize {
+pub(crate) fn xkb_compiles() -> usize {
     XKB_COMPILES.with(|count| count.get())
 }
 
