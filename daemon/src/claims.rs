@@ -216,8 +216,11 @@ impl Claims {
         for code in &expired {
             self.held.remove(code);
         }
+        // A set, so the prune stays linear however many expire together:
+        // this runs under the typing lock.
+        let gone: HashSet<u32> = expired.iter().copied().collect();
         if let Some(list) = self.pressed.get_mut(&conn) {
-            list.retain(|entry| !expired.contains(entry));
+            list.retain(|entry| !gone.contains(entry));
         }
         expired
     }
@@ -508,5 +511,25 @@ mod tests {
         assert_eq!(claims.next_deadline(A, short, &masks()), Some(base + short));
         assert_eq!(claims.expire(A, at(base, 200), short, &masks()), vec![Q]);
         assert_eq!(claims.next_deadline(A, short, &masks()), None);
+    }
+
+    /// Expiry runs under the typing lock, so its cost is every other
+    /// client's wait: it is linear in the claims, however many expire at
+    /// once.
+    #[test]
+    fn a_bulk_expiry_is_linear() {
+        const MANY: u32 = 60_000;
+        let base = Instant::now();
+        let mut claims = Claims::default();
+        for code in 0..MANY {
+            claims.held.insert(code, Hold { claimants: HashSet::from([A]), since: base });
+        }
+        claims.pressed.insert(A, (0..MANY).collect());
+        let started = Instant::now();
+        let expired = claims.expire(A, at(base, 15_000), CAP, &HashMap::new());
+        let took = started.elapsed();
+        assert_eq!(expired.len(), MANY as usize);
+        assert!(claims.pressed_by(A).is_empty() && claims.is_empty());
+        assert!(took < Duration::from_secs(1), "expiring {MANY} claims took {took:?}");
     }
 }
