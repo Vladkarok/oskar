@@ -34,6 +34,14 @@ this is the operating manual.
   with `virsh -c qemu:///session define ~/.local/share/omarchy-vm/oskar.xml`.
   It is the system connection that cannot host this VM: QEMU there runs
   as `libvirt-qemu`, which cannot traverse `$HOME`.
+- **Stop the guest from inside** (`ssh omarchy-vm sudo systemctl poweroff`).
+  `virsh shutdown` presses the power button, and Omarchy answers that with
+  its System menu instead of powering off: the menu then holds the keyboard,
+  no new window is focused, and every leg that types fails until Escape
+  closes it (`virsh ... qemu-monitor-command --hmp oskar 'sendkey esc'`).
+- **The emoji-focus leg is started by its host half**
+  (`OSK_EMOJI_FOCUS_LIVE=1 python3 tools/integration/emoji_focus_host.py`).
+  The guest half alone waits two minutes for keys nobody sends.
 - **One at a time.** The script and the libvirt domain open the same
   qcow2; running both at once corrupts it.
 - Differences under libvirt: the display is SPICE rather than a QEMU GTK

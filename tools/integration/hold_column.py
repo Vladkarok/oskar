@@ -614,18 +614,33 @@ def main():
             target.expect_text(level3 + "\n" + level1 + "\n\n\n",
                                "an outside dismiss must type nothing")
 
-            # 6. A letter cap does not defer in this lab's live facts
-            #    (the two-level case is pinned at the pure seam; here the
-            #    decision runs against the live facts whatever they carry
-            #    — this lab's letter records resolve without extra levels
-            #    or miss entirely, and either way the answer is no
-            #    column, no defer, press-types as today).
-            panel.command("hold AD01", "no-defer AD01")
+            # 6. A letter cap, judged against the installed keymap's own
+            #    facts rather than a guess about them: the lab's layout
+            #    packages decide whether the letter carries levels 3-4. With
+            #    none it has no column and does not defer (the press types,
+            #    as today); with one it defers like any column cap, and the
+            #    canceled hold types nothing.
+            letter_column = any(facts["AD01"][2:4])
+            if letter_column:
+                panel.command("hold AD01", "held AD01")
+                panel.command("cancel AD01", "canceled AD01 consumed=true")
+                time.sleep(0.8)
+                state = panel.state()
+                if state["menu"]:
+                    raise Failure(
+                        f"a canceled letter hold left its menu open: {state}")
+                panel.command("enter", "entered")
+                target.expect_text(level3 + "\n" + level1 + "\n\n\n\n",
+                                   "a canceled letter hold must type nothing")
+            else:
+                panel.command("hold AD01", "no-defer AD01")
 
             print("ok    hold column input path: hold typed nothing, "
                   f"level-3 pick typed {level3!r}, quick click typed "
                   f"{level1!r}, cancel and dismiss typed nothing, "
-                  "two-level letters do not defer")
+                  + ("the letter's own column deferred and its canceled "
+                     "hold typed nothing" if letter_column
+                     else "the two-level letter did not defer"))
             return 0
         finally:
             if target:
