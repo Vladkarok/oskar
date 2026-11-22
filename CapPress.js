@@ -136,13 +136,22 @@ function armRest(state, rest, delay, actions) {
 
 // ---- events ----
 
+// The caps that reach the protocol: a character or keysym, or a modifier
+// latch (its click sends real down/up lines). Only these are gated while
+// the helper is not ready; Caps and Fn are panel controls and page, emoji
+// and Close are commands, so they stay live.
+function producesInput(cap) {
+    return liftsOnRelease(cap) || Modifiers.isModifier(cap.key)
+}
+
 /// A physical press on a cap. It supersedes any rest first, so dwell and
-/// click never double-type; a cap that could not type (gated keyboard,
-/// unavailable mark) starts nothing more.
+/// click never double-type; a cap that could not type (an input cap while
+/// the helper is not ready, an unavailable mark) starts nothing more.
 function press(state, cap, delegate, facts) {
     var actions = []
     var next = dropRest(state, actions)
-    if (!cap || cap.unavailable === true || facts.inputReady !== true)
+    if (!cap || cap.unavailable === true
+            || (facts.inputReady !== true && producesInput(cap)))
         return { state: next, actions: actions }
     if (!cap.key) {
         if (defers(cap, facts)) {

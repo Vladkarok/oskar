@@ -136,6 +136,29 @@ QtObject {
                 ["disarm:dwell"])
         })
 
+        T.test("panel controls and commands stay live while the helper is not ready", function () {
+            var notReady = facts({ inputReady: false })
+            var live = ["caps", "fn", "page", "emoji"]
+            for (var i = 0; i < live.length; i++) {
+                var p = CapPress.press(CapPress.initial(),
+                    { key: live[i], label: live[i] }, capA, notReady)
+                T.deepEqual(kinds(p), ["disarm:dwell", "special"])
+                T.equal(action(p, "special").cap.key, live[i])
+            }
+            // What reaches the protocol stays gated: a modifier latch and
+            // a keysym cap start nothing.
+            T.deepEqual(kinds(CapPress.press(CapPress.initial(),
+                { key: "shift", label: "Shift" }, capA, notReady)),
+                ["disarm:dwell"])
+            T.deepEqual(kinds(CapPress.press(CapPress.initial(),
+                { key: "BackSpace", label: "⌫" }, capA, notReady)),
+                ["disarm:dwell"])
+            // An unavailable mark refuses whatever the readiness.
+            T.deepEqual(kinds(CapPress.press(CapPress.initial(),
+                { key: "page", label: "&123", unavailable: true }, capA,
+                notReady)), ["disarm:dwell"])
+        })
+
         T.test("a release is never gated: a key down before the gate still lifts", function () {
             var r = CapPress.release(CapPress.initial(), letterCap(), capA, true,
                 false, facts({ inputReady: false }), 0)
