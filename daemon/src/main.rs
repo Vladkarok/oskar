@@ -65,6 +65,9 @@
 //! wedged. Modifier codes are exempt; locked Shift is deliberately held.
 
 mod apply;
+mod claims;
+mod custody;
+mod deadlines;
 mod events;
 mod hyprland;
 mod json;
@@ -84,14 +87,12 @@ use wayland_client::{Connection, EventQueue};
 use crate::apply::release_everything;
 use crate::events::SUBSCRIBERS;
 use crate::hyprland::Hyprland;
-use crate::seat::{
-    claim_runtime_dir, restore_on_shutdown, shutdown_value, EventSink, OwnFiles, SeatBackend,
-    ShutdownRestore,
-};
+use crate::custody::{Advice, Custody, OwnFiles, ShutdownRestore};
+use crate::seat::{claim_runtime_dir, EventSink, SeatBackend};
 
 /// How long the shutdown may take before the process leaves anyway: the
 /// key release's round-trip plus the kb_file restore's own bounds (14 s at
-/// most, see seat.rs), inside systemd's 90 s default stop timeout.
+/// most, see custody.rs), inside systemd's 90 s default stop timeout.
 pub(crate) const EXIT_WATCHDOG: Duration = Duration::from_secs(20);
 use crate::server::{serve, Seat};
 use crate::state::{Shared, SharedRef, State};
@@ -134,6 +135,11 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
         StartupFailure("XDG_RUNTIME_DIR is unset; this must run inside a user session".into())
     })?;
     let path = claim_runtime_dir(std::path::Path::new(&runtime)).map_err(StartupFailure)?;
+    // The helper's own files, resolved once from the same runtime directory
+    // and handed to everything that asks whose kb_file the compositor holds.
+    let custody = Arc::new(Custody::new(OwnFiles::session().cloned().ok_or_else(|| {
+        StartupFailure("XDG_RUNTIME_DIR is unset; this must run inside a user session".into())
+    })?));
 
     let connection = Connection::connect_to_env()
         .map_err(|e| StartupFailure(e.to_string()))?;
@@ -219,6 +225,7 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
     let signal_shared = Arc::clone(&shared);
     let signal_connection = connection.clone();
     let signal_seat = seat.clone();
+    let signal_custody = Arc::clone(&custody);
     thread::spawn(move || {
         let set = shutdown_signal_set();
         let mut received: libc::c_int = 0;
@@ -231,18 +238,15 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
         // itself going away (the `PartOf=` teardown) may never answer. The
         // release is best-effort and systemd must not sit through its stop
         // timeout for it, so leaving is bounded either way.
-        let watchdog = thread::Builder::new().name("osk-exit-watchdog".into()).spawn(|| {
+        let watchdog_custody = Arc::clone(&signal_custody);
+        let watchdog = thread::Builder::new().name("osk-exit-watchdog".into()).spawn(move || {
             // Generous against the release's own compositor round-trips
             // and the kb_file restore after it: an exit that raced a live
             // round-trip could strand the very keys the release exists to
             // lift.
             thread::sleep(EXIT_WATCHDOG);
-            eprintln!(
-                "shutdown did not finish in {}s; leaving anyway. If input:kb_file still names \
-                 the published keymap, set it to {:?} by hand or reload Hyprland",
-                EXIT_WATCHDOG.as_secs(),
-                OwnFiles::from_env().map(|own| shutdown_value(&own)).unwrap_or_default()
-            );
+            let value = watchdog_custody.shutdown_value();
+            eprintln!("{}", Advice::Watchdog { after: EXIT_WATCHDOG, value: &value }.render());
             std::process::exit(0);
         });
         if watchdog.is_err() {
@@ -259,8 +263,8 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             eprintln!("signal {received}; released held keys {lifted:?}");
         }
-        if let (Some(backend), Some(own)) = (signal_seat.as_deref(), OwnFiles::from_env()) {
-            match restore_on_shutdown(backend, &own) {
+        if let Some(backend) = signal_seat.as_deref() {
+            match signal_custody.restore_on_shutdown(backend) {
                 ShutdownRestore::NotOurs => {}
                 ShutdownRestore::Restored(value) if value.is_empty() => {
                     eprintln!("kb_file cleared: it named the published keymap")
@@ -268,12 +272,10 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
                 ShutdownRestore::Restored(value) => {
                     eprintln!("kb_file restored to the user's {value:?}")
                 }
-                ShutdownRestore::Failed(error) => eprintln!(
-                    "could not restore kb_file on shutdown ({}); if input:kb_file still names \
-                     the published keymap, set it to {:?} by hand or reload Hyprland",
-                    error.reply(),
-                    shutdown_value(&own)
-                ),
+                ShutdownRestore::Failed(error) => {
+                    let value = signal_custody.shutdown_value();
+                    eprintln!("{}", Advice::RestoreFailed { error: &error, value: &value }.render())
+                }
             }
         }
         eprintln!("exiting");
@@ -285,7 +287,7 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
 
     let socket_shared = Arc::clone(&shared);
     let socket_connection = connection.clone();
-    thread::spawn(move || serve(listener, socket_shared, socket_connection, seat));
+    thread::spawn(move || serve(listener, socket_shared, custody, socket_connection, seat));
     run(queue, state)
 }
 

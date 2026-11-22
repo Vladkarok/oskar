@@ -16,12 +16,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::json;
-use crate::seat::{EventSink, InputNodeWatch, Keyboard, SeatBackend, SeatError, SeatEvent};
+use crate::seat::{
+    gate_by, EventSink, InputNodeWatch, KbFileGuard, Keyboard, SeatBackend, SeatError, SeatEvent,
+};
 
 // Every socket1 exchange — connect, write, read to EOF — finishes inside
-// IO_BOUND (seat.rs, where the bounds built on it are stated together),
+// IO_BOUND (custody.rs, where the bounds built on it are stated together),
 // measured absolutely: a compositor trickling bytes cannot stretch it.
-use crate::seat::IO_BOUND;
+use crate::custody::IO_BOUND;
 /// A `j/devices` answer is a few KiB per dozen devices; anything past this
 /// is not an answer the seat verbs can use.
 const MAX_REPLY: usize = 1024 * 1024;
@@ -213,11 +215,7 @@ impl SeatBackend for Hyprland {
         parse_devices(&self.request("j/devices")?)
     }
 
-    fn kb_file(&self) -> Result<String, SeatError> {
-        parse_kb_file(&self.request("j/getoption input:kb_file")?)
-    }
-
-    fn kb_file_by(&self, deadline: Instant) -> Result<String, SeatError> {
+    fn kb_file(&self, deadline: Instant) -> Result<String, SeatError> {
         Self::timed(self.request_by("j/getoption input:kb_file", deadline), deadline)
             .and_then(|text| parse_kb_file(&text))
     }
@@ -241,8 +239,8 @@ impl SeatBackend for Hyprland {
         Self::timed(self.command_by(&body, deadline), deadline)
     }
 
-    fn kb_file_gate(&self) -> &std::sync::Mutex<()> {
-        &self.kb_file_gate
+    fn lock_kb_file(&self, deadline: Instant) -> Option<KbFileGuard<'_>> {
+        gate_by(&self.kb_file_gate, deadline)
     }
 
     fn confirm_kb_file(
@@ -264,7 +262,7 @@ impl SeatBackend for Hyprland {
                 }
                 thread::sleep(READBACK_GAP);
             }
-            last = match self.kb_file_by(deadline) {
+            last = match self.kb_file(deadline) {
                 Ok(actual) if actual == value => return Ok(()),
                 Ok(_) => Err(SeatError::NotApplied),
                 Err(error) => Err(error),
@@ -544,10 +542,7 @@ fn connect_nonblocking(path: &Path) -> std::io::Result<UnixStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seat::{
-        restore_on_shutdown, share_transaction, OwnFiles, ShutdownRestore, PUT_BACK_BOUND,
-        SHARE_BOUND, SHUTDOWN_GATE_WAIT,
-    };
+    use crate::custody::{Custody, OwnFiles, SHARE_BOUND};
     use std::os::unix::net::UnixListener;
     use std::sync::Mutex;
 
@@ -838,21 +833,21 @@ mod tests {
     }
 
     /// The helper's own files in a scratch directory, never the session's.
-    fn own_files(tag: &str, record: Option<&str>) -> (OwnFiles, PathBuf) {
+    fn own_files(tag: &str, record: Option<&str>) -> (Custody, PathBuf) {
         let dir = std::env::temp_dir().join(format!("osk-own-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        crate::seat::persist_user_source(&dir, record).unwrap();
-        (OwnFiles::in_dir(&dir), dir)
+        crate::custody::persist_user_source(&dir, record).unwrap();
+        (Custody::new(OwnFiles::in_dir(&dir)), dir)
     }
 
     fn share(
         backend: &Hyprland,
-        own: &OwnFiles,
+        own: &Custody,
         path: Option<&str>,
         bound: Duration,
     ) -> Result<(), SeatError> {
-        share_transaction(backend, own, path, Instant::now() + bound, &|| false, &|_| {})
+        own.share(backend, path, Instant::now() + bound, &|| false)
     }
 
     #[test]
@@ -861,7 +856,7 @@ mod tests {
         let (own, own_dir) = own_files("share", None);
         let path = "/run/user/1000/oskar/it's keymap.xkb";
         assert_eq!(share(&hyprland, &own, Some(path), SHARE_BOUND), Ok(()));
-        assert_eq!(hyprland.kb_file(), Ok(path.to_string()));
+        assert_eq!(hyprland.kb_file(Instant::now() + IO_BOUND), Ok(path.to_string()));
         // Read first, then one write: a change to a different value never
         // passes through an empty kb_file.
         assert_eq!(
@@ -878,7 +873,7 @@ mod tests {
         assert_eq!(asked.lock().unwrap()[1], "/eval hl.config({input = {kb_file = ''}})");
         asked.lock().unwrap().clear();
         assert_eq!(share(&hyprland, &own, None, SHARE_BOUND), Ok(()));
-        assert_eq!(hyprland.kb_file(), Ok(String::new()));
+        assert_eq!(hyprland.kb_file(Instant::now() + IO_BOUND), Ok(String::new()));
         assert_eq!(asked.lock().unwrap()[1], "/eval hl.config({input = {kb_file = ''}})");
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(own_dir);
@@ -919,201 +914,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(own_dir);
     }
 
-    /// A share whose change does not land puts the captured value back:
-    /// the compositor accepts the published path but reads back empty, and
-    /// the user's own file is what it holds when the share answers.
-    #[test]
-    fn a_failed_share_puts_the_captured_kb_file_back() {
-        let (own, own_dir) = own_files("putback", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
-        let target = published.clone();
-        let (hyprland, _, dir, current) = stateful_compositor("putback", "/home/u/custom.xkb",
-            move |value| (value == target).then(|| "<drop>".to_string()));
-        // The compositor, not a timer, decides the failure: it never holds
-        // the published path. Whether the read-backs run out of tries or
-        // out of time, the answer is an error and the user's file is back.
-        assert!(share(&hyprland, &own, Some(&published), SHARE_BOUND).is_err());
-        assert_eq!(*current.lock().unwrap(), "/home/u/custom.xkb");
-        let _ = std::fs::remove_dir_all(dir);
-
-        // A republish: the compositor is on the published keymap, the clear
-        // lands and the set is refused. The capture is the recorded user
-        // source, and that is what the compositor holds afterwards — never
-        // the empty value the clear left.
-        let _ = std::fs::remove_dir_all(&own_dir);
-        let (own, own_dir) = own_files("putback", Some("/home/u/custom.xkb"));
-        let target = published.clone();
-        let (hyprland, _, dir, current) = stateful_compositor("republish", &published,
-            move |value| (value == target).then(|| "error: busy".to_string()));
-        assert!(matches!(
-            share(&hyprland, &own, Some(&published), SHARE_BOUND),
-            Err(SeatError::Refused(_))
-        ));
-        assert_eq!(*current.lock().unwrap(), "/home/u/custom.xkb");
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(own_dir);
-    }
-
-    /// Shutdown beginning between the clear and the set ends the share
-    /// with the capture put back, not with the compositor left empty.
-    #[test]
-    fn a_share_interrupted_by_shutdown_puts_the_capture_back() {
-        let (own, own_dir) = own_files("stop", Some("/home/u/custom.xkb"));
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
-        let (hyprland, _, dir, current) = stateful_compositor("stop", &published, |_| None);
-        let asked = std::sync::atomic::AtomicU32::new(0);
-        // Asked after the gate and before the change; the third ask is
-        // after the clear.
-        let stopping = || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;
-        assert_eq!(
-            share_transaction(&hyprland, &own, Some(&published),
-                Instant::now() + SHARE_BOUND, &stopping, &|_| {}),
-            Err(SeatError::ShuttingDown)
-        );
-        // The capture of the published keymap is the recorded source.
-        assert_eq!(*current.lock().unwrap(), "/home/u/custom.xkb");
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(own_dir);
-    }
-
-    /// A relative kb_file cannot be put back faithfully, so the helper does
-    /// not take the compositor over from it: nothing is written.
-    #[test]
-    fn share_refuses_to_take_over_an_unrestorable_kb_file() {
-        let (own, own_dir) = own_files("relative", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
-        let (hyprland, asked, dir, current) =
-            stateful_compositor("relative", "keymaps/mine.xkb", |_| None);
-        assert_eq!(
-            share(&hyprland, &own, Some(&published), SHARE_BOUND),
-            Err(SeatError::NotRestorable)
-        );
-        assert_eq!(SeatError::NotRestorable.reply(), "err user keymap not restorable");
-        assert_eq!(*current.lock().unwrap(), "keymaps/mine.xkb");
-        assert!(asked.lock().unwrap().iter().all(|request| !request.starts_with("/eval")));
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(own_dir);
-    }
-
-    #[test]
-    fn shutdown_restores_the_recorded_source_or_clears() {
-        let (own, own_dir) = own_files("down", Some("/home/u/custom.xkb"));
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
-        let (hyprland, _, dir, current) = stateful_compositor("down", &published, |_| None);
-        assert_eq!(
-            restore_on_shutdown(&hyprland, &own),
-            ShutdownRestore::Restored("/home/u/custom.xkb".into())
-        );
-        assert_eq!(*current.lock().unwrap(), "/home/u/custom.xkb");
-        let _ = std::fs::remove_dir_all(dir);
-
-        crate::seat::persist_user_source(own.dir(), None).unwrap();
-        let (hyprland, _, dir, current) = stateful_compositor("down-clear", &published, |_| None);
-        assert_eq!(
-            restore_on_shutdown(&hyprland, &own),
-            ShutdownRestore::Restored(String::new())
-        );
-        assert_eq!(*current.lock().unwrap(), "");
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(own_dir);
-    }
-
-    #[test]
-    fn shutdown_leaves_a_kb_file_that_is_not_ours() {
-        let (own, own_dir) = own_files("foreign", Some("/home/u/custom.xkb"));
-        let (hyprland, asked, dir, current) =
-            stateful_compositor("foreign", "/home/u/other.xkb", |_| None);
-        assert_eq!(
-            restore_on_shutdown(&hyprland, &own),
-            ShutdownRestore::NotOurs
-        );
-        assert_eq!(*current.lock().unwrap(), "/home/u/other.xkb");
-        assert!(asked.lock().unwrap().iter().all(|request| !request.starts_with("/eval")));
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(own_dir);
-    }
-
-    /// The put-back has its own budget. The share's read-back hangs past
-    /// the share's deadline, so the share fails with its deadline spent,
-    /// and the fake compositor serves one request at a time, so the
-    /// put-back's first request also waits for that hang to end. The value
-    /// is back regardless. (The size of the budget is pinned by
-    /// the_restore_bounds_fit_inside_each_other; this pins that it is
-    /// spent on the put-back, not on what the share left over.)
-    #[test]
-    fn a_share_that_used_its_whole_deadline_still_puts_the_value_back() {
-        let (own, own_dir) = own_files("starve", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
-        let current = Arc::new(Mutex::new(String::from("/home/u/custom.xkb")));
-        let state = Arc::clone(&current);
-        let reads = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let (hyprland, _, dir) = fake_compositor("starve", move |request| {
-            if let Some(lua) = request.strip_prefix("/eval hl.config({input = {kb_file = ") {
-                let literal = lua.strip_suffix("}})").unwrap();
-                *state.lock().unwrap() = String::from_utf8(lua_unquote(literal)).unwrap();
-                return "ok".to_string();
-            }
-            // The capture answers; the first read-back hangs past the
-            // share's deadline; everything after answers.
-            if reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
-                thread::sleep(Duration::from_millis(1000));
-            }
-            format!("{{\"str\": {}}}", json::quote(&state.lock().unwrap()))
-        });
-        let result = share(&hyprland, &own, Some(&published), Duration::from_millis(300));
-        assert_eq!(result, Err(SeatError::TimedOut));
-        assert_eq!(*current.lock().unwrap(), "/home/u/custom.xkb");
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(own_dir);
-    }
-
-    /// A share in flight when shutdown begins stops at its next step — here
-    /// between the write and its read-back — puts its capture back and
-    /// frees the gate for the shutdown restore.
-    #[test]
-    fn a_share_sees_shutdown_between_every_step() {
-        let (own, own_dir) = own_files("steps", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
-        let (hyprland, asked, dir, current) =
-            stateful_compositor("steps", "/home/u/custom.xkb", |_| None);
-        let asked_stop = std::sync::atomic::AtomicU32::new(0);
-        // Asked after the gate, before the change and after the write.
-        let stopping = || asked_stop.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;
-        assert_eq!(
-            share_transaction(&hyprland, &own, Some(&published),
-                Instant::now() + SHARE_BOUND, &stopping, &|_| {}),
-            Err(SeatError::ShuttingDown)
-        );
-        assert_eq!(*current.lock().unwrap(), "/home/u/custom.xkb");
-        assert!(hyprland.kb_file_gate().try_lock().is_ok(), "the gate is free again");
-        // A stop seen before anything changed writes nothing at all.
-        asked.lock().unwrap().clear();
-        assert_eq!(
-            share_transaction(&hyprland, &own, Some(&published),
-                Instant::now() + SHARE_BOUND, &|| true, &|_| {}),
-            Err(SeatError::ShuttingDown)
-        );
-        assert!(asked.lock().unwrap().iter().all(|request| !request.starts_with("/eval")));
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_dir_all(own_dir);
-    }
-
-    /// The bounds' invariant (seat.rs): the put-back fits a write and a
-    /// read-back; the shutdown waits out a share's last step and put-back,
-    /// and the whole restore fits the exit watchdog, which fits systemd's
-    /// default stop timeout (the unit sets none). The hold cap is not in
-    /// this sum: the connection keeps it while a seat verb runs (see
-    /// a_held_key_is_lifted_at_the_cap_while_a_share_hangs).
-    #[test]
-    fn the_restore_bounds_fit_inside_each_other() {
-        assert!(PUT_BACK_BOUND >= IO_BOUND * 2);
-        assert!(SHUTDOWN_GATE_WAIT >= IO_BOUND + PUT_BACK_BOUND);
-        assert!(SHUTDOWN_GATE_WAIT + IO_BOUND + PUT_BACK_BOUND < crate::EXIT_WATCHDOG);
-        assert!(crate::EXIT_WATCHDOG < Duration::from_secs(90));
-        let unit = include_str!("../../systemd/oskar.service");
-        assert!(!unit.contains("TimeoutStopSec"), "a stop timeout in the unit must be checked here");
-    }
-
     /// A share against a compositor that does not answer must not hold a
     /// key past the cap: the connection waits for the share's reply the
     /// way server.rs does, and the key it holds is lifted when the cap
@@ -1121,7 +921,7 @@ mod tests {
     #[test]
     fn a_held_key_is_lifted_at_the_cap_while_a_share_hangs() {
         let (own, own_dir) = own_files("cap", None);
-        let published = own.dir().join("keymap.xkb").to_string_lossy().to_string();
+        let published = own.own().dir().join("keymap.xkb").to_string_lossy().to_string();
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let gate = Mutex::new(gate);
         // The compositor answers nothing until the test says so.
@@ -1135,8 +935,8 @@ mod tests {
         let pressed = Instant::now();
         let cap = Duration::from_millis(300);
         thread::spawn(move || {
-            let reply = match share_transaction(&*worker, &own, Some(&published),
-                Instant::now() + SHARE_BOUND, &|| false, &|_| {}) {
+            let reply = match own.share(&*worker, Some(&published),
+                Instant::now() + SHARE_BOUND, &|| false) {
                 Ok(()) => "ok".to_string(),
                 Err(error) => error.reply(),
             };

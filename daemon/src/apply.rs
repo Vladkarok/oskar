@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use wayland_client::Connection;
 
-use crate::keymap::{compile_keymap_with, hash_bytes, read_kb_file_bounded};
-use crate::protocol::{caps_reply, keycap_facts_for_groups, Command, Key};
-use crate::seat::{persist_user_source, user_source_decision, OwnFiles, SourceDecision};
-use crate::state::{stamp, Hold, Shared, SharedRef};
+use crate::keymap::{hash_bytes, read_kb_file_bounded, InstalledKeymap};
+use crate::protocol::{caps_reply, Command, Key};
+use crate::claims::{Press, Release};
+use crate::custody::Custody;
+use crate::state::{stamp, Shared, SharedRef};
 
 /// How long a non-modifier code may stay held before the helper lifts it.
 /// Fifteen seconds of held backspace is about six hundred
@@ -44,25 +45,33 @@ fn group_in_range(group: u32, installed_groups: usize) -> bool {
 /// one lock acquisition: an emptiness check followed by a separate
 /// re-locked `mods` would admit another connection's claim in between and
 /// clear the mask out from under it.
-pub(crate) fn release_all(shared: &SharedRef, connection: &Connection, held: Vec<u32>, conn_id: u64) {
-    let mut shared = shared.lock().unwrap();
-    let mut released_any = false;
-    for code in held {
-        let before = shared.held.contains_key(&code);
-        apply_locked(
-            &mut shared,
-            connection,
-            Command::Up(Key::Code(code)),
-            None,
-            conn_id,
-        );
-        released_any |= before;
+pub(crate) fn release_all(shared: &SharedRef, connection: &Connection, conn_id: u64) {
+    let mut guard = shared.lock().unwrap();
+    let shared = &mut *guard;
+    // A device that refuses key commands refuses the cleanup too, and the
+    // claims stay for the shutdown release to lift.
+    let (Some(keyboard), Some(keymap), true) =
+        (shared.keyboard.clone(), shared.installed.as_ref(), shared.accepts_keys())
+    else {
+        shared.claims.forget(conn_id);
+        return;
+    };
+    let group = shared.group;
+    let departure = shared
+        .claims
+        .drop_connection(conn_id, &keymap.modifier_masks, group);
+    for lift in departure.lifts {
+        if lift.release {
+            keyboard.key(stamp(), lift.code, 0);
+        }
+        if let Some(mask) = lift.mask {
+            keyboard.modifiers(mask, 0, 0, group);
+        }
+        let _ = connection.flush();
     }
-    // The mask is zeroed only when this connection's departure actually
-    // lifted something: a manual `mods <mask>` carries no claim, and a
-    // connection that held nothing must not wipe a survivor's mask.
-    if released_any && shared.held.is_empty() {
-        apply_locked(&mut shared, connection, Command::Mods(0), None, conn_id);
+    if departure.zero_mask {
+        keyboard.modifiers(0, 0, 0, group);
+        let _ = connection.flush();
     }
 }
 
@@ -73,37 +82,31 @@ pub(crate) fn release_all(shared: &SharedRef, connection: &Connection, held: Vec
 /// wakes zero times, and a holding one wakes once.
 pub(crate) fn hold_deadline(shared: &SharedRef, conn_id: u64) -> Option<Instant> {
     let shared = shared.lock().unwrap();
-    let cap = hold_cap();
+    let masks = shared.installed.as_ref()?;
     shared
-        .held
-        .iter()
-        .filter(|(code, hold)| {
-            hold.claimants.contains(&conn_id) && !shared.modifier_masks.contains_key(*code)
-        })
-        .map(|(_, hold)| hold.since + cap)
-        .min()
+        .claims
+        .next_deadline(conn_id, hold_cap(), &masks.modifier_masks)
 }
 
-pub(crate) fn expire_stuck_keys(shared: &SharedRef, connection: &Connection) -> Vec<u32> {
+/// Lifts every non-modifier code held past the cap, whichever connection
+/// claims it; `conn_id` is the connection whose thread enforces it.
+pub(crate) fn expire_stuck_keys(shared: &SharedRef, connection: &Connection, conn_id: u64) {
     let mut shared = shared.lock().unwrap();
     let cap = hold_cap();
-    let now = Instant::now();
-    let expired: Vec<u32> = shared
-        .held
-        .iter()
-        .filter(|(code, hold)| {
-            !shared.modifier_masks.contains_key(*code) && now.duration_since(hold.since) >= cap
-        })
-        .map(|(code, _)| *code)
-        .collect();
-    if expired.is_empty() {
-        return expired;
-    }
     let Some(keyboard) = shared.keyboard.clone() else {
-        return Vec::new();
+        return;
     };
+    let shared = &mut *shared;
+    let Some(keymap) = shared.installed.as_ref() else {
+        return;
+    };
+    let expired = shared
+        .claims
+        .expire(conn_id, Instant::now(), cap, &keymap.modifier_masks);
+    if expired.is_empty() {
+        return;
+    }
     for code in &expired {
-        shared.held.remove(code);
         keyboard.key(stamp(), *code, 0);
         eprintln!(
             "releasing stuck key {code} held past {} ms",
@@ -111,7 +114,6 @@ pub(crate) fn expire_stuck_keys(shared: &SharedRef, connection: &Connection) -> 
         );
     }
     let _ = connection.flush();
-    expired
 }
 
 /// Lifts every code the device is holding, zeroes the modifier mask and
@@ -147,9 +149,8 @@ pub(crate) fn release_everything(shared_arc: &SharedRef, connection: &Connection
     let Some(keyboard) = shared.keyboard.clone() else {
         return Vec::new();
     };
-    let held: Vec<u32> = shared.held.keys().copied().collect();
+    let held = shared.claims.drain();
     for code in &held {
-        shared.held.remove(code);
         keyboard.key(stamp(), *code, 0);
     }
     keyboard.modifiers(0, 0, 0, shared.group);
@@ -168,47 +169,32 @@ pub(crate) fn release_everything(shared_arc: &SharedRef, connection: &Connection
 
 pub(crate) fn apply(
     shared: &SharedRef,
+    custody: &Custody,
     connection: &Connection,
     command: Command,
-    held: Option<&mut Vec<u32>>,
     conn_id: u64,
 ) -> String {
     // Every command runs under the lock; the lock is held only for bounded
     // work — compiles pay the churn budget at the gate.
     let mut guard = shared.lock().unwrap();
-    apply_locked(&mut guard, connection, command, held, conn_id)
+    apply_locked(&mut guard, custody, connection, command, conn_id)
 }
 
 fn apply_locked(
     shared: &mut Shared,
+    custody: &Custody,
     connection: &Connection,
     command: Command,
-    held: Option<&mut Vec<u32>>,
     conn_id: u64,
 ) -> String {
     if shared.shutting_down {
         return "err shutting down".to_string();
     }
     if let Command::Configure(ref config) = command {
-        // Record the user's own `kb_file` source before anything else
-        // happens to it. Recorded from what the panel sends
-        // — the intent — and not from whether this compile succeeds: even
-        // a refused configure is evidence of what the user had configured,
-        // and the recovery read happens on a shell that no longer has the
-        // value anywhere else.
-        if let Some(own) = OwnFiles::from_env() {
-            let dir = own.dir();
-            let decision =
-                user_source_decision(&config.kb_file, &shared.compositor_kb_file);
-            let outcome = match decision {
-                SourceDecision::Remember(path) => persist_user_source(dir, Some(&path)),
-                SourceDecision::Clear => persist_user_source(dir, None),
-                SourceDecision::Leave => Ok(()),
-            };
-            if let Err(error) = outcome {
-                eprintln!("[oskar] could not record the user keymap source: {error}");
-            }
-        }
+        // The user's own `kb_file` source is recorded first, in this same
+        // typing-lock acquisition as the gate check above and the install
+        // below (`Custody` states the orderings this keeps).
+        custody.note_configure(&config.kb_file);
         // A group the configure's own map cannot carry is refused whole,
         // with no device state changed. Bounded by the incoming map, never
         // the installed one, or a correct grow (one group to two) would be
@@ -229,8 +215,7 @@ fn apply_locked(
         // flips never pay a compile under the lock. The installed map's own
         // group count is the ceiling that fits it.
         let mark = kb_file_bytes.as_deref().map(hash_bytes);
-        let unchanged = shared.config.as_ref().is_some_and(|c| c.same_keymap(config))
-            && shared.kb_file_mark == mark;
+        let unchanged = shared.keeps_keymap(config, mark);
         if !unchanged {
             // Compile attempts pay the churn budget here, before any work,
             // so a file engineered to fail late in parse is still rate
@@ -252,23 +237,22 @@ fn apply_locked(
         // One compile serves the whole changed path: the ceiling counts it,
         // the install uploads it. Two compiles would cost double under the
         // lock and could disagree if the system xkb database changed in
-        // between; one text makes the ceiling the installed map's count.
-        let group_ceiling;
-        let compiled: Option<String>;
-        if unchanged {
-            group_ceiling = shared.caps_per_group.len().max(1);
-            compiled = None;
+        // between; one value makes the ceiling the installed map's count.
+        let installed = if unchanged {
+            if !group_in_range(config.group, shared.groups().max(1)) {
+                return "err bad group".to_string();
+            }
+            shared.regroup(config);
+            true
         } else {
-            let Some(text) = compile_keymap_with(config, kb_file_bytes.as_deref()) else {
+            let Some(keymap) = InstalledKeymap::compile(config, kb_file_bytes.as_deref()) else {
                 return "err cannot configure keymap".to_string();
             };
-            group_ceiling = keycap_facts_for_groups(&text).len().max(1);
-            compiled = Some(text);
-        }
-        if !group_in_range(config.group, group_ceiling) {
-            return "err bad group".to_string();
-        }
-        let installed = shared.install_config(config, kb_file_bytes.as_deref(), compiled.as_deref());
+            if !group_in_range(config.group, keymap.groups.max(1)) {
+                return "err bad group".to_string();
+            }
+            shared.install(keymap)
+        };
         let _ = connection.flush();
         // The generation rides on the reply: it is what the
         // panel correlates its keycap facts against, and a same-keymap
@@ -283,7 +267,7 @@ fn apply_locked(
     let Some(keyboard) = shared.keyboard.as_ref() else {
         return "err no virtual keyboard".to_string();
     };
-    if !shared.ready {
+    if !shared.has_keymap() {
         return "err no keymap yet".to_string();
     }
 
@@ -294,7 +278,11 @@ fn apply_locked(
     // Codes go out as evdev numbers, the xkb keycode minus 8.
     let resolve = |key: &Key| match key {
         Key::Code(code) => Some(*code),
-        Key::Name(name) => shared.codes.get(name).copied(),
+        Key::Name(name) => shared
+            .installed
+            .as_ref()
+            .and_then(|keymap| keymap.codes.get(name))
+            .copied(),
     };
 
     let mut pressed = None;
@@ -307,7 +295,7 @@ fn apply_locked(
         // someone else's hold. Neither is sent; the claim is left alone.
         Command::Tap(ref key) => match resolve(key) {
             Some(code) => {
-                if shared.held.contains_key(&code) {
+                if shared.claims.is_held(code) {
                     return "err key held".to_string();
                 }
                 keyboard.key(stamp(), code, 1);
@@ -317,25 +305,7 @@ fn apply_locked(
         },
         Command::Down(ref key) => match resolve(key) {
             Some(code) => {
-                // The claim set is the authority: the device press belongs to
-                // the first claim and the release to the last, so a duplicate
-                // `down` neither re-presses nor re-claims. Gating on the set
-                // (not the connection's own list) is what lets a connection
-                // re-claim after a keymap swap drained the claims out from
-                // under it — its list still shows the code, but the device
-                // press is genuinely new again.
-                let hold = shared.held.entry(code).or_insert_with(|| Hold {
-                    claimants: std::collections::HashSet::new(),
-                    since: Instant::now(),
-                });
-                let was_first = hold.claimants.is_empty();
-                if !hold.claimants.contains(&conn_id) {
-                    hold.claimants.insert(conn_id);
-                }
-                if was_first {
-                    // The stuck-key cap measures the device press, so a
-                    // re-press after the last claim went restarts the clock.
-                    hold.since = Instant::now();
+                if shared.claims.down(conn_id, code, Instant::now()) == Press::Pressed {
                     keyboard.key(stamp(), code, 1);
                 }
                 pressed = Some(code);
@@ -344,29 +314,10 @@ fn apply_locked(
         },
         Command::Up(ref key) => match resolve(key) {
             Some(code) => {
-                // A claim authorizes a release: the device sees the key go up
-                // only when the last claim on it goes. A connection that
-                // never claimed the code cannot end another connection's
-                // hold, and says so. An Up for a code nothing holds is still
-                // forwarded — the compositor drops releases for keys it does
-                // not consider held, and refusing would strand a client's
-                // view of its own state after a mid-hold keymap swap
-                // released everything behind its back.
-                let send_release = match shared.held.get_mut(&code) {
-                    Some(hold) => {
-                        if !hold.claimants.remove(&conn_id) {
-                            return "err not holding".to_string();
-                        }
-                        let last = hold.claimants.is_empty();
-                        if last {
-                            shared.held.remove(&code);
-                        }
-                        last
-                    }
-                    None => true,
-                };
-                if send_release {
-                    keyboard.key(stamp(), code, 0);
+                match shared.claims.up(conn_id, code) {
+                    Release::NotHolding => return "err not holding".to_string(),
+                    outcome if outcome.sends_release() => keyboard.key(stamp(), code, 0),
+                    _ => {}
                 }
                 released = Some(code);
             }
@@ -379,7 +330,7 @@ fn apply_locked(
         // group goes out alongside the mask the held keys imply rather than
         // alongside a zero.
         Command::Group(group) => {
-            if !group_in_range(group, shared.caps_per_group.len()) {
+            if !group_in_range(group, shared.groups()) {
                 return "err bad group".to_string();
             }
             let keyboard = keyboard.clone();
@@ -392,7 +343,11 @@ fn apply_locked(
         // answer another group's facts for a past-the-count group.
         Command::Caps { group, positions } => {
             let _ = keyboard;
-            return match caps_reply(shared.caps_gen, &shared.caps_per_group, group, &positions) {
+            let per_group = shared
+                .installed
+                .as_ref()
+                .map_or(&[][..], |keymap| keymap.caps_per_group.as_slice());
+            return match caps_reply(shared.caps_gen, per_group, group, &positions) {
                 Some(reply) => reply,
                 None => "err bad group".to_string(),
             };
@@ -406,19 +361,8 @@ fn apply_locked(
     // AD01 / up LFSH` would type `q`). Re-assert the mask whenever a modifier
     // code goes down or comes up, and the tap in between lands under it.
     if let Some(code) = pressed.or(released) {
-        if shared.modifier_masks.contains_key(&code) {
+        if shared.is_modifier(code) {
             keyboard.modifiers(shared.modifier_mask(), 0, 0, shared.group);
-        }
-    }
-
-    if let Some(held) = held {
-        if let Some(code) = pressed {
-            if !held.contains(&code) {
-                held.push(code);
-            }
-        }
-        if let Some(code) = released {
-            held.retain(|entry| *entry != code);
         }
     }
 
@@ -432,7 +376,6 @@ fn apply_locked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keymap::compile_keymap_with;
     use crate::protocol::parse;
 
     /// Shutdown closes the command gate before it releases anything, so the
@@ -445,16 +388,164 @@ mod tests {
         let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         let connection = Connection::from_socket(ours).unwrap();
         let shared: SharedRef = std::sync::Arc::new(std::sync::Mutex::new(Shared::default()));
+        let scratch = std::env::temp_dir().join(format!("osk-apply-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let custody = Custody::new(crate::custody::OwnFiles::in_dir(&scratch));
         assert_ne!(
-            apply(&shared, &connection, Command::Mods(0), None, 1),
+            apply(&shared, &custody, &connection, Command::Mods(0), 1),
             "err shutting down",
             "an open gate serves commands"
         );
         assert!(release_everything(&shared, &connection).is_empty());
         assert!(shared.lock().unwrap().shutting_down, "the release closes the gate");
         for command in [Command::Mods(0), Command::Group(0), parse("tap AD01").unwrap()] {
-            assert_eq!(apply(&shared, &connection, command, None, 1), "err shutting down");
+            assert_eq!(apply(&shared, &custody, &connection, command, 1), "err shutting down");
         }
+        // A refused configure records nothing: the shutdown restore reads
+        // the record, and one changed after that read would be a value
+        // nobody puts back.
+        crate::custody::persist_user_source(&scratch, Some("/home/u/custom.xkb")).unwrap();
+        for kb_file in ["/home/u/other.xkb", ""] {
+            assert_eq!(
+                apply(&shared, &custody, &connection, configure_of(kb_file), 1),
+                "err shutting down"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("user-keymap-source")).unwrap(),
+            "/home/u/custom.xkb\n"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    /// A scratch custody, a connection nothing reads and an empty state.
+    fn rig(tag: &str) -> (SharedRef, Custody, Connection, std::path::PathBuf) {
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        std::mem::forget(theirs);
+        let connection = Connection::from_socket(ours).unwrap();
+        let shared: SharedRef = std::sync::Arc::new(std::sync::Mutex::new(Shared::default()));
+        let scratch = std::env::temp_dir().join(format!("osk-apply-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let custody = Custody::new(crate::custody::OwnFiles::in_dir(&scratch));
+        (shared, custody, connection, scratch)
+    }
+
+    /// Puts a FIFO where the record is staged, so the record write blocks
+    /// until `unstall` reads it; nothing else a configure does opens it.
+    fn stall_the_record(dir: &std::path::Path) -> std::path::PathBuf {
+        let staging = dir.join(format!("user-keymap-source.tmp-{}", std::process::id()));
+        let c_path = std::ffi::CString::new(staging.to_string_lossy().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        staging
+    }
+
+    fn unstall(staging: &std::path::Path) {
+        use std::io::Read;
+        let mut sink = Vec::new();
+        let _ = std::fs::File::open(staging).and_then(|mut fifo| fifo.read_to_end(&mut sink));
+    }
+
+    fn configure_of(kb_file: &str) -> Command {
+        Command::Configure(crate::keymap::XkbConfig {
+            kb_file: kb_file.into(),
+            ..Default::default()
+        })
+    }
+
+    /// A configure's record and its answer are one typing-lock acquisition:
+    /// while the record is being written nothing else may take the lock,
+    /// so another configure cannot install between this one's record and
+    /// its install, and the shutdown gate cannot close between them — a
+    /// configure that recorded is never answered `err shutting down`.
+    #[test]
+    fn a_configure_records_and_answers_under_one_typing_lock() {
+        let (shared, custody, connection, scratch) = rig("record-lock");
+        let staging = stall_the_record(&scratch);
+        let (locked, reply) = std::thread::scope(|scope| {
+            let configure = scope.spawn(|| {
+                apply(&shared, &custody, &connection, configure_of("/nonexistent-osk/a.xkb"), 1)
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let locked = matches!(shared.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+            let gate = scope.spawn(|| shared.lock().unwrap().shutting_down = true);
+            std::thread::sleep(Duration::from_millis(100));
+            unstall(&staging);
+            let reply = configure.join().unwrap();
+            gate.join().unwrap();
+            (locked, reply)
+        });
+        assert!(locked, "the record is written under the typing lock");
+        assert!(
+            std::fs::symlink_metadata(scratch.join("user-keymap-source")).is_ok(),
+            "the configure recorded its source"
+        );
+        assert_eq!(
+            reply, "err cannot configure keymap",
+            "a configure that recorded is answered for its own keymap, never refused by the gate"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    /// The value the exit watchdog prints never waits on a record write:
+    /// a configure stuck in the filesystem holds no lock the watchdog needs.
+    #[test]
+    fn the_watchdog_value_never_waits_on_a_stalled_record() {
+        let (shared, custody, connection, scratch) = rig("record-watchdog");
+        let custody = std::sync::Arc::new(custody);
+        let staging = stall_the_record(&scratch);
+        let answered = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                apply(&shared, &custody, &connection, configure_of("/nonexistent-osk/a.xkb"), 1)
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            // Detached: a value that waits is the failure, and must not
+            // hold the suite up behind it.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let watchdog = std::sync::Arc::clone(&custody);
+            std::thread::spawn(move || {
+                let _ = tx.send(watchdog.shutdown_value());
+            });
+            let answered = rx.recv_timeout(Duration::from_secs(1));
+            unstall(&staging);
+            answered
+        });
+        assert_eq!(answered, Ok(String::new()), "nothing recorded yet, and no wait");
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    /// decisions §3, through the socket's configure branch: a configure for
+    /// the keymap already installed compiles nothing, keeps the generation
+    /// and only moves the group.
+    #[test]
+    fn an_identical_socket_configure_compiles_nothing_and_keeps_the_generation() {
+        let (shared, custody, connection, scratch) = rig("same-keymap");
+        let config = crate::keymap::XkbConfig {
+            layouts: "us,ua".into(),
+            ..Default::default()
+        };
+        {
+            let mut state = shared.lock().unwrap();
+            state.installed = InstalledKeymap::compile(&config, None);
+            state.caps_gen = 1;
+        }
+        let regrouped = crate::keymap::XkbConfig {
+            group: 1,
+            ..config.clone()
+        };
+        let before = crate::keymap::xkb_compiles();
+        assert_eq!(
+            apply(&shared, &custody, &connection, Command::Configure(regrouped), 1),
+            "configured\t1"
+        );
+        assert_eq!(crate::keymap::xkb_compiles(), before, "an identical configure compiles nothing");
+        let state = shared.lock().unwrap();
+        assert_eq!(state.caps_gen, 1, "and keeps the generation");
+        assert_eq!(state.group, 1);
+        drop(state);
+        let _ = std::fs::remove_dir_all(scratch);
     }
 
     /// The installed keymap's group count is the authority for what a
@@ -478,9 +569,9 @@ mod tests {
         let count = |layouts: &str| {
             match parse(&format!("configure\tevdev\tpc105\t{layouts}\t\t\t\t0")) {
                 Some(Command::Configure(config)) => {
-                    let text = compile_keymap_with(&config, None)
-                        .expect("the fixture compiles");
-                    keycap_facts_for_groups(&text).len()
+                    InstalledKeymap::compile(&config, None)
+                        .expect("the fixture compiles")
+                        .groups
                 }
                 other => panic!("expected a configure, got {other:?}"),
             }
@@ -508,9 +599,10 @@ mod tests {
         assert_eq!(declared, 5, "the fixture must declare five");
         match parse("configure\tevdev\tpc105\tus,ru,ua,it,fr\t\t\t\t0") {
             Some(Command::Configure(config)) => {
-                let text = compile_keymap_with(&config, None)
+                let keymap = InstalledKeymap::compile(&config, None)
                     .expect("the five-layout declaration compiles");
-                assert_eq!(keycap_facts_for_groups(&text).len(), 4);
+                assert_eq!(keymap.groups, 4);
+                assert_eq!(keymap.caps_per_group.len(), 4);
             }
             other => panic!("expected a configure, got {other:?}"),
         }

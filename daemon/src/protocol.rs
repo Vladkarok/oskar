@@ -17,7 +17,7 @@
 //! verbs (`seat`, `switch`, `share`, `events`) answer `err unknown
 //! command`. That lets a v7 helper be installed under a v6 panel.
 
-use crate::keymap::{XkbConfig, MAX_SANE_KEYCODE};
+use crate::keymap::XkbConfig;
 
 /// The newest protocol this helper speaks. Bumped whenever the command set
 /// or a reply shape changes, so a plugin updated without reinstalling the
@@ -138,78 +138,8 @@ pub(crate) enum Command {
 /// keysym can resolve to — `xkb_keysym_to_utf8` never emits a C0 control other
 /// than the handful (Tab, Return, Escape) that no layout puts on a keycap —
 /// so the panel can split records and fields without an escape grammar.
-const CAPS_RECORD_SEP: char = '\u{001e}';
-const CAPS_FIELD_SEP: char = '\u{001f}';
-
-/// Resolves every named key's levels to text through libxkbcommon, one
-/// record string per GROUP of the keymap, so a group switch answers from
-/// storage with no recompile and no upload. Built once per keymap install,
-/// from the very text that was uploaded, so the facts and the typing share one
-/// compiled keymap.
-///
-/// Field grammar, one per level in level order: `t<text>` for a level whose
-/// symbols resolve to character text (concatenated when a level carries
-/// several symbols), `x<keysym>` for symbols that produce no character (a
-/// dead key, a media key), `n` for no symbol at all. Control characters are
-/// dropped from resolved text — they are not drawable, and a Linefeed keysym
-/// must not inject a newline into a one-line protocol — with a level left
-/// with nothing drawable reported as the textless kind it then is.
-pub(crate) fn keycap_facts_for_groups(keymap: &str) -> Vec<String> {
-    use xkbcommon::xkb;
-
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-    let Some(compiled) = xkb::Keymap::new_from_string(
-        &context,
-        keymap.to_string(),
-        xkb::KEYMAP_FORMAT_TEXT_V1,
-        xkb::KEYMAP_COMPILE_NO_FLAGS,
-    ) else {
-        return Vec::new();
-    };
-    let groups = compiled.num_layouts();
-    let mut per_group = vec![String::new(); groups as usize];
-
-    // The span walk is bounded only because the compile gates refuse any map
-    // with max_keycode above MAX_SANE_KEYCODE. A text-level named-keys walk is
-    // not an alternative: include-based keymaps carry no declarations to read.
-    debug_assert!(compiled.max_keycode().raw() <= MAX_SANE_KEYCODE);
-    for raw in compiled.min_keycode().raw()..=compiled.max_keycode().raw() {
-        let code = xkb::Keycode::from(raw);
-        let Some(name) = compiled.key_get_name(code) else {
-            continue;
-        };
-        for group in 0..groups {
-            let levels = compiled.num_levels_for_key(code, group);
-            let mut record = String::from(name);
-            for level in 0..levels {
-                let syms = compiled.key_get_syms_by_level(code, group, level);
-                record.push(CAPS_FIELD_SEP);
-                if syms.is_empty() {
-                    record.push('n');
-                    continue;
-                }
-                let mut text = String::new();
-                for sym in syms {
-                    text.extend(xkb::keysym_to_utf8(*sym).chars().filter(|c| {
-                        !c.is_control() && *c != CAPS_FIELD_SEP && *c != CAPS_RECORD_SEP
-                    }));
-                }
-                if text.is_empty() {
-                    record.push('x');
-                    record.push_str(&xkb::keysym_get_name(syms[0]));
-                } else {
-                    record.push('t');
-                    record.push_str(&text);
-                }
-            }
-            if record.contains(CAPS_FIELD_SEP) {
-                per_group[group as usize].push_str(&record);
-                per_group[group as usize].push(CAPS_RECORD_SEP);
-            }
-        }
-    }
-    per_group
-}
+pub(crate) const CAPS_RECORD_SEP: char = '\u{001e}';
+pub(crate) const CAPS_FIELD_SEP: char = '\u{001f}';
 
 /// Builds one `caps` reply line: the generation the facts were computed from,
 /// the group they describe, and the requested positions' records in the order
@@ -429,88 +359,14 @@ mod tests {
         assert!(parse("group 1 2").is_none());
     }
 
-    /// Pulls one position's tab-style fields (`CAPS_FIELD_SEP`-separated) out
-    /// of a per-group facts string, so the tag assertions below read like the
-    /// protocol they pin.
-    fn record_fields<'a>(facts: &'a [String], group: usize, name: &str) -> Vec<&'a str> {
-        facts[group]
-            .split(CAPS_RECORD_SEP)
-            .find(|record| record.split(CAPS_FIELD_SEP).next() == Some(name))
-            .map(|record| record.split(CAPS_FIELD_SEP).collect())
-            .unwrap_or_default()
-    }
-
-    #[test]
-    fn keycap_facts_resolve_text_for_every_group_of_the_installed_keymap() {
-        // The same compiled keymap that types answers for its caps, per
-        // group, with the real characters. Group 0 of us,ua
-        // is Latin; group 1 is the Ukrainian alphabet on the same positions.
-        let text = compile_keymap(&XkbConfig {
-            layouts: "us,ua".into(),
-            ..XkbConfig::default()
-        })
-        .expect("us,ua should compile");
-        let facts = keycap_facts_for_groups(&text);
-        assert_eq!(facts.len(), 2);
-
-        assert_eq!(record_fields(&facts, 0, "AD01"), ["AD01", "tq", "tQ"]);
-        // Group 1 is four-level: ua carries the Serbian ј/Ј on the AltGr
-        // levels of the same position, and the facts answer every level the
-        // keymap defines, not just the two the main page draws.
-        assert_eq!(
-            record_fields(&facts, 1, "AD01"),
-            ["AD01", "tй", "tЙ", "tј", "tЈ"]
-        );
-        // The number row: shifted and unshifted, same across these groups,
-        // plus four levels carrying the reserved block's first catalogue
-        // slot. Levels one to four are `us`'s own; five to eight the helper's.
-        assert_eq!(
-            record_fields(&facts, 0, "AE01"),
-            ["AE01", "t1", "t!", "t1", "t!", "t!", "t1", "t@", "t2"]
-        );
-        // A modifier position answers too — its keysyms are real, they just
-        // produce no character (the `x` kind).
-        let shift = record_fields(&facts, 0, "LFSH");
-        assert_eq!(shift[0], "LFSH");
-        assert!(shift[1..].iter().all(|f| f.starts_with('x')), "{shift:?}");
-    }
-
-    #[test]
-    fn a_textless_keysym_and_a_missing_level_are_reported_honestly() {
-        // The three unavailable shapes the panel must tell apart: real text,
-        // a symbol that produces no character (dead_acute, Linefeed — whose
-        // resolved control character is dropped rather than injected into the
-        // one-line protocol), and no symbol at all. A FOUR_LEVEL type keeps
-        // the level count at four so NoSymbol lands on its own level.
-        let keymap = "xkb_keymap {\n\
-            xkb_keycodes { include \"evdev\" };\n\
-            xkb_types { include \"basic+extra\" };\n\
-            xkb_compat { include \"basic\" };\n\
-            xkb_symbols {\n\
-                include \"pc+us\"\n\
-                key <AD01> { type[Group1] = \"FOUR_LEVEL\", [ a, A, dead_acute, NoSymbol ] };\n\
-                key <AC01> { type[Group1] = \"FOUR_LEVEL\", [ z, Z, Linefeed, NoSymbol ] };\n\
-            };\n\
-        };";
-        let facts = keycap_facts_for_groups(keymap);
-        assert_eq!(
-            record_fields(&facts, 0, "AD01"),
-            ["AD01", "ta", "tA", "xdead_acute", "n"]
-        );
-        assert_eq!(
-            record_fields(&facts, 0, "AC01"),
-            ["AC01", "tz", "tZ", "xLinefeed", "n"]
-        );
-    }
-
     #[test]
     fn a_caps_reply_echoes_generation_and_group_and_answers_the_positions_asked() {
-        let text = compile_keymap(&XkbConfig {
+        let facts = compile_keymap(&XkbConfig {
             layouts: "us,ua".into(),
             ..XkbConfig::default()
         })
-        .expect("us,ua should compile");
-        let facts = keycap_facts_for_groups(&text);
+        .expect("us,ua should compile")
+        .caps_per_group;
 
         // Requested positions answer in request order. The header is tab
         // separated like every other reply; 0x1F begins at the levels.
