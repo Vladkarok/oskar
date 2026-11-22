@@ -49,8 +49,14 @@ done
 if [[ -n "$qmltestrunner" ]]; then
   echo "== colour-field typing (Qt Quick Test)"
   "$qmltestrunner" -input "$root/tests/quick/colour-field-typing.qml" || status=1
+  # The header glyph chips on a real MouseArea: one activation per
+  # gesture, the hit growth, the tooltip's hover gate and hold arm. The
+  # stubs stand in for the shell's PanelToolTip, which needs Quickshell.
+  echo "== header chrome chip (Qt Quick Test)"
+  "$qmltestrunner" -import "$root/tests/quick/stubs" \
+    -input "$root/tests/quick/chrome-chip.qml" || status=1
 else
-  echo "qmltestrunner not found; skipping the colour-field typing test (install qt6-declarative)" >&2
+  echo "qmltestrunner not found; skipping the Qt Quick tests (install qt6-declarative)" >&2
   status=1
 fi
 

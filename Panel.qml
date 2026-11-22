@@ -2134,34 +2134,13 @@ Item {
                         font.bold: true  // heading
                     }
 
-                    MouseArea {
+                    ChromeChip {
                         id: gearArea
-                        anchors { fill: parent }
-                        // The touch target grows invisibly in
-                        // the touch profile (negative margins; the drawn
-                        // chip never moves), and the press reports its
-                        // source so auto can learn touch. In mouse the
-                        // growth is exactly zero — byte-today.
-                        anchors.leftMargin: -root.chromeHitGrow30.left
-                        anchors.rightMargin: -root.chromeHitGrow30.right
-                        anchors.topMargin: -root.chromeHitGrow30.up
-                        anchors.bottomMargin: -root.chromeHitGrow30.down
-                        hoverEnabled: true
-                        // The touch answer for glyph-only chrome: a
-                        // touch-and-hold names
-                        // the glyph the hover otherwise would, and the release
-                        // still acts — help-then-action, one gesture, the
-                        // click never suppressed.
-                        // The hold flag is UNCONDITIONAL and the action
-                        // rides release-or-click deduped: on Qt 6.11.2 clicked is
-                        // suppressed after an accepted pressAndHold —
-                        // so a hold's release must act itself, inside
-                        // the cap; and the flag may not depend on the
-                        // profile, or a long MOUSE press would lose the
-                        // click to the same suppression.
-                        property bool touchHeld: false
-                        function act(mouse) {
-                            root.observePointerSource(mouse.source)
+                        text: UiStrings.tr("tooltip.settings", root.uiLang)
+                        grow: root.chromeHitGrow30
+                        hoverShows: root.inputAfford.tooltipHoverShows
+                        onActivated: function (source) {
+                            root.observePointerSource(source)
                             // The page and the card are mutually exclusive
                             // leftover-centre surfaces (toggleEmojiPage's
                             // rule); the gear restores the card.
@@ -2174,27 +2153,6 @@ Item {
                                 settingsLayerHost.openPopover()
                             }
                         }
-                        onPressAndHold: touchHeld = true
-                        onReleased: function (mouse) {
-                            if (touchHeld
-                                    && mouse.x >= 0 && mouse.x <= width
-                                    && mouse.y >= 0 && mouse.y <= height)
-                                act(mouse)
-                            touchHeld = false
-                        }
-                        onCanceled: touchHeld = false
-                        Accessible.role: Accessible.Button
-                        Accessible.name: UiStrings.tr("tooltip.settings", root.uiLang)
-                        onClicked: function (mouse) { act(mouse) }
-                    }
-                    HoverTooltip {
-                        text: UiStrings.tr("tooltip.settings", root.uiLang)
-                        // Hover names the glyph in MOUSE only — in touch
-                        // the answer is the hold above: a possibly-synthesized
-                        // hover never shows one.
-                        hovered: gearArea.containsMouse
-                            && root.inputAfford.tooltipHoverShows
-                        held: gearArea.touchHeld
                     }
                 }
 
@@ -2383,44 +2341,15 @@ Item {
                         font.pixelSize: tokens.fontBodySmall
                     }
 
-                    MouseArea {
+                    ChromeChip {
                         id: dismissHit
-                        anchors { fill: parent }
-                        // Growth + observation + the glyph
-                        // chrome's touch-and-hold tooltip, the gear's own
-                        // rule.
-                        anchors.leftMargin: -root.chromeHitGrow30.left
-                        anchors.rightMargin: -root.chromeHitGrow30.right
-                        anchors.topMargin: -root.chromeHitGrow30.up
-                        anchors.bottomMargin: -root.chromeHitGrow30.down
-                        hoverEnabled: true
-                        // The gear site's dedupe rule: the hold flag
-                        // unconditional, the action on release-inside or
-                        // click (Qt suppresses clicked after an accepted
-                        // hold).
-                        property bool touchHeld: false
-                        function act(mouse) {
-                            root.observePointerSource(mouse.source)
+                        text: UiStrings.tr("tooltip.closeKeyboard", root.uiLang)
+                        grow: root.chromeHitGrow30
+                        hoverShows: root.inputAfford.tooltipHoverShows
+                        onActivated: function (source) {
+                            root.observePointerSource(source)
                             root.close()  // dismiss
                         }
-                        onPressAndHold: touchHeld = true
-                        onReleased: function (mouse) {
-                            if (touchHeld
-                                    && mouse.x >= 0 && mouse.x <= width
-                                    && mouse.y >= 0 && mouse.y <= height)
-                                act(mouse)
-                            touchHeld = false
-                        }
-                        onCanceled: touchHeld = false
-                        Accessible.role: Accessible.Button
-                        Accessible.name: UiStrings.tr("tooltip.closeKeyboard", root.uiLang)
-                        onClicked: function (mouse) { act(mouse) }
-                    }
-                    HoverTooltip {
-                        text: UiStrings.tr("tooltip.closeKeyboard", root.uiLang)
-                        hovered: dismissHit.containsMouse
-                            && root.inputAfford.tooltipHoverShows
-                        held: dismissHit.touchHeld
                     }
                 }
             }
