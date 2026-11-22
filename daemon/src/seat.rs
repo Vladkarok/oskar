@@ -668,6 +668,10 @@ pub(crate) mod fake {
         delay: ByCall,
         stop_after: Option<usize>,
         calls: Mutex<Vec<Call>>,
+        /// When each call was answered, in call order.
+        answered: Mutex<Vec<Instant>>,
+        /// When the compositor is done serving what it was asked last.
+        busy_until: Mutex<Option<Instant>>,
         gate: Mutex<()>,
     }
 
@@ -682,6 +686,8 @@ pub(crate) mod fake {
                 delay: Box::new(|_, _| Duration::ZERO),
                 stop_after: None,
                 calls: Mutex::new(Vec::new()),
+                answered: Mutex::new(Vec::new()),
+                busy_until: Mutex::new(None),
                 gate: Mutex::new(()),
             }
         }
@@ -706,8 +712,10 @@ pub(crate) mod fake {
             self
         }
 
-        /// The call at each index (counted from zero) takes `delay` before
-        /// it answers; one that answers past its deadline is `TimedOut`.
+        /// The call at each index (counted from zero) takes `delay` to
+        /// serve. Calls are served one at a time, each after the one before
+        /// it is through; a caller whose deadline passes first is answered
+        /// `TimedOut` then, while the compositor goes on serving.
         pub(crate) fn delaying(
             mut self,
             delay: impl Fn(usize, &Call) -> Duration + Send + Sync + 'static,
@@ -737,6 +745,11 @@ pub(crate) mod fake {
             self.calls.lock().unwrap().clone()
         }
 
+        /// When each call was answered to its caller, in call order.
+        pub(crate) fn answered(&self) -> Vec<Instant> {
+            self.answered.lock().unwrap().clone()
+        }
+
         /// Every value written, in order, whether or not it was applied.
         pub(crate) fn writes(&self) -> Vec<String> {
             self.calls()
@@ -748,14 +761,24 @@ pub(crate) mod fake {
                 .collect()
         }
 
-        /// Records `call` and waits out its delay.
-        fn answer_after(&self, call: Call) {
-            let index = {
-                let mut calls = self.calls.lock().unwrap();
-                calls.push(call.clone());
-                calls.len() - 1
+        /// Queues `call` behind whatever the compositor is still serving,
+        /// records it, and waits until it is served or `deadline` passes,
+        /// whichever is first.
+        fn answer_after(&self, call: Call, deadline: Instant) {
+            let done = {
+                let mut busy = self.busy_until.lock().unwrap();
+                let start = busy.map_or_else(Instant::now, |until| until.max(Instant::now()));
+                let index = {
+                    let mut calls = self.calls.lock().unwrap();
+                    calls.push(call.clone());
+                    calls.len() - 1
+                };
+                let done = start + (self.delay)(index, &call);
+                *busy = Some(done);
+                done
             };
-            std::thread::sleep((self.delay)(index, &call));
+            std::thread::sleep(done.min(deadline).saturating_duration_since(Instant::now()));
+            self.answered.lock().unwrap().push(Instant::now());
         }
     }
 
@@ -765,7 +788,7 @@ pub(crate) mod fake {
         }
 
         fn kb_file(&self, deadline: Instant) -> Result<String, SeatError> {
-            self.answer_after(Call::Read);
+            self.answer_after(Call::Read, deadline);
             if Instant::now() >= deadline {
                 return Err(SeatError::TimedOut);
             }
@@ -786,7 +809,7 @@ pub(crate) mod fake {
         /// The write lands even when its answer comes too late, as a
         /// compositor's does.
         fn write_kb_file(&self, value: &str, deadline: Instant) -> Result<(), SeatError> {
-            self.answer_after(Call::Write(value.to_string()));
+            self.answer_after(Call::Write(value.to_string()), deadline);
             let applied = match (self.answer)(value) {
                 Some(Answer::Refuse(why)) => Err(SeatError::Refused(why.to_string())),
                 Some(Answer::Drop) => {

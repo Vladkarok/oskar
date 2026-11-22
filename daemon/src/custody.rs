@@ -835,11 +835,15 @@ mod tests {
         assert_eq!(seat.held(), CUSTOM);
         assert_eq!(seat.writes(), ["", ours.as_str(), CUSTOM]);
 
-        // The put-back refused too: the share's own error is the answer.
-        let seat = ScriptedSeat::holding(CUSTOM).answering(|_| Some(Answer::Refuse("error: no")));
+        // The put-back refused too: the share's own error is the answer,
+        // never the put-back's.
+        let target = ours.clone();
+        let seat = ScriptedSeat::holding(CUSTOM).answering(move |value| {
+            Some(Answer::Refuse(if value == target { "error: share" } else { "error: put-back" }))
+        });
         assert_eq!(
             share(&seat, &custody, Some(&ours)),
-            Err(SeatError::Refused("error: no".into()))
+            Err(SeatError::Refused("error: share".into()))
         );
         assert_eq!(seat.writes(), [ours.as_str(), CUSTOM]);
         assert!(gate_is_free(&seat));
@@ -894,6 +898,12 @@ mod tests {
         assert_eq!(share(&seat, &custody, Some(&ours)), Err(SeatError::NotRestorable));
         assert_eq!(seat.held(), "keymaps/mine.xkb");
         assert_eq!(seat.calls(), [Call::Read]);
+        // The panel matches this reply literally.
+        let seat = ScriptedSeat::holding("keymaps/mine.xkb");
+        assert_eq!(
+            crate::seat::share_reply(Some(&seat), &custody, Some(&ours), &|| false),
+            "err user keymap not restorable"
+        );
 
         let seat = ScriptedSeat::holding("keymaps/mine.xkb")
             .answering(|value| (value == "/x").then_some(Answer::Drop));
@@ -989,6 +999,34 @@ mod tests {
             Call::Write(CUSTOM.into()),
             Call::Read,
         ]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A compositor serves one request at a time, and a request timed out
+    /// on the helper's side is still being served: the put-back's write
+    /// queues behind the stuck read-back, lands once it is through, and
+    /// the user's value is what the compositor holds afterwards.
+    #[test]
+    fn the_put_back_queues_behind_a_read_the_compositor_is_still_serving() {
+        let (custody, dir) = scratch("share-queue", None);
+        let ours = published(&custody);
+        let short = Duration::from_millis(300);
+        let hang = Duration::from_millis(1000);
+        let seat = ScriptedSeat::holding(CUSTOM)
+            .delaying(move |index, _| if index == 2 { hang } else { Duration::ZERO });
+        let started = Instant::now();
+        assert_eq!(
+            custody.share(&seat, Some(&ours), started + short, &|| false),
+            Err(SeatError::TimedOut)
+        );
+        assert_eq!(seat.held(), CUSTOM);
+        assert_eq!(seat.writes(), [ours.as_str(), CUSTOM]);
+        let answered = seat.answered();
+        assert!(
+            answered[2] - started < hang - Duration::from_millis(200),
+            "the read-back answers at the share's deadline, not when the compositor is done"
+        );
+        assert!(answered[3] - started >= hang, "the put-back waited behind the stuck read");
         let _ = std::fs::remove_dir_all(dir);
     }
 
