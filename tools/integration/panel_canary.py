@@ -52,7 +52,7 @@ OURS = re.compile(
     r"|Settings\w*|EmojiPage|EmojiCatalog|LanguageControl|HoldColumn"
     r"|LayoutDevices|ModifierReducer|KeyboardSession|ClipboardPaste|Config|HelperReplies"
     r"|TextGlyphs|UiStrings|ShareQueue|SocketWatch|SettleGuard|SeatMotion|Dwell|GapsNudge"
-    r"|InputProfile|SettingsPlacement|ReadLane|BoundedRead)\.(qml|js)")
+    r"|InputProfile|SettingsPlacement|Placement|ReadLane|BoundedRead)\.(qml|js)")
 OURS_LINE = re.compile(r"oskar")
 GRANDFATHERED = "Cannot anchor to an item that isn't a parent or sibling"
 FALLBACK = "keycap fallback"

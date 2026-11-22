@@ -580,25 +580,6 @@ function parsePoint(value) {
     return { x: value.x, y: value.y }
 }
 
-// The deterministic floating anchor. The saved
-// placement is the card centre in output-local coordinates, and restoring
-// derives the top-left from it, clamped only enough to keep the complete card
-// on its output. An unchanged centre, card and output therefore restore to
-// the exact same top-left every time; a changed preset or output moves the
-// card by no more than the clamp demands, instead of the jump a saved
-// top-left produces near an edge. A card larger than its output pins to the
-// top-left corner rather than inverting the clamp.
-function floatingAnchor(center, cardWidth, cardHeight, outputWidth, outputHeight) {
-    var x = center.x - cardWidth / 2
-    var y = center.y - cardHeight / 2
-    var maxX = Math.max(0, outputWidth - cardWidth)
-    var maxY = Math.max(0, outputHeight - cardHeight)
-    return {
-        x: Math.min(Math.max(x, 0), maxX),
-        y: Math.min(Math.max(y, 0), maxY)
-    }
-}
-
 function parseState(text) {
     var parsed = parseObject(text, "state")
     if (parsed.error) return parsed

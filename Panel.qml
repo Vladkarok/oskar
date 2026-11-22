@@ -12,7 +12,7 @@ import "Config.js" as ConfigFile
 import "EmojiPage.js" as EmojiGrid
 import "InputProfile.js" as InputProfile
 import "LanguageControl.js" as LanguageControl
-import "SettingsPlacement.js" as SettingsPlacement
+import "Placement.js" as Placement
 import "UiStrings.js" as UiStrings
 import "HintLine.js" as HintLine
 import "ReadLane.js" as ReadLane
@@ -417,7 +417,7 @@ Item {
     // window's height binding follows the keyboard and the compositor
     // moves the top edge, never the bottom (see the PanelWindow below).
     // Floating keeps the card CENTRE: the top-left is rederived from the
-    // saved centre by ConfigFile.floatingAnchor, which clamps only enough
+    // saved centre by Placement.placeCard, which clamps only enough
     // to keep the complete card on its output. The chips live in the
     // settings popover, which stays open through a choice — a settings
     // surface is dismissed, not spent, by using it —
@@ -1047,134 +1047,93 @@ Item {
         return null
     }
 
-    function clamp(value, low, high) {
-        if (high < low) return low
-        return Math.max(low, Math.min(high, value))
-    }
-
-    // Floating position is stored as the card centre local to whatever output
-    // the panel is on, not in
-    // compositor coordinates: the panel follows the pointer's monitor at
-    // open, so a global position would put it half off a differently-sized
-    // second screen. The top-left is rederived and re-clamped on every
-    // application, because the output, the preset or the theme may all have
-    // changed since the centre was written; an unchanged triple restores the
-    // exact same top-left, and a changed one moves the card no further than
-    // staying fully on the output demands.
+    // Where the card and the emoji page sit is one pure decision
+    // (Placement.js): every trigger below gathers the same facts and
+    // writes back what it answers, so the clamp, the drag guard and the
+    // re-clamp before a save hold on every path. A null answer leaves the
+    // surface where it is.
     function applyFloatingPosition() {
-        if (root.mode !== "floating") return
-        if (!root.floatingCenter) return
-        // A held drag owns the placement. The re-derivations below all fire
-        // from paths that can land mid-drag — a watched-config reload
-        // changing the preset (applyEffectiveSettings), an output or theme
-        // change, the card's own settle handlers — and any of them snapping
-        // the card out of the hand would fight the pointer. The release
-        // records wherever the hand left it (rememberFloatingPosition), and
-        // later resizes re-anchor from that.
-        if (dragArea.drag.active) return
-        if (panel.width <= 0 || panel.height <= 0) return
-        var topLeft = ConfigFile.floatingAnchor(root.floatingCenter,
-            card.width, card.height, panel.width, panel.height)
+        var topLeft = Placement.placeCard({
+            mode: root.mode,
+            center: root.floatingCenter,
+            dragging: dragArea.drag.active,
+            card: { w: card.width, h: card.height },
+            output: { w: panel.width, h: panel.height }
+        })
+        if (!topLeft) return
         card.x = topLeft.x
         card.y = topLeft.y
     }
 
-    // A press on the bar that moved nothing is still a release, and every save
-    // is a blocking atomic write — so only a centre that actually changed is
-    // written back. The centre is what gets saved: storing the
-    // dragged top-left instead would restore a card dragged near an edge
-    // to a different visible spot whenever the
-    // preset or the output changed between save and restore.
     function rememberFloatingPosition() {
-        var center = { x: card.x + card.width / 2, y: card.y + card.height / 2 }
-        var previous = root.floatingCenter
-        if (previous && previous.x === center.x && previous.y === center.y) return
-        root.floatingCenter = center
+        var step = Placement.saveCard({
+            card: { x: card.x, y: card.y, w: card.width, h: card.height },
+            saved: root.floatingCenter
+        })
+        if (!step.save) return
+        root.floatingCenter = step.center
         root.geometryState = root.mergedGeometryState(
             { center: root.floatingCenter })
         root.saveState()
     }
 
-    // A drag can end with the pointer over a different output: the card itself
-    // stops at the edge of its own surface (layer-shell gives us one output at
-    // a time), but the pointer keeps going. Ending there hands the panel to
-    // that output and drops the card under the pointer, which is what "drag it
-    // to the other monitor" has to mean here.
+    // A drag can end with the pointer over a different output; ending
+    // there hands the panel to that output and drops the card under the
+    // pointer (Placement.handOffCard), which is what "drag it to the other
+    // monitor" has to mean here.
     function finishDrag() {
         if (root.mode !== "floating") return
         root.moveToPointerScreen(function (pointer, pointerScreen) {
             if (pointerScreen && pointerScreen !== panel.screen) {
                 panel.screen = pointerScreen
-                card.x = root.clamp(pointer.x - pointerScreen.x - card.width / 2,
-                    0, Math.max(0, pointerScreen.width - card.width))
-                card.y = root.clamp(card.y, 0, Math.max(0, pointerScreen.height - card.height))
+                var topLeft = Placement.handOffCard(pointer,
+                    { x: pointerScreen.x, y: pointerScreen.y,
+                      w: pointerScreen.width, h: pointerScreen.height },
+                    { x: card.x, y: card.y, w: card.width, h: card.height })
+                card.x = topLeft.x
+                card.y = topLeft.y
             }
             root.rememberFloatingPosition()
         })
     }
 
-    // ---- the emoji page's placement (the emoji-drag ticket) ----
+    // ---- the emoji page's placement ----
     //
     // The page's x/y are applied here, never bound: a strip drag writes
     // them directly and would destroy any binding (the card's own
-    // lesson), so every placement path re-derives from the same rule —
-    // with the drag on and a remembered centre, the top-left comes from
-    // that CENTRE clamped into the CURRENT overlay (SettingsPlacement's
-    // deterministic anchor, the floating card's rule in this window's
-    // vocabulary); anything else — the setting off, no centre yet, a
-    // degenerate restore — is exactly today's computed leftover centre.
-    // A held page-drag owns the placement, exactly as applyFloating
-    // Position stands down for a held card drag.
-    function applyEmojiPosition() {
-        if (!root.emojiOpen) return
-        if (emojiPage.dragActive) return
-        var size = { w: emojiPage.width, h: emojiPage.height }
-        var place = null
-        if (root.emojiDrag && root.emojiCenter)
-            place = SettingsPlacement.centreRestore(root.emojiCenter, size,
-                settingsLayerHost.overlayBox)
-        if (!place) place = settingsLayerHost.emojiPlace
-        emojiPage.x = place.x
-        emojiPage.y = place.y
-    }
-
-    // Where a free page-drag lands is remembered as the page's CENTRE —
-    // the card's own rule: a centre restores honestly against a changed
-    // page size or output, a remembered top-left near an edge did not.
-    // The write path is every geometry field's (mergedGeometryState,
-    // then one atomic save), and a press that moved nothing writes
-    // nothing. No cross-output hand-off here: the page rides the
+    // lesson). No cross-output hand-off for the page: it rides the
     // settings layer, one output at a time, and the release keeps
     // whatever the clamp left in this one.
+    function applyEmojiPosition() {
+        var topLeft = Placement.placePage({
+            open: root.emojiOpen,
+            dragging: emojiPage.dragActive,
+            dragEnabled: root.emojiDrag,
+            center: root.emojiCenter,
+            page: { w: emojiPage.width, h: emojiPage.height },
+            overlay: settingsLayerHost.overlayBox,
+            computed: settingsLayerHost.emojiPlace
+        })
+        if (!topLeft) return
+        emojiPage.x = topLeft.x
+        emojiPage.y = topLeft.y
+    }
+
     function rememberEmojiPosition() {
-        // Re-clamp BEFORE saving: the drag
-        // axis bounds apply on pointer moves, so a geometry change that
-        // lands while the pointer stands still mid-drag can leave the
-        // page overhanging — release would then remember an off-visible
-        // centre and leave the page parked there until the next open.
-        // The write-back heals this release and the saved centre alike.
-        // Null-guarded: a degenerate or absent bounds
-        // skips the clamp and still saves — the next open re-clamps
-        // through centreRestore against whatever the visible area is
-        // by then.
-        var topLeft = SettingsPlacement.clampedTopLeft(
-            { x: emojiPage.x, y: emojiPage.y },
-            { w: emojiPage.width, h: emojiPage.height },
-            emojiPage.dragBounds || { x: 0, y: 0,
-                w: settingsLayer.width, h: settingsLayer.height })
-        if (topLeft && (topLeft.x !== emojiPage.x
-                || topLeft.y !== emojiPage.y)) {
-            emojiPage.x = topLeft.x
-            emojiPage.y = topLeft.y
+        var step = Placement.savePage({
+            page: { x: emojiPage.x, y: emojiPage.y,
+                    w: emojiPage.width, h: emojiPage.height },
+            bounds: emojiPage.dragBounds || { x: 0, y: 0,
+                w: settingsLayer.width, h: settingsLayer.height },
+            saved: root.emojiCenter
+        })
+        if (step.topLeft) {
+            emojiPage.x = step.topLeft.x
+            emojiPage.y = step.topLeft.y
         }
-        var center = {
-            x: emojiPage.x + emojiPage.width / 2,
-            y: emojiPage.y + emojiPage.height / 2
-        }
-        var previous = root.emojiCenter
-        if (previous && previous.x === center.x && previous.y === center.y) return
+        if (!step.save) return
         root.geometryState = root.mergedGeometryState(
-            { emojiCenter: center })
+            { emojiCenter: step.center })
         root.saveState()
     }
 
@@ -1927,8 +1886,8 @@ Item {
             // off its output edge. Idempotent for an unchanged centre, and a
             // no-op while a drag is held: whatever resizes the card
             // mid-drag — an external config reload, not just the chooser —
-            // must not steal the placement from the hand (the guard in
-            // applyFloatingPosition).
+            // must not steal the placement from the hand (Placement.placeCard's
+            // drag guard).
             onXChanged: { root.applyFloatingPosition(); root.applyEmojiPosition() }
             onYChanged: { root.applyFloatingPosition(); root.applyEmojiPosition() }
             onWidthChanged: { root.applyFloatingPosition(); root.applyEmojiPosition() }
