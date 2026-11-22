@@ -279,8 +279,9 @@ Item {
     property var layoutCodes: ["us"]
     // The seat as the panel sees it (SeatFollow.js): the settle guard, who
     // moved, the seat request coalescer, the inventory, the anchor, the
-    // switch set and the followed group. Written only by running the
-    // programs SeatFollow and HelperReplies return (runReplyActions); the
+    // switch set and the followed group. Written by running the programs
+    // SeatFollow and HelperReplies return (runReplyActions), and once at
+    // startup, where Component.onCompleted seeds the remembered anchor; the
     // properties below project it for the bindings and the lab legs.
     property var follow: SeatFollow.initial()
     // The active GROUP index, taken from the compositor's own

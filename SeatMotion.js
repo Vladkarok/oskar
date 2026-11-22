@@ -16,7 +16,7 @@
 // follows the quiet judges it (LayoutDevices.loneMover) against the reading
 // from before it moved.
 //
-// Pure: HelperReplies owns the state (its `seatMotion` field), the clock is
+// Pure: the state is the `motion` field of SeatFollow's record, the clock is
 // passed in, and the keyboard's only part is the timer tick that asks for
 // the confirming reading at the time `event` names.
 

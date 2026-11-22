@@ -85,8 +85,8 @@ function saveCard(facts) {
 // A drag can end with the pointer over a different output: the card stops
 // at the edge of its own surface (layer-shell gives one output at a
 // time), but the pointer keeps going. Ending there drops the card under
-// the pointer on that output, clamped onto it; the card's height on the
-// old output is kept, clamped.
+// the pointer on that output, clamped onto it; the card's vertical
+// position on the old output is kept, clamped.
 //
 // pointer is global; screen is the new output {x, y, w, h}; card is the
 // card's rect on the old output.

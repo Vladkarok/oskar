@@ -8,8 +8,10 @@ import "UiStrings.js" as UiStrings
 // reset and write rules (Config.js owns each rule; this object only
 // applies them to the live map). It never writes a file: a change asks
 // for a commit (commitRequested), and the panel publishes the next map,
-// re-applies and saves — so the health guard, the follow-theme hold and
-// the save stay in one place on the panel side. The resolved colours come
+// re-applies and saves — so the follow-theme hold and the save stay in one
+// place on the panel side. Every writer here stands down while the
+// configuration is malformed (`healthy`); the panel's save keeps its own
+// refusal to write over malformed text. The resolved colours come
 // in from the keyboard's Theme facade, which holds the overrides as its
 // top precedence tier.
 QtObject {
