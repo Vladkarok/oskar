@@ -204,6 +204,7 @@ import Quickshell.Io
 import QtQuick
 import qs.Commons
 import "file:__TREE__" as Plugin
+import "file:__TREE__/CapPress.js" as CapPress
 
 PanelWindow {
     id: window
@@ -301,11 +302,16 @@ PanelWindow {
             case "hold": {
                 var item = delegateFor(parts[1])
                 if (!item) { log("no-cap " + parts[1]); break }
-                // The delegate's own press path: a cap that does not
-                // defer types at the press and leaves no hold pending.
+                // The defer decision on the live facts is a pure query, so
+                // a cap that does not defer sends nothing; one that does
+                // goes through the delegate's own press path.
+                if (!CapPress.defers(item.capData, testKb.capPressFacts())) {
+                    log("no-defer " + parts[1])
+                    break
+                }
                 testKb.capPressed(item.capData, item)
                 if (!testKb.capHoldPending) {
-                    log("no-defer " + parts[1])
+                    log("no-hold " + parts[1])
                     break
                 }
                 log("held " + parts[1])
