@@ -43,8 +43,10 @@ Item {
         || ((Quickshell.env("HOME") || "") + "/.local/state")) + "/oskar"
     readonly property string configPath: configDir + "/config.json"
     readonly property string statePath: stateDir + "/state.json"
-    readonly property var maintainedDefaults: ConfigFile.maintainerDefaults()
-    property var userOverrides: ({})
+    // Defaults, overrides, the effective values and the write rules live
+    // in the settings interface (SettingsFacade, below); these names are
+    // its live values under the panel's own vocabulary.
+    property alias userOverrides: settingsFacade.overrides
     // Reset-all's armed confirm must never outlive the overrides it was
     // armed against: whatever empties the map — the confirm chip, a per-row
     // reset, an external reload — disarms it here, so the widened confirm
@@ -55,8 +57,8 @@ Item {
         settingsLayerHost.syncColourRows()
     }
     property var geometryState: ConfigFile.stateDefaults()
-    property string configurationError: ""
-    property string stateError: ""
+    property alias configurationError: settingsFacade.configurationError
+    property alias stateError: settingsFacade.stateError
     // Whether config.json has been applied, and whether state.json has been
     // read (or found missing or malformed): until then the shipped
     // follow_theme and the empty state are not the user's word, and the
@@ -67,12 +69,6 @@ Item {
     // the mark/landed transitions) lives in PrivateSaves below; the panel
     // keeps only the hint line's own derivation.
     readonly property bool saveFailedNotice: saves.saveFailedPaths.length > 0
-    // Every control that writes the overrides file stands down while a
-    // malformed external edit is standing: the popover keeps showing the
-    // last valid runtime values and says so, and the bad file is never
-    // overwritten (saveOverrides refuses). The watched reload clears the
-    // error the moment the file is fixed; nothing is polled.
-    readonly property bool configHealthy: root.configurationError === ""
 
     // Geometry. Docked — the default, because it needs no positioning
     // decision from someone who just installed the plugin — reserves a
@@ -81,9 +77,9 @@ Item {
     // geometry state; `size_preset` is a user preference. They
     // intentionally persist to different files even though both affect the
     // floating card.
-    property string mode: maintainedDefaults.mode
+    property alias mode: settingsFacade.mode
     property var floatingCenter: null
-    property string sizePreset: maintainedDefaults.sizePreset
+    property alias sizePreset: settingsFacade.sizePreset
 
     // Size presets: chosen from a direct M/L/XL chooser, not a resize
     // handle. `medium` is the geometry the
@@ -91,10 +87,8 @@ Item {
     // go up, because the hit targets are already sized for touch at `medium`
     // and a smaller preset would trade that away. An unknown name in the
     // config file lands on `medium`, which is what the chips' label
-    // fallback in the settings popover already does below.
-    readonly property var sizePresetOrder: ["medium", "large", "x-large"]
+    // fallback in the settings popover already does.
     readonly property var sizePresetScales: ConfigFile.SIZE_PRESET_SCALES
-    readonly property var sizePresetLabels: ({ "medium": "M", "large": "L", "x-large": "XL" })
     readonly property real sizeScale: root.sizePresetScales[root.sizePreset] || 1.0
 
     // The custom editor's suggestions: up to four theme-derived
@@ -110,68 +104,31 @@ Item {
         muted: chromeTokens.muted
     })
 
-    // The colour now in force for each appearance field — override, or the
-    // resolved token when none — the one mapping the colour rows (through
-    // the popover) and the custom editor read. Function-formed consumers
-    // keep the first binding evaluation, in whatever order the engine runs
-    // it, from ever handing a row undefined.
-    // Real color properties so settings rows rebind when Custom Apply
-    // writes an override. A JS object map does not notify.
-    readonly property color effectiveKeyBackground: tokens.keyFill
-    readonly property color effectivePanelBackground: tokens.panelBackground
-    readonly property color effectiveTextColor: tokens.textColor
-    readonly property color effectiveAccentColor: tokens.accent
-    // The colour the border has, or would have while it is switched off:
-    // the row shows it dimmed rather than a transparent square.
-    readonly property color effectiveBorderColor: tokens.cardBorderColorSpec
-        && tokens.cardBorderColorSpec.color
-        ? tokens.cardBorderColorSpec.color : "transparent"
-    QtObject {
-        id: effectiveColors
-        readonly property color keyBackground: root.effectiveKeyBackground
-        readonly property color panelBackground: root.effectivePanelBackground
-        readonly property color textColor: root.effectiveTextColor
-        readonly property color accentColor: root.effectiveAccentColor
-        readonly property color borderColor: root.effectiveBorderColor
-    }
-    readonly property alias effectiveColorForField: effectiveColors
 
-    property bool emojiCloseAfterPick: maintainedDefaults.emojiCloseAfterPick
-    property string emojiPageSize: maintainedDefaults.emojiPageSize
+    property alias emojiCloseAfterPick: settingsFacade.emojiCloseAfterPick
+    property alias emojiPageSize: settingsFacade.emojiPageSize
     // The emoji page's free drag: off by default — off IS today's page,
     // computed leftover-centre placement and no affordance. Override, else
     // the maintained default, the same plain preference shape as the
     // picking pair above.
-    property bool emojiDrag: maintainedDefaults.emojiDrag
+    property alias emojiDrag: settingsFacade.emojiDrag
     // The Super cap's mark: the word by default, a chosen mark otherwise.
     // Override, else the maintained default — the same plain preference
     // shape as the mode and the emoji app.
-    property string superMark: maintainedDefaults.superMark
+    property alias superMark: settingsFacade.superMark
     // Dwell-to-type: off by default, the delay bounded by Dwell.js's
     // window and validated to the same bounds at the file. Override, else
     // the maintained default — the same plain preference shape as the mode
     // and the Super mark.
-    property bool dwellEnabled: maintainedDefaults.dwellEnabled
-    property int dwellDelayMs: maintainedDefaults.dwellDelayMs
+    property alias dwellEnabled: settingsFacade.dwellEnabled
+    property alias dwellDelayMs: settingsFacade.dwellDelayMs
     // The UI's language: "auto" follows the active layout, en/ru/uk/it pin
     // it, offered when the seat carries the layout. `uiLang` is the
     // resolved two-letter answer every tr() call site reads — override
     // over layout, English for anything we do not ship, the
     // searchPlaceholder rule generalised.
-    property string uiLanguage: maintainedDefaults.uiLanguage
-    // The seat's installed layout list, exposed for the popover's row
-    // (the offered languages mirror it).
-    readonly property var seatLayoutCodes: keyboard.layoutCodes
-    readonly property string uiLang: UiStrings.languageFor(
-        keyboard.activeLayoutCode, root.uiLanguage, keyboard.layoutCodes)
-    // What the LANGUAGE row shows selected: the override when it is
-    // representable on this seat, else Auto (a stale hand-edited value
-    // or a shrunk layout list leaves it inert, not lying).
-    readonly property string uiLanguageDisplay: {
-        var offered = UiStrings.languageChoices(keyboard.layoutCodes)
-        return offered.indexOf(root.uiLanguage) !== -1
-            ? root.uiLanguage : "auto"
-    }
+    property alias uiLanguage: settingsFacade.uiLanguage
+    readonly property string uiLang: settingsFacade.uiLang
     // The input profile: which pointer world the panel answers as. The
     // setting is auto/mouse/touch; the OBSERVATION is monotonic PER SUMMON
     // — the first synthesized (touch/pen) mouse event any panel surface
@@ -183,7 +140,7 @@ Item {
     // deliberate switch). The resolution and everything it switches is
     // InputProfile.js's pure table (tests/input-profile.qml); this is the
     // one fact only the live panel can hold.
-    property string inputProfile: maintainedDefaults.inputProfile
+    property alias inputProfile: settingsFacade.inputProfile
     property bool touchObserved: false
     readonly property string effectiveInputProfile: InputProfile.resolve(
         root.inputProfile, root.touchObserved, root.dwellEnabled)
@@ -227,18 +184,8 @@ Item {
     // then OnDemand so the main OSK types into it.
     // The keyboard panel itself stays None. One exception at a time,
     // panel-owned; opening a colour field disarms the search.
-    property bool hexEditing: false
-    property string hexEditField: ""
-
-    function beginHexEdit(field) {
-        // Hex wins the keyboard: an armed emoji search would both eat the
-        // caps' input in the query and hold the layer focus
-        // this entry needs. Disarm first — the keyboardFocus binding then
-        // hands the surface to the hex prime untouched.
-        if (emojiPage.searchArmed) emojiPage.searchArmed = false
-        root.hexEditField = field
-        root.hexEditing = true
-    }
+    property alias hexEditing: settingsSurfaces.hexEditing
+    property alias hexEditField: settingsSurfaces.hexEditField
 
     function colourSurfaceKeyboardFocus(ownsField) {
         if (!root.hexEditing || !ownsField)
@@ -247,30 +194,8 @@ Item {
                                    : WlrKeyboardFocus.Exclusive
     }
 
-    function endHexEdit() {
-        var released = ConfigFile.hexEditRelease()
-        root.hexEditing = released.hexEditing
-        root.hexEditField = released.hexEditField
-        // Park on a stable non-TextInput in the window that held the field
-        // so a later hide cannot recapture keyboard focus. Custom/Cancel/
-        // leftover call this because their MouseAreas do not steal focus
-        // on their own.
-        if (released.dropItemFocus) {
-            if (root.customEditorField !== "")
-                editorFocusSink.forceActiveFocus()
-            else
-                popoverFocusSink.forceActiveFocus()
-        }
-    }
-
-    // The custom colour editor: which field it is open for, empty when
-    // closed. It sits on its own overlay window, never on the grid.
-    property string customEditorField: ""
-    property string customEditorLabel: ""
-    // Snapshot of the effective colour at open — the editor's "old". A live
-    // binding would reset HSV from later theme/config changes while leaving
-    // the hex draft stale, and Apply would then commit that stale hex.
-    property color customEditorOldColor: "transparent"
+    // The custom colour editor's field, empty when closed (SettingsSurfaces).
+    property alias customEditorField: settingsSurfaces.customEditorField
 
     // The panel's own emoji page: the ☺ cap toggles it, the settings layer
     // hosts it at leftover centre, and it never covers the keys — its
@@ -307,7 +232,7 @@ Item {
             // One surface at a time in the leftover centre: the page
             // replaces the settings card, it does not stack on it.
             settingsLayerHost.closePopover()
-            root.closeCustomEditor()
+            settingsSurfaces.closeCustomEditor()
         }
         root.emojiOpen = next
     }
@@ -436,44 +361,6 @@ Item {
         root.saveState()
     }
 
-    // What a colour row shows when no draft stands ({ text, square }):
-    // Config.rowHex owns the rule.
-    function rowHexForField(field) {
-        return ConfigFile.rowHex(root.userOverrides, field, root.followTheme,
-            ConfigFile.toHex(root.colorForField(field)))
-    }
-
-    function colorForField(field) {
-        if (field === "keyBackground") return root.effectiveKeyBackground
-        if (field === "panelBackground") return root.effectivePanelBackground
-        if (field === "textColor") return root.effectiveTextColor
-        if (field === "accentColor") return root.effectiveAccentColor
-        if (field === "borderColor") return root.effectiveBorderColor
-        return "transparent"
-    }
-
-    function openCustomEditor(field, label) {
-        if (!root.configHealthy) return
-        // A square clicked while the editor is open for another field: the
-        // close drops that field's draft, and the reopen syncs the editor
-        // to this field (its onVisibleChanged), so Apply writes only what
-        // was drafted for the field it names.
-        if (ConfigFile.customEditorClosesFirst(root.customEditorField, field))
-            root.closeCustomEditor()
-        root.customEditorOldColor = root.colorForField(field)
-        root.customEditorField = field
-        root.customEditorLabel = label
-    }
-
-    function closeCustomEditor() {
-        // Always restore OSK routing before clearing the field name: the
-        // editor's hide/focus handlers compare hexEditField against
-        // fieldName, which is about to become empty.
-        root.endHexEdit()
-        root.customEditorField = ""
-        root.customEditorLabel = ""
-    }
-
     // The focus prime (Omarchy's own KeyboardPanel pattern, Ui/
     // KeyboardPanel.qml): Hyprland focuses an OnDemand layer surface when it
     // MAPS, but not when an already-mapped surface flips None -> OnDemand —
@@ -536,20 +423,13 @@ Item {
     // surface is dismissed, not spent, by using it —
     // so choosing the active preset is simply a no-op: no movement, no
     // config write; a different preset re-derives exactly once, through
-    // setOverride's applyEffectiveSettings.
-    function chooseSizePreset(preset) {
-        if (preset === root.sizePreset) return
-        root.sizePreset = preset
-        root.setOverride("sizePreset", preset)
-    }
+    // the commit's applyEffectiveSettings (SettingsFacade.chooseSizePreset).
 
     // Key click sound: the freedesktop sound theme's event sound, off by
     // default — the stated use case is watching a film, and the mouse already
     // makes a click.
-    property bool sound: maintainedDefaults.sound
-    // On, the Omarchy theme answers every appearance field and stored
-    // appearance overrides are dormant; off, they apply (Theme.qml).
-    property bool followTheme: maintainedDefaults.followTheme
+    property alias sound: settingsFacade.sound
+    property alias followTheme: settingsFacade.followTheme
     // Whether Hyprland draws window borders (Config.hyprBorderShown), read
     // on every open and after every config reload; null until answered.
     property var hyprBorderShown: null
@@ -563,7 +443,7 @@ Item {
     // and the sound row says "unavailable" at the switch itself — one
     // mechanism, where the setting lives. Cleared by a successful resolve
     // and irrelevant while the switch is off.
-    property bool soundUnavailable: false
+    property alias soundUnavailable: settingsFacade.soundUnavailable
 
     // Every colour, font, radius and spacing the panel draws with comes from
     // here, and from nowhere else. Following the theme is what a
@@ -590,6 +470,48 @@ Item {
         id: chromeTokens
         follow: true
         overrides: ({})
+    }
+
+    // The settings interface the settings surfaces consume. Its effective
+    // values are the panel's (the aliases above); its write requests come
+    // back here, to the one commit path that publishes, re-applies and
+    // saves.
+    SettingsFacade {
+        id: settingsFacade
+        layoutCodes: keyboard.layoutCodes
+        activeLayoutCode: keyboard.activeLayoutCode
+        keyBackground: tokens.keyFill
+        panelBackground: tokens.panelBackground
+        textColor: tokens.textColor
+        accentColor: tokens.accent
+        borderColor: tokens.cardBorderColorSpec && tokens.cardBorderColorSpec.color
+            ? tokens.cardBorderColorSpec.color : "transparent"
+        onCommitRequested: function (next) { root.commitOverrides(next) }
+        // The docked pin releases on a mode change, so the card falls back
+        // to whatever x/y it last had; put it where floating left it.
+        onModeMoved: root.applyFloatingPosition()
+    }
+
+    // The settings surfaces' UI state, and the requests that leave the
+    // settings overlay.
+    SettingsSurfaces {
+        id: settingsSurfaces
+        settings: settingsFacade
+        emojiOpen: root.emojiOpen
+        inputAfford: root.inputAfford
+        touchObserved: root.touchObserved
+        colorSwatches: root.colorSwatches
+        // Hex wins the keyboard: an armed emoji search would both eat the
+        // caps' input in the query and hold the layer focus this entry
+        // needs. Disarm first — the keyboardFocus binding then hands the
+        // surface to the hex prime untouched.
+        onHexEditBeginning: if (emojiPage.searchArmed) emojiPage.searchArmed = false
+        onFocusParkRequested: function (inEditor) {
+            if (inEditor) editorFocusSink.forceActiveFocus()
+            else popoverFocusSink.forceActiveFocus()
+        }
+        onEmojiCloseRequested: root.emojiOpen = false
+        onPasteRequested: root.pasteCurrentContent()
     }
 
     Process {
@@ -1093,30 +1015,6 @@ Item {
         root.opened = !root.opened  // local toggle (bar hotkey pairs via shell)
     }
 
-    function setMode(newMode) {
-        // The same stand-down the popover's controls get from their enabled
-        // bindings and the resets get in clearOverride: with a malformed
-        // external edit standing, nothing writes — and the in-memory state
-        // does not move either, or the bar's mode button would drift the
-        // panel from a file it cannot save.
-        if (!root.configHealthy) return
-        if (root.mode === newMode) return
-        root.mode = newMode
-        // The docked pin releases here, so the card falls back to whatever x/y
-        // it last had; put it where floating actually left it.
-        root.applyFloatingPosition()
-        root.setOverride("mode", newMode)
-    }
-
-    // The Super cap's mark. setMode's shape: the health guard so
-    // a malformed external edit stands down every writer, and a no-op when
-    // the choice already stands — no movement, no config write.
-    function setSuperMark(mark) {
-        if (!root.configHealthy) return
-        if (root.superMark === mark) return
-        root.setOverride("superMark", mark)
-    }
-
     // ---- which output, and where on it ----
     //
     // Both modes open on the monitor the pointer is on and then stay there
@@ -1297,31 +1195,17 @@ Item {
         // appearance step is wanted here, because a resolved binding is what
         // keeps a following keyboard live across shell theme switches even
         // with some fields pinned.
-        var effective = ConfigFile.merge(root.maintainedDefaults, root.userOverrides, null)
-        root.mode = effective.mode
-        root.sizePreset = effective.sizePreset
-        root.superMark = effective.superMark
-        var soundChanged = root.sound !== effective.sound
-        root.sound = effective.sound
-        var wasFollowing = root.followTheme
-        root.followTheme = effective.followTheme
-        root.emojiCloseAfterPick = effective.emojiCloseAfterPick
-        root.emojiPageSize = effective.emojiPageSize
-        root.emojiDrag = effective.emojiDrag
-        root.dwellEnabled = effective.dwellEnabled
-        root.dwellDelayMs = effective.dwellDelayMs
-        root.uiLanguage = effective.uiLanguage
-        root.inputProfile = effective.inputProfile
+        var step = settingsFacade.apply()
         // A follow-theme flip is immediate, open or hidden: stopping
         // freezes the tokens at the look they then have, and re-enabling
         // releases that snapshot so a later stop freezes the tokens as they
         // are then — each stop holds its own moment, never a replay of an
         // older look. The first apply is load, not a stop: nothing is
         // frozen before the shell has read the theme's files (Theme.qml).
-        var stopped = root.settingsKnown && wasFollowing && !root.followTheme
+        var stopped = root.settingsKnown && step.wasFollowing && !root.followTheme
         root.settingsKnown = true
         root.syncThemeHold(stopped)
-        if (soundChanged && root.sound) root.resolveSoundFile()
+        if (step.soundChanged && root.sound) root.resolveSoundFile()
         // External mode and preset edits take the same placement path as GUI
         // changes, including clamping a newly enlarged floating card.
         root.applyFloatingPosition()
@@ -1416,61 +1300,6 @@ Item {
         root.saveOverrides()
     }
 
-    function setOverride(name, value) {
-        // The health guard the popover's controls carry in their enabled
-        // bindings, kept here as well: any caller — the bar's mode button, a
-        // preset chip — stands down while a malformed external edit stands,
-        // exactly as clearOverride does, instead of drifting the runtime
-        // map away from a file every write would refuse to touch.
-        if (!root.configHealthy) return
-        root.commitOverrides(ConfigFile.withOverride(root.userOverrides,
-            name, value, root.followTheme))
-    }
-
-    // Custom colour Apply: persist the override and put that hex in the
-    // settings row. Swatches already write the field; Custom must too.
-    function applyColourOverride(name, value) {
-        root.setOverride(name, value)
-        settingsLayerHost.adoptAppliedColour(name, value)
-    }
-
-    // The sparse override map stays behind the panel API: the popover's
-    // reset chips ask whether a reset would change anything, they never
-    // inspect the map. The rule is Config.resetOffered's.
-    function resetOffered(name) {
-        return ConfigFile.resetOffered(root.userOverrides, name, root.followTheme,
-            root.maintainedDefaults)
-    }
-
-    // Per-override reset: removing an override drops its key
-    // from the sparse map, so the maintained default — or the live theme
-    // token, while following — shows through again, and the next atomic
-    // write leaves the file sparse. Refused while a malformed external edit
-    // stands: the popover's chips are dimmed rather than offering resets
-    // that could not persist.
-    function clearOverride(name) {
-        if (!root.configHealthy) return
-        if (!ConfigFile.owns(root.userOverrides, name)) return
-        var next = {}
-        for (var key in root.userOverrides) {
-            if (key !== name) next[key] = root.userOverrides[key]
-        }
-        root.commitOverrides(next)
-    }
-
-    // Reset-all empties the whole override map — every
-    // setting, including the appearance fields the popover hosts and unknown
-    // keys a future version wrote. The confirmation
-    // is the popover's own inline arm/confirm row, not a system dialog; the
-    // arm dies with the override map it was armed against
-    // (onUserOverridesChanged) and with the popover itself
-    // (onOpenedChanged).
-    function clearAllOverrides() {
-        if (!root.configHealthy) return
-        settingsLayerHost.disarmResetAll()
-        root.commitOverrides({})
-    }
-
     // Never replace malformed external text. Once the user fixes it, the
     // watched FileView reloads it and writes become available again.
     function saveOverrides() {
@@ -1528,8 +1357,8 @@ Item {
         // state, so it dies with it. The hex entry and the custom editor's
         // uncommitted draft die with it too — the focus exception and the
         // draft must never outlive the surface that sanctioned them.
-        root.endHexEdit()
-        root.closeCustomEditor()
+        settingsSurfaces.endHexEdit()
+        settingsSurfaces.closeCustomEditor()
         settingsLayerHost.closePopover()
         settingsLayerHost.disarmResetAll()
         root.emojiOpen = false
@@ -2380,7 +2209,7 @@ Item {
                             root.emojiOpen = false
                             languageMenu.close()
                             if (settingsLayerHost.popoverVisible || root.customEditorField !== "") {
-                                root.closeCustomEditor()
+                                settingsSurfaces.closeCustomEditor()
                                 settingsLayerHost.closePopover()
                             } else {
                                 settingsLayerHost.openPopover()
@@ -2548,7 +2377,7 @@ Item {
                         Accessible.name: UiStrings.tr("mode.chip.tooltip", root.uiLang)
                         onClicked: function (mouse) {
                             root.observePointerSource(mouse.source)
-                            root.setMode(
+                            settingsFacade.setMode(
                                 root.mode === "docked" ? "floating" : "docked")
                         }
                     }
@@ -3088,7 +2917,8 @@ Item {
             id: settingsLayerHost
             anchors.fill: parent
             z: 0
-            panel: root
+            settings: settingsFacade
+            surfaces: settingsSurfaces
             tokens: tokens
             chrome: chromeTokens
             card: card

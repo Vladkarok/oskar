@@ -1,0 +1,229 @@
+// The settings interface the settings surfaces consume: SettingsFacade.qml,
+// instantiated with injected config facts and resolved colours, the way
+// Panel.qml feeds it. The commit path is played by this suite: a request
+// is published back as the override map and re-applied, which is what
+// the panel's commitOverrides does before it saves. Nothing here loads
+// the popover; the surfaces' wiring to this interface is read, not run.
+import QtQuick
+import ".."
+import "../Config.js" as Config
+import "harness.js" as T
+
+QtObject {
+    id: suite
+
+    property var commits: []
+    property var events: []
+
+    property SettingsFacade facade: SettingsFacade {
+        keyBackground: "#112233"
+        panelBackground: "#445566"
+        textColor: "#ffffff"
+        accentColor: "#ff8800"
+        borderColor: "#80aabbcc"
+        layoutCodes: ["us", "ua"]
+        activeLayoutCode: "ua"
+        onCommitRequested: function (next) {
+            suite.commits.push(next)
+            suite.events.push("commit")
+            suite.facade.overrides = next
+            suite.facade.apply()
+        }
+        onModeMoved: suite.events.push("moved:" + suite.facade.mode)
+    }
+
+    property SettingsSurfaces surfaces: SettingsSurfaces {
+        settings: suite.facade
+        onHexEditBeginning: suite.events.push("disarm")
+        onFocusParkRequested: function (inEditor) {
+            suite.events.push(inEditor ? "park:editor" : "park:popover")
+        }
+        onEmojiCloseRequested: suite.events.push("emoji:close")
+    }
+
+    function reset(overrides, error) {
+        commits = []
+        events = []
+        facade.configurationError = error || ""
+        facade.overrides = overrides || {}
+        facade.apply()
+    }
+
+    Component.onCompleted: {
+        var f = suite.facade
+        var defaults = Config.maintainerDefaults()
+
+        T.test("apply publishes the merged effective values", function () {
+            suite.reset({ mode: "floating", sound: true, dwellDelayMs: 900,
+                followTheme: false, uiLanguage: "en" })
+            T.equal(f.mode, "floating")
+            T.equal(f.sound, true)
+            T.equal(f.dwellDelayMs, 900)
+            T.equal(f.followTheme, false)
+            T.equal(f.uiLang, "en")
+            T.equal(f.sizePreset, defaults.sizePreset)
+            suite.reset({})
+            T.equal(f.mode, defaults.mode)
+            T.equal(f.followTheme, defaults.followTheme)
+            T.equal(f.uiLang, "uk")
+        })
+
+        T.test("apply reports what the panel's tail acts on", function () {
+            suite.reset({ sound: false, followTheme: true })
+            var step = f.apply()
+            T.deepEqual(step, { soundChanged: false, wasFollowing: true })
+            f.overrides = { sound: true, followTheme: false }
+            step = f.apply()
+            T.deepEqual(step, { soundChanged: true, wasFollowing: true })
+            T.equal(f.followTheme, false)
+        })
+
+        T.test("effectiveColor is the one field-to-colour mapping", function () {
+            T.equal(Config.toHex(f.effectiveColor("keyBackground")), "#112233")
+            T.equal(Config.toHex(f.effectiveColor("panelBackground")), "#445566")
+            T.equal(Config.toHex(f.effectiveColor("textColor")), "#ffffff")
+            T.equal(Config.toHex(f.effectiveColor("accentColor")), "#ff8800")
+            T.equal(Config.toHex(f.effectiveColor("borderColor")), "#80aabbcc")
+            T.equal(f.effectiveColor("noSuchField"), "transparent")
+        })
+
+        T.test("rowHex follows Config.rowHex over the effective colour", function () {
+            suite.reset({ followTheme: false, keyBackground: "#abcdef" })
+            T.deepEqual(f.rowHex("keyBackground"),
+                Config.rowHex({ followTheme: false, keyBackground: "#abcdef" },
+                    "keyBackground", false, "#112233"))
+            T.deepEqual(f.rowHex("textColor"),
+                Config.rowHex({ followTheme: false, keyBackground: "#abcdef" },
+                    "textColor", false, "#ffffff"))
+            suite.reset({})
+            T.deepEqual(f.rowHex("accentColor"),
+                Config.rowHex({}, "accentColor", defaults.followTheme, "#ff8800"))
+        })
+
+        T.test("setOverride commits the next sparse map once", function () {
+            suite.reset({})
+            f.setOverride("sound", true)
+            T.equal(suite.commits.length, 1)
+            T.deepEqual(suite.commits[0],
+                Config.withOverride({}, "sound", true, defaults.followTheme))
+            T.equal(f.sound, true)
+        })
+
+        T.test("clearOverride drops one key and refuses a key it does not own", function () {
+            suite.reset({ sound: true, mode: "floating" })
+            f.clearOverride("noSuchKey")
+            T.equal(suite.commits.length, 0)
+            f.clearOverride("sound")
+            T.equal(suite.commits.length, 1)
+            T.deepEqual(suite.commits[0], { mode: "floating" })
+            T.equal(f.sound, defaults.sound)
+        })
+
+        T.test("clearAll commits the empty map", function () {
+            suite.reset({ sound: true, mode: "floating" })
+            f.clearAll()
+            T.deepEqual(suite.commits, [{}])
+            T.equal(f.mode, defaults.mode)
+        })
+
+        T.test("resetOffered is Config.resetOffered over the live map", function () {
+            suite.reset({ sound: !defaults.sound, followTheme: false })
+            T.equal(f.resetOffered("sound"),
+                Config.resetOffered(f.overrides, "sound", false, defaults))
+            T.equal(f.resetOffered("sound"), true)
+            T.equal(f.resetOffered("mode"), false)
+        })
+
+        T.test("a malformed external edit stands every writer down", function () {
+            suite.reset({ sound: true }, "bad json")
+            T.equal(f.healthy, false)
+            f.setOverride("mode", "floating")
+            f.clearOverride("sound")
+            f.clearAll()
+            f.setSuperMark("❖")
+            f.setMode("floating")
+            T.equal(suite.commits.length, 0)
+            T.equal(f.mode, defaults.mode)
+            suite.reset({}, "")
+            T.equal(f.healthy, true)
+        })
+
+        T.test("setMode moves before it commits, and a standing mode is a no-op", function () {
+            suite.reset({})
+            var other = defaults.mode === "docked" ? "floating" : "docked"
+            f.setMode(defaults.mode)
+            T.deepEqual(suite.events, [])
+            f.setMode(other)
+            T.deepEqual(suite.events, ["moved:" + other, "commit"])
+            T.equal(suite.commits[0].mode, other)
+        })
+
+        T.test("chooseSizePreset and setSuperMark write only a change", function () {
+            suite.reset({})
+            f.chooseSizePreset(defaults.sizePreset)
+            f.setSuperMark(defaults.superMark)
+            T.equal(suite.commits.length, 0)
+            f.chooseSizePreset("x-large")
+            T.equal(f.sizePreset, "x-large")
+            T.equal(suite.commits[0].sizePreset, "x-large")
+        })
+
+        T.test("the language row shows a representable override, else auto", function () {
+            suite.reset({ uiLanguage: "uk" })
+            T.equal(f.uiLanguageDisplay, "uk")
+            suite.reset({ uiLanguage: "ru" })
+            T.equal(f.uiLanguageDisplay, "auto")
+        })
+
+        var u = suite.surfaces
+
+        T.test("surfaces: a hex entry disarms the search first, and parks focus where it was", function () {
+            suite.reset({})
+            u.beginHexEdit("textColor")
+            T.deepEqual(suite.events, ["disarm"])
+            T.equal(u.hexEditing, true)
+            T.equal(u.hexEditField, "textColor")
+            u.endHexEdit()
+            T.equal(u.hexEditing, false)
+            T.equal(u.hexEditField, "")
+            T.deepEqual(suite.events, ["disarm", "park:popover"])
+        })
+
+        T.test("surfaces: the custom editor snapshots the effective colour and closes through the hex release", function () {
+            suite.reset({})
+            u.openCustomEditor("accentColor", "Accent")
+            T.equal(u.customEditorField, "accentColor")
+            T.equal(u.customEditorLabel, "Accent")
+            T.equal(Config.toHex(u.customEditorOldColor), "#ff8800")
+            u.beginHexEdit("accentColor")
+            suite.events = []
+            u.openCustomEditor("textColor", "Text")
+            // Another field's square: the editor closes first (its entry is
+            // released inside the editor), then reopens for the new field.
+            T.deepEqual(suite.events, ["park:editor"])
+            T.equal(u.hexEditing, false)
+            T.equal(u.customEditorField, "textColor")
+            T.equal(Config.toHex(u.customEditorOldColor), "#ffffff")
+            u.closeCustomEditor()
+            T.equal(u.customEditorField, "")
+            T.equal(u.customEditorLabel, "")
+        })
+
+        T.test("surfaces: no editor opens over a malformed external edit", function () {
+            suite.reset({}, "bad json")
+            u.openCustomEditor("accentColor", "Accent")
+            T.equal(u.customEditorField, "")
+            suite.reset({}, "")
+        })
+
+        T.test("surfaces: closing the emoji page is a request, not a write", function () {
+            suite.reset({})
+            u.emojiOpen = true
+            u.closeEmoji()
+            T.deepEqual(suite.events, ["emoji:close"])
+            T.equal(u.emojiOpen, true)
+        })
+
+        Qt.exit(T.report("settings-facade"))
+    }
+}

@@ -13,7 +13,8 @@ Rectangle {
     id: editor
 
     property var tokens
-    property var panel
+    property SettingsFacade settings: null
+    property SettingsSurfaces surfaces: null
     property string fieldName: ""
     property string labelText: ""
     property color oldColor: "transparent"
@@ -32,13 +33,16 @@ Rectangle {
     readonly property var workRgb: ConfigFile.hsvToRgb(workHue, workSat, workVal)
 
     readonly property color liveColor: {
-        if (!panel || panel.customEditorField === ""
-            || panel.customEditorField !== editor.fieldName)
+        if (!surfaces || surfaces.customEditorField === ""
+            || surfaces.customEditorField !== editor.fieldName)
             return editor.oldColor
-        return panel.colorForField(panel.customEditorField)
+        return settings.effectiveColor(surfaces.customEditorField)
     }
 
     signal dismissed()
+    // Custom Apply: the host persists the override and puts that hex in
+    // the settings row (swatches already write the field; Custom must too).
+    signal colourApplied(string fieldName, string hex)
 
     function syncFromColor(color) {
         workHue = color.hsvHue >= 0 ? color.hsvHue : 0
@@ -49,8 +53,8 @@ Rectangle {
 
     function followLiveIfClean() {
         if (!visible || draftDirty) return
-        if (!panel || panel.customEditorField === ""
-            || panel.customEditorField !== editor.fieldName)
+        if (!surfaces || surfaces.customEditorField === ""
+            || surfaces.customEditorField !== editor.fieldName)
             return
         editor.syncFromColor(liveColor)
         invalid = false
@@ -141,23 +145,23 @@ Rectangle {
         if (editor.invalid) return
         var hex = ConfigFile.toHex(editor.workColor).toLowerCase()
         if (!hex) hex = hexInput.text
-        var result = ConfigFile.commitHexDraft(hex, panel.configHealthy)
+        var result = ConfigFile.commitHexDraft(hex, settings.healthy)
         if (result.action === "reject") {
             invalid = true
             return
         }
         if (result.action === "hold") return
         invalid = false
-        panel.applyColourOverride(editor.fieldName, result.value)
+        editor.colourApplied(editor.fieldName, result.value)
         editor.dismissed()
     }
 
     function beginField(name) {
-        if (panel) panel.beginHexEdit(name)
+        if (surfaces) surfaces.beginHexEdit(name)
     }
 
     function endField(name) {
-        if (panel && panel.hexEditField === name) panel.endHexEdit()
+        if (surfaces && surfaces.hexEditField === name) surfaces.endHexEdit()
     }
 
     onLiveColorChanged: editor.followLiveIfClean()
@@ -169,8 +173,8 @@ Rectangle {
             channelMode = "rgb"
             editor.syncFromColor(oldColor)
             editor.pushFields()
-        } else if (panel) {
-            panel.endHexEdit()
+        } else if (surfaces) {
+            surfaces.endHexEdit()
         }
     }
 
@@ -227,7 +231,7 @@ Rectangle {
             spacing: tokens.space(8)
 
         Text {
-            text: UiStrings.tr("color.editor.title", editor.panel && editor.panel.uiLang)
+            text: UiStrings.tr("color.editor.title", editor.settings && editor.settings.uiLang)
             color: tokens.foreground
             font.family: tokens.fontFamily
             font.pixelSize: tokens.fontBody
@@ -430,7 +434,7 @@ Rectangle {
                         Keys.onPressed: function (event) {
                             if (event.matches(StandardKey.Paste)) {
                                 event.accepted = true
-                                panel.pasteCurrentContent()
+                                surfaces.pasteCurrentContent()
                                 return
                             }
                             var edit = ConfigFile.fieldKeyEdit(hexInput, event)
@@ -589,7 +593,7 @@ Rectangle {
                             Keys.onPressed: function (event) {
                                 if (event.matches(StandardKey.Paste)) {
                                     event.accepted = true
-                                    panel.pasteCurrentContent()
+                                    surfaces.pasteCurrentContent()
                                     return
                                 }
                                 var edit = ConfigFile.fieldKeyEdit(c1Input, event)
@@ -604,7 +608,7 @@ Rectangle {
                         verticalAlignment: Text.AlignVCenter
                         text: UiStrings.tr(editor.channelMode === "hsv"
                             ? "color.slider.hue" : "color.slider.red",
-                            editor.panel && editor.panel.uiLang)
+                            editor.settings && editor.settings.uiLang)
                         color: tokens.muted
                         font.family: tokens.fontFamily
                         font.pixelSize: tokens.fontBodySmall
@@ -649,7 +653,7 @@ Rectangle {
                             Keys.onPressed: function (event) {
                                 if (event.matches(StandardKey.Paste)) {
                                     event.accepted = true
-                                    panel.pasteCurrentContent()
+                                    surfaces.pasteCurrentContent()
                                     return
                                 }
                                 var edit = ConfigFile.fieldKeyEdit(c2Input, event)
@@ -664,7 +668,7 @@ Rectangle {
                         verticalAlignment: Text.AlignVCenter
                         text: UiStrings.tr(editor.channelMode === "hsv"
                             ? "color.slider.sat" : "color.slider.green",
-                            editor.panel && editor.panel.uiLang)
+                            editor.settings && editor.settings.uiLang)
                         color: tokens.muted
                         font.family: tokens.fontFamily
                         font.pixelSize: tokens.fontBodySmall
@@ -709,7 +713,7 @@ Rectangle {
                             Keys.onPressed: function (event) {
                                 if (event.matches(StandardKey.Paste)) {
                                     event.accepted = true
-                                    panel.pasteCurrentContent()
+                                    surfaces.pasteCurrentContent()
                                     return
                                 }
                                 var edit = ConfigFile.fieldKeyEdit(c3Input, event)
@@ -724,7 +728,7 @@ Rectangle {
                         verticalAlignment: Text.AlignVCenter
                         text: UiStrings.tr(editor.channelMode === "hsv"
                             ? "color.slider.val" : "color.slider.blue",
-                            editor.panel && editor.panel.uiLang)
+                            editor.settings && editor.settings.uiLang)
                         color: tokens.muted
                         font.family: tokens.fontFamily
                         font.pixelSize: tokens.fontBodySmall
@@ -742,14 +746,14 @@ Rectangle {
                 height: tokens.space(18)
                 verticalAlignment: Text.AlignVCenter
                 text: UiStrings.tr("color.editor.suggestions",
-                    editor.panel && editor.panel.uiLang)
+                    editor.settings && editor.settings.uiLang)
                 color: tokens.muted
                 font.family: tokens.fontFamily
                 font.pixelSize: tokens.fontBodySmall
             }
 
             Repeater {
-                model: editor.panel ? editor.panel.colorSwatches : []
+                model: editor.surfaces ? editor.surfaces.colorSwatches : []
 
                 Rectangle {
                     property string hex: modelData
@@ -769,7 +773,7 @@ Rectangle {
                         cursorShape: Qt.PointingHandCursor
                         Accessible.role: Accessible.Button
                         Accessible.name: UiStrings.tr("color.editor.suggestion",
-                            editor.panel && editor.panel.uiLang, [parent.hex])
+                            editor.settings && editor.settings.uiLang, [parent.hex])
                         onClicked: {
                             editor.syncFromColor(Qt.color(parent.hex))
                             editor.invalid = false
@@ -779,10 +783,10 @@ Rectangle {
                     }
                     HoverTooltip {
                         text: UiStrings.tr("color.editor.suggestion",
-                            editor.panel && editor.panel.uiLang, [parent.hex])
-                        hovered: panel && panel.inputAfford
+                            editor.settings && editor.settings.uiLang, [parent.hex])
+                        hovered: surfaces && surfaces.inputAfford
                             ? suggestionArea.containsMouse
-                                && panel.inputAfford.tooltipHoverShows
+                                && surfaces.inputAfford.tooltipHoverShows
                             : suggestionArea.containsMouse
                     }
                 }
@@ -794,11 +798,11 @@ Rectangle {
 
             SettingsConfirmChip {
                 tokens: editor.tokens
-                panel: editor.panel
-                enabled: editor.panel && editor.panel.configHealthy
+                surfaces: editor.surfaces
+                enabled: editor.settings && editor.settings.healthy
                     && !editor.invalid
                 accessName: UiStrings.tr("color.editor.confirm",
-                    editor.panel && editor.panel.uiLang, [editor.labelText])
+                    editor.settings && editor.settings.uiLang, [editor.labelText])
                 onConfirmed: editor.applyDraft()
             }
 
@@ -824,17 +828,17 @@ Rectangle {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     Accessible.role: Accessible.Button
-                    Accessible.name: UiStrings.tr("color.editor.cancelDraft", editor.panel && editor.panel.uiLang)
+                    Accessible.name: UiStrings.tr("color.editor.cancelDraft", editor.settings && editor.settings.uiLang)
                     onClicked: {
-                        editor.panel.endHexEdit()
+                        editor.surfaces.endHexEdit()
                         editor.dismissed()
                     }
                 }
                 HoverTooltip {
-                    text: UiStrings.tr("color.editor.cancelEdit", editor.panel && editor.panel.uiLang)
-                    hovered: panel && panel.inputAfford
+                    text: UiStrings.tr("color.editor.cancelEdit", editor.settings && editor.settings.uiLang)
+                    hovered: surfaces && surfaces.inputAfford
                         ? cancelArea.containsMouse
-                            && panel.inputAfford.tooltipHoverShows
+                            && surfaces.inputAfford.tooltipHoverShows
                         : cancelArea.containsMouse
                 }
             }
@@ -843,7 +847,7 @@ Rectangle {
                 visible: editor.invalid
                 height: tokens.space(24)
                 verticalAlignment: Text.AlignVCenter
-                text: UiStrings.tr("color.editor.invalid", editor.panel && editor.panel.uiLang)
+                text: UiStrings.tr("color.editor.invalid", editor.settings && editor.settings.uiLang)
                 color: tokens.urgent
                 font.family: tokens.fontFamily
                 font.pixelSize: tokens.fontBodySmall

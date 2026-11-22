@@ -14,7 +14,8 @@ Item {
     id: colorRow
 
     property var tokens
-    property var panel
+    property SettingsFacade settings: null
+    property SettingsSurfaces surfaces: null
     property string fieldName: ""
     property string labelText: ""
     property color effectiveColor: "transparent"
@@ -32,8 +33,8 @@ Item {
     // A custom colour belongs to the custom look: while the theme answers,
     // the row is hidden by its host and must hold no focus and no draft (a
     // hidden field keeps keyboard focus; a disabled one gives it up).
-    readonly property bool reachable: active && !panel.followTheme
-    readonly property bool writable: panel.configHealthy && reachable
+    readonly property bool reachable: active && !settings.followTheme
+    readonly property bool writable: settings.healthy && reachable
     // A row that stops being reachable drops its draft: a draft nobody can
     // see must not come back, and must never be committed.
     onReachableChanged: if (!reachable) showCommitted()
@@ -53,14 +54,14 @@ Item {
     readonly property string effectiveHex: ConfigFile.toHex(effectiveColor).toLowerCase()
     property bool invalid: false
     property bool draftDirty: false
-    readonly property bool editingThis: panel.hexEditing && panel.hexEditField === fieldName
+    readonly property bool editingThis: surfaces.hexEditing && surfaces.hexEditField === fieldName
     readonly property real controlLineHeight: tokens.space(26)
 
     width: parent ? parent.width : 0
     implicitHeight: Math.max(rowLabel.implicitHeight, controlLines.implicitHeight)
     // A row with a switch stays lit while the switch is live; its colour
     // group simply hides with the switch off.
-    opacity: (hasSwitch ? panel.configHealthy : writable) ? 1 : 0.55
+    opacity: (hasSwitch ? settings.healthy : writable) ? 1 : 0.55
 
     // Show the committed value: the field and the square as Config.rowHex
     // says (the stored override as written while one is in force — a
@@ -70,8 +71,8 @@ Item {
     function showCommitted() {
         invalid = false
         draftDirty = false
-        var shown = panel && panel.rowHexForField
-            ? panel.rowHexForField(colorRow.fieldName)
+        var shown = settings && settings.rowHex
+            ? settings.rowHex(colorRow.fieldName)
             : { text: effectiveHex, square: effectiveHex }
         hexInput.text = shown.text
         currentHex = shown.square
@@ -87,15 +88,15 @@ Item {
 
     function fieldFocusChanged(focused) {
         if (focused) {
-            panel.beginHexEdit(colorRow.fieldName)
+            surfaces.beginHexEdit(colorRow.fieldName)
             hexInput.selectAll()
-        } else if (panel.hexEditField === colorRow.fieldName) {
-            panel.endHexEdit()
+        } else if (surfaces.hexEditField === colorRow.fieldName) {
+            surfaces.endHexEdit()
         }
     }
 
     function applyDraft() {
-        var result = ConfigFile.commitHexDraft(hexInput.text, panel.configHealthy)
+        var result = ConfigFile.commitHexDraft(hexInput.text, settings.healthy)
         if (result.action === "reject") {
             invalid = true
             return
@@ -103,16 +104,15 @@ Item {
         if (result.action === "hold") return
         invalid = false
         draftDirty = false
-        panel.setOverride(colorRow.fieldName, result.value)
+        settings.setOverride(colorRow.fieldName, result.value)
         showCommitted()
         hexInput.focus = false
-        if (panel.hexEditing && panel.hexEditField === colorRow.fieldName)
-            panel.endHexEdit()
+        if (surfaces.hexEditing && surfaces.hexEditField === colorRow.fieldName)
+            surfaces.endHexEdit()
     }
 
     // Custom Apply writes the hex field itself. Do not
-    // wait for effectiveColor — that binding sits behind `property var panel`
-    // and is not relied on to notify.
+    // wait for effectiveColor — that binding is not relied on to notify.
     function adoptHex(hex) {
         var result = ConfigFile.commitHexDraft(hex, true)
         if (result.action === "reject") return
@@ -171,7 +171,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     foreground: tokens.foreground
                     accent: tokens.accent
-                    interactive: colorRow.panel.configHealthy
+                    interactive: colorRow.settings.healthy
                     cursorRing: true
                     checked: colorRow.switchChecked
                     Accessible.role: Accessible.CheckBox
@@ -183,9 +183,10 @@ Item {
 
             SettingsResetChip {
                 visible: colorRow.hasSwitch
-                    && colorRow.panel.resetOffered(colorRow.switchOverrideName)
+                    && colorRow.settings.resetOffered(colorRow.switchOverrideName)
                 tokens: colorRow.tokens
-                panel: colorRow.panel
+                settings: colorRow.settings
+                surfaces: colorRow.surfaces
                 overrideName: colorRow.switchOverrideName
             }
 
@@ -254,21 +255,21 @@ Item {
                     enabled: colorRow.writable
                     Accessible.role: Accessible.Button
                     Accessible.name: UiStrings.tr("color.openEditor",
-                        colorRow.panel.uiLang, [colorRow.labelText])
+                        colorRow.settings.uiLang, [colorRow.labelText])
                     Accessible.description: UiStrings.tr("color.currently",
-                        colorRow.panel.uiLang,
+                        colorRow.settings.uiLang,
                         [colorRow.labelText, colorRow.currentHex])
                     onClicked: {
-                        panel.endHexEdit()
+                        surfaces.endHexEdit()
                         colorRow.customRequested()
                     }
                 }
                 HoverTooltip {
-                    text: UiStrings.tr("color.openEditor", colorRow.panel.uiLang,
+                    text: UiStrings.tr("color.openEditor", colorRow.settings.uiLang,
                         [colorRow.labelText])
-                    hovered: panel && panel.inputAfford
+                    hovered: surfaces && surfaces.inputAfford
                         ? squareArea.containsMouse
-                            && panel.inputAfford.tooltipHoverShows
+                            && surfaces.inputAfford.tooltipHoverShows
                         : squareArea.containsMouse
                 }
             }
@@ -334,7 +335,7 @@ Item {
                     Keys.onPressed: function (event) {
                         if (event.matches(StandardKey.Paste)) {
                             event.accepted = true
-                            panel.pasteCurrentContent()
+                            surfaces.pasteCurrentContent()
                             return
                         }
                         var edit = ConfigFile.fieldKeyEdit(hexInput, event)
@@ -356,10 +357,10 @@ Item {
                     anchors.centerIn: parent
                     visible: colorRow.draftDirty
                     tokens: colorRow.tokens
-                    panel: colorRow.panel
+                    surfaces: colorRow.surfaces
                     enabled: colorRow.writable
                     accessName: UiStrings.tr("color.confirmHex",
-                        colorRow.panel.uiLang, [colorRow.labelText])
+                        colorRow.settings.uiLang, [colorRow.labelText])
                     z: 2
                     onConfirmed: colorRow.applyDraft()
                 }
@@ -367,9 +368,10 @@ Item {
 
             SettingsResetChip {
                 visible: colorRow.colourShown
-                    && colorRow.panel.resetOffered(colorRow.fieldName)
+                    && colorRow.settings.resetOffered(colorRow.fieldName)
                 tokens: colorRow.tokens
-                panel: colorRow.panel
+                settings: colorRow.settings
+                surfaces: colorRow.surfaces
                 overrideName: colorRow.fieldName
                 active: colorRow.active
                 onResetClicked: colorRow.revertDraft()
@@ -380,7 +382,7 @@ Item {
             visible: colorRow.invalid && colorRow.colourShown
             width: parent.width
             wrapMode: Text.Wrap
-            text: UiStrings.tr("color.invalidHex", colorRow.panel.uiLang)
+            text: UiStrings.tr("color.invalidHex", colorRow.settings.uiLang)
             color: tokens.urgent
             font.family: tokens.fontFamily
             font.pixelSize: tokens.fontBodySmall

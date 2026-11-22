@@ -18,21 +18,18 @@ Item {
     // window and reads the geometry engine's boxes back through this
     // component's readonly surface.
     //
-    // The panel-root facts this layer touches (customEditorField,
-    // emojiOpen, mode, the editor's label/old-colour, and the
-    // endHexEdit/closeCustomEditor/openCustomEditor calls) all ride the
-    // single `panel` reference — the only correct path for emojiOpen,
-    // which the dismiss area WRITES (a mirrored IN property would fork
-    // that write off a copy). Ids that are not panel-root properties —
-    // tokens, the chrome theme, card, the emoji page itself — ride their
-    // own IN properties.
+    // The settings facts this layer and its surfaces touch ride two
+    // interfaces: `settings` (effective values, the mode the band is
+    // computed for, the writes) and `surfaces` (the custom editor's field,
+    // label and old colour, the hex entry, whether the emoji page stands).
+    // The dismiss area closes the page through surfaces.closeEmoji(), a
+    // request the panel answers, never by writing a copy of the flag. Ids
+    // that are not settings — tokens, the chrome theme, card, the emoji
+    // page itself — ride their own IN properties.
 
     // ---- IN from the panel ----
-    //
-    // The panel root: the popover/editor's own `panel` prop chain, and
-    // every panel-root fact the geometry engine and the dismiss area
-    // read (and the one they write).
-    property var panel: null
+    property SettingsFacade settings: null
+    property SettingsSurfaces surfaces: null
     // The keyboard's theme facade: the values the popover's rows show
     // (radii, whether the border is drawn).
     property var tokens: null
@@ -51,21 +48,21 @@ Item {
     // colour editor, or the emoji page. The mask and the dismiss area
     // arm on this, and never on the keyboard band.
     readonly property bool overlayOpen: settingsPopover.visible
-        || root.panel.customEditorField !== ""
-        || root.panel.emojiOpen
+        || root.surfaces.customEditorField !== ""
+        || root.surfaces.emojiOpen
     // The page alone is non-modal — the card and the editor keep the
     // modal leftover (an outside click dismisses them), but with only
     // the page standing the input region is the page's own rectangle,
     // so a press on the client behind it reaches that client: focus
     // moves, the rawEvent disarm routes the keys there, and the page
     // stays up for the next pick.
-    readonly property bool emojiPageSolo: root.panel.emojiOpen
-        && !settingsPopover.visible && root.panel.customEditorField === ""
+    readonly property bool emojiPageSolo: root.surfaces.emojiOpen
+        && !settingsPopover.visible && root.surfaces.customEditorField === ""
     readonly property var overlayBox: ({
         x: 0, y: 0, w: root.width, h: root.height
     })
     readonly property var bandBox: SettingsPlacement.overlayBand(
-        root.panel.mode, overlayBox,
+        root.settings.mode, overlayBox,
         { x: root.card.x, y: root.card.y, w: root.card.width, h: root.card.height })
     readonly property var leftoverBox: SettingsPlacement.overlayInputRect(
         overlayBox, bandBox)
@@ -146,19 +143,20 @@ Item {
                 && mouse.y + y >= root.emojiPage.y
                 && mouse.y + y <= root.emojiPage.y + root.emojiPage.height)
                 return
-            root.panel.endHexEdit()
-            if (root.panel.customEditorField !== "") {
-                root.panel.closeCustomEditor()
+            root.surfaces.endHexEdit()
+            if (root.surfaces.customEditorField !== "") {
+                root.surfaces.closeCustomEditor()
                 return
             }
             settingsPopover.visible = false
-            root.panel.emojiOpen = false
+            root.surfaces.closeEmoji()
         }
     }
 
     SettingsPopover {
         id: settingsPopover
-        panel: root.panel
+        settings: root.settings
+        surfaces: root.surfaces
         tokens: root.chrome
         keyTokens: root.tokens
         hostWidth: root.leftoverBox.w
@@ -167,24 +165,29 @@ Item {
         y: root.popoverPlace.y
         z: 1
         onCustomColourRequested: function (fieldName, labelText) {
-            root.panel.openCustomEditor(fieldName, labelText)
+            root.surfaces.openCustomEditor(fieldName, labelText)
         }
     }
 
     SettingsColorEditor {
         id: customColorEditor
-        panel: root.panel
+        settings: root.settings
+        surfaces: root.surfaces
         tokens: root.chrome
-        fieldName: root.panel.customEditorField
-        labelText: root.panel.customEditorLabel
-        visible: root.panel.customEditorField !== ""
-        oldColor: root.panel.customEditorOldColor
+        fieldName: root.surfaces.customEditorField
+        labelText: root.surfaces.customEditorLabel
+        visible: root.surfaces.customEditorField !== ""
+        oldColor: root.surfaces.customEditorOldColor
         hostWidth: root.leftoverBox.w
         hostHeight: root.leftoverBox.h
         x: root.editorPlace.x
         y: root.editorPlace.y
         z: 2
-        onDismissed: root.panel.closeCustomEditor()
+        onDismissed: root.surfaces.closeCustomEditor()
+        onColourApplied: function (fieldName, hex) {
+            root.settings.setOverride(fieldName, hex)
+            settingsPopover.adoptAppliedColour(fieldName, hex)
+        }
     }
 
     // ---- OUT to the panel ----
@@ -198,9 +201,6 @@ Item {
     function closePopover() { settingsPopover.visible = false }
     function disarmResetAll() { settingsPopover.resetAllArmed = false }
     function syncColourRows() { settingsPopover.syncColourRows() }
-    function adoptAppliedColour(name, value) {
-        settingsPopover.adoptAppliedColour(name, value)
-    }
     function popoverInsertHexText(text) { settingsPopover.insertHexText(text) }
     function editorInsertHexText(text) { customColorEditor.insertHexText(text) }
 }

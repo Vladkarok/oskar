@@ -7,7 +7,7 @@ Rectangle {
     id: chip
 
     property var tokens
-    property var panel
+    property SettingsSurfaces surfaces: null
     property string accessName: "Confirm colour"
     signal confirmed()
 
@@ -41,8 +41,8 @@ Rectangle {
     }
     HoverTooltip {
         text: chip.accessName
-        hovered: panel && panel.inputAfford
-            ? chipArea.containsMouse && panel.inputAfford.tooltipHoverShows
+        hovered: surfaces && surfaces.inputAfford
+            ? chipArea.containsMouse && surfaces.inputAfford.tooltipHoverShows
             : chipArea.containsMouse
     }
 }
