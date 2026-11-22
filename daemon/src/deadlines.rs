@@ -44,6 +44,9 @@ pub(crate) struct Deadlines {
 pub(crate) enum Due {
     Nothing,
     LiftHolds,
+    /// Only `due`, the whole answer the suites read, reports it: `enforce`
+    /// judges the window on its own, before the hold is read.
+    #[cfg_attr(not(test), allow(dead_code))]
     DropUnnegotiated,
     DropIdle,
 }
@@ -94,30 +97,54 @@ impl Deadlines {
         self.last_activity = now;
     }
 
-    /// The earliest instant the connection must wake for, or `None` to
-    /// block until the client speaks. A hold's deadline wins when it is
-    /// sooner; while a hold exists the idle limit is not armed, since the
-    /// hold's own wakeup comes first. A deadline beyond the clock's range
-    /// is treated as due now.
-    pub(crate) fn next_wake(&self, now: Instant, hold: Option<Instant>) -> Option<Instant> {
-        let handshake = (!self.negotiated).then(|| {
+    /// The end of the pre-handshake window, while it is open. A deadline
+    /// beyond the clock's range is treated as due now.
+    fn handshake_at(&self, now: Instant) -> Option<Instant> {
+        (!self.negotiated).then(|| {
             self.connected_at
                 .checked_add(HANDSHAKE_WINDOW)
                 .unwrap_or(now)
-        });
-        let idle = (self.negotiated && hold.is_none()).then(|| {
+        })
+    }
+
+    /// The end of the idle limit, armed only for a negotiated connection
+    /// holding nothing capped: while a hold exists its own wakeup comes
+    /// first.
+    fn idle_at(&self, now: Instant, hold: Option<Instant>) -> Option<Instant> {
+        (self.negotiated && hold.is_none()).then(|| {
             self.last_activity
                 .checked_add(NEGOTIATED_IDLE)
                 .unwrap_or(now)
-        });
-        [handshake, hold, idle].into_iter().flatten().min()
+        })
+    }
+
+    /// The earliest instant the connection must wake for, or `None` to
+    /// block until the client speaks. A hold's deadline wins when it is
+    /// sooner; while a hold exists the idle limit is not armed.
+    #[cfg(test)]
+    pub(crate) fn next_wake(&self, now: Instant, hold: Option<Instant>) -> Option<Instant> {
+        [self.handshake_at(now), hold, self.idle_at(now, hold)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// What is due at `now`, given this connection's earliest hold deadline.
+    #[cfg(test)]
     pub(crate) fn due(&self, now: Instant, hold: Option<Instant>) -> Due {
-        if !self.negotiated && now.saturating_duration_since(self.connected_at) >= HANDSHAKE_WINDOW {
+        if self.window_closed(now) {
             return Due::DropUnnegotiated;
         }
+        self.due_held(now, hold)
+    }
+
+    /// Whether an unnegotiated connection has worn its window out.
+    fn window_closed(&self, now: Instant) -> bool {
+        !self.negotiated && now.saturating_duration_since(self.connected_at) >= HANDSHAKE_WINDOW
+    }
+
+    /// What the hold and the silence make due at `now`, the window aside.
+    fn due_held(&self, now: Instant, hold: Option<Instant>) -> Due {
         if hold.is_some_and(|deadline| deadline <= now) {
             return Due::LiftHolds;
         }
@@ -134,41 +161,68 @@ impl Deadlines {
     /// reads the connection's earliest hold deadline afresh (other clients
     /// can end its claims at any time); `expire` lifts every hold that is
     /// due. The same closures serve `wait_serving_holds`.
+    ///
+    /// Reading the hold can wait for the typing lock, so every judgement of
+    /// the hold, and of the silence it gates, is made at a `clock` read
+    /// taken after that read. The window does not depend on the hold and is
+    /// judged first.
     pub(crate) fn enforce(
         &self,
         site: Site,
-        now: Instant,
+        clock: impl Fn() -> Instant,
         mut hold: impl FnMut() -> Option<Instant>,
         mut expire: impl FnMut(),
     ) -> Verdict {
+        if self.window_closed(clock()) {
+            return Verdict::Drop;
+        }
+        let mut due = || {
+            let hold = hold();
+            self.due_held(clock(), hold)
+        };
         match site {
             Site::Turn => {
-                match self.due(now, hold()) {
-                    Due::DropUnnegotiated => return Verdict::Drop,
-                    Due::LiftHolds => expire(),
-                    Due::Nothing | Due::DropIdle => {}
+                if due() == Due::LiftHolds {
+                    expire();
                 }
-                if self.due(now, hold()) == Due::DropIdle {
+                if due() == Due::DropIdle {
                     return Verdict::Drop;
                 }
                 Verdict::Keep
             }
-            Site::Woken => match self.due(now, hold()) {
-                Due::DropUnnegotiated | Due::DropIdle => Verdict::Drop,
-                Due::LiftHolds | Due::Nothing => {
+            Site::Woken => match due() {
+                Due::DropIdle => Verdict::Drop,
+                _ => {
                     expire();
                     Verdict::Keep
                 }
             },
-            Site::BetweenLines => match self.due(now, hold()) {
-                Due::DropUnnegotiated => Verdict::Drop,
-                Due::LiftHolds => {
+            Site::BetweenLines => {
+                if due() == Due::LiftHolds {
                     expire();
-                    Verdict::Keep
                 }
-                Due::Nothing | Due::DropIdle => Verdict::Keep,
-            },
+                Verdict::Keep
+            }
         }
+    }
+
+    /// The read timeout for the next turn: until the earliest wake, or
+    /// `None` to block until the client speaks. The window's wait is
+    /// measured from before the hold is read; the hold's and the idle
+    /// limit's from a `clock` read after it, so a wait for the typing lock
+    /// never extends them.
+    pub(crate) fn read_timeout(
+        &self,
+        clock: impl Fn() -> Instant,
+        hold: impl FnOnce() -> Option<Instant>,
+    ) -> Option<Duration> {
+        let before = clock();
+        let handshake = self.handshake_at(before).map(|at| wait_until(at, before));
+        let hold = hold();
+        let now = clock();
+        let held = hold.map(|at| wait_until(at, now));
+        let idle = self.idle_at(now, hold).map(|at| wait_until(at, now));
+        [handshake, held, idle].into_iter().flatten().min()
     }
 
     /// The bound on the NEXT reply write: never more than `WRITE_BOUND`,
@@ -215,7 +269,7 @@ mod tests {
         let lifts = Cell::new(0);
         let verdict = deadlines.enforce(
             site,
-            now,
+            || now,
             || if lifts.get() == 0 { hold } else { after_lift },
             || lifts.set(lifts.get() + 1),
         );
@@ -385,11 +439,81 @@ mod tests {
         assert_eq!(deadlines.reply_bound(base), HANDSHAKE_WINDOW);
     }
 
+    /// Reading the hold waits for the typing lock, which another client's
+    /// command can hold for a while: every judgement of the hold, and of
+    /// the silence the hold gates, is made at a clock read taken after that
+    /// wait. Here the wait carries the clock from 14 s to 16 s past a hold
+    /// due at 15 s.
+    #[test]
+    fn the_hold_is_judged_at_a_clock_read_after_it_was_read() {
+        let base = Instant::now();
+        let deadlines = negotiated(base);
+        for site in [Site::Turn, Site::BetweenLines] {
+            let clock = Cell::new(secs(base, 14));
+            let lifts = Cell::new(0);
+            let verdict = deadlines.enforce(
+                site,
+                || clock.get(),
+                || {
+                    clock.set(secs(base, 16));
+                    (lifts.get() == 0).then(|| secs(base, 15))
+                },
+                || lifts.set(lifts.get() + 1),
+            );
+            assert_eq!((verdict, lifts.get()), (Verdict::Keep, 1), "{site:?}: the due hold is lifted");
+        }
+        // Silence judged after the wait: 59 s before it, 61 s after.
+        for site in [Site::Turn, Site::Woken] {
+            let clock = Cell::new(secs(base, 59));
+            let verdict = deadlines.enforce(
+                site,
+                || clock.get(),
+                || {
+                    clock.set(secs(base, 61));
+                    None
+                },
+                || {},
+            );
+            assert_eq!(verdict, Verdict::Drop, "{site:?}: the idle limit has passed");
+        }
+        // The read timeout is measured from after the wait too, so it
+        // never runs past the hold's own deadline.
+        let clock = Cell::new(base);
+        let timeout = deadlines.read_timeout(
+            || clock.get(),
+            || {
+                clock.set(secs(base, 10));
+                Some(secs(base, 15))
+            },
+        );
+        assert_eq!(timeout, Some(Duration::from_secs(5)));
+        // The handshake window is judged before the wait, as it always was:
+        // only the hold's judgements depend on the lock.
+        let fresh = Deadlines::new(base);
+        let clock = Cell::new(ms(base, 4_999));
+        let verdict = fresh.enforce(
+            Site::BetweenLines,
+            || clock.get(),
+            || {
+                clock.set(secs(base, 6));
+                None
+            },
+            || {},
+        );
+        assert_eq!(verdict, Verdict::Keep);
+    }
+
     #[test]
     fn a_wait_is_never_zero() {
         let base = Instant::now();
-        assert_eq!(wait_until(base, secs(base, 1)), MIN_WAIT);
-        assert_eq!(wait_until(base, base), MIN_WAIT);
+        // A due deadline still arms a positive wait: the socket refuses a
+        // zero read timeout.
+        for due in [wait_until(base, secs(base, 1)), wait_until(base, base)] {
+            assert!(!due.is_zero());
+            assert_eq!(due, MIN_WAIT);
+            let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+            assert!(socket.set_read_timeout(Some(due)).is_ok());
+        }
         assert_eq!(wait_until(secs(base, 2), base), Duration::from_secs(2));
     }
 }

@@ -111,10 +111,7 @@ fn handle_client(
         // The pre-handshake window is absolute: 5 s from connect to a
         // completed `hello`, never renewed per read, so idle connections
         // cannot hold the four slots forever. A hold's deadline still wins when it is sooner.
-        let now = Instant::now();
-        let timeout = deadlines
-            .next_wake(now, hold())
-            .map(|at| wait_until(at, now));
+        let timeout = deadlines.read_timeout(Instant::now, hold);
         if stream.set_read_timeout(timeout).is_err() {
             break;
         }
@@ -124,7 +121,7 @@ fn handle_client(
         // timeout arm. The idle window is traffic-gated like the others (a
         // client streaming frames keeps the reads succeeding; only silence
         // closes it).
-        if deadlines.enforce(Site::Turn, Instant::now(), hold, expire) == Verdict::Drop {
+        if deadlines.enforce(Site::Turn, Instant::now, hold, expire) == Verdict::Drop {
             break;
         }
         // The frame cap, enforced per chunk: a newline-free stream must not
@@ -151,7 +148,7 @@ fn handle_client(
                 // negotiated-idle window closing — same release path.
                 // Otherwise this is the hold cap's wakeup: lift what is
                 // due and keep waiting for the rest of the line.
-                if deadlines.enforce(Site::Woken, Instant::now(), hold, expire) == Verdict::Drop {
+                if deadlines.enforce(Site::Woken, Instant::now, hold, expire) == Verdict::Drop {
                     break;
                 }
                 continue;
@@ -177,7 +174,7 @@ fn handle_client(
             // paced slow enough to cross the window, and its late hello
             // must not complete. Breaking here drops the rest of the
             // buffer; the loop-top check finishes dropping the connection.
-            if deadlines.enforce(Site::BetweenLines, Instant::now(), hold, expire) == Verdict::Drop {
+            if deadlines.enforce(Site::BetweenLines, Instant::now, hold, expire) == Verdict::Drop {
                 break;
             }
             let mut line_bytes = pending.drain(..=nl).collect::<Vec<u8>>();
