@@ -231,7 +231,7 @@ Item {
         // and together outlast any fixed window. Longer than the slowest
         // single command the helper bounds, a `share` at its 6 s deadline
         // plus the 5 s put-back (SHARE_BOUND and PUT_BACK_BOUND in
-        // daemon/src/seat.rs), so an expiry means the helper is past its
+        // daemon/src/custody.rs), so an expiry means the helper is past its
         // own bounds. An expiry tears the link down rather than only
         // reporting failure (chordAckGuardExpired).
         interval: root.chordGuardMs

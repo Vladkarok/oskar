@@ -185,7 +185,7 @@ hands yet.
 One product, four languages, each with a job:
 
 - **QML** (the Quickshell panel) — what the panel is and where it draws.
-- **JavaScript** (twenty-four pure modules beside the QML, plus three
+- **JavaScript** (twenty-nine pure modules beside the QML, plus three
   generated emoji-data files) — every decision
   the panel makes: what each keycap types, which modifiers a
   hold-column pick needs, how the emoji search ranks, whether the panel

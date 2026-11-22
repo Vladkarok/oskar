@@ -80,7 +80,7 @@ lasting rules are §107.
   cannot recover a failed connect and stays true on a dead peer. The
   `Socket` lives in a Loader and is rebuilt when a hello goes unanswered for
   5 s; the rebuild also clears what the disconnect path would
-  (`SocketWatch.rebuildResets`).
+  (`ShareQueue.connectionReset`).
 - **§11 Superseded by §23.** Caps come from the helper's keymap facts; a
   position the facts do not answer is logged as a keycap miss
   (`KeyboardLayout.reportMisses`), because a correct layout label is no
@@ -361,6 +361,25 @@ lasting rules are §107.
   `readOnly`, the cursor delegates, the `fieldKeyEdit` branch, the guard and
   that test; keep §119's paste branch and restore its middle-click
   MouseArea; re-check typing 2 over the selected 1 of "100" gives "200".
+- **§121 Deepen where the wiring was the bug.** Amends §105–§106: a decision
+  that lived in a QML handler over several ledgers moves behind one pure
+  module that returns actions (§110's shape), without a feature asking. Done
+  because the suites tested copies of the wiring (`tests/layout-follow.qml`
+  restated the follow order by hand) and every fix round landed in the glue.
+  Panel: `SeatFollow.js` (the follow decision), `ShareQueue.js` (the share
+  ladder), `CapPress.js` (hold, dwell, touch), `HintLine.js`, `Placement.js`,
+  `ReadLane.js` + `BoundedRead.qml` (one-shot reads), `SettingsFacade.qml` +
+  `SettingsSurfaces.qml` (what the settings surfaces may reach),
+  `ChromeChip.qml`. Helper: `InstalledKeymap` (one compile, every fact from
+  it), `claims.rs` (§7, pure), `custody.rs` (`input:kb_file`), `deadlines.rs`.
+  Rules the reviews left: the `kb_file` record is written inside the
+  configure's typing-lock acquisition, lock order is typing then custody, and
+  nothing waits on the custody lock across a filesystem call; a deadline is
+  judged on a clock read taken after the lock wait; a press is refused only
+  for a cap that produces input, so Caps, Fn, page and emoji stay live while
+  the helper is not ready. Left as they were, each differing from the shared
+  shape: the clipboard peek, the snapshot read, `CursorPolicy`'s option read,
+  and the language, mode, paste and tone chips.
 
 ## Dead ends — do not retry
 
