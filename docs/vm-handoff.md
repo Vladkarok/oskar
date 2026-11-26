@@ -43,8 +43,8 @@ this is the operating manual.
   (`OSK_EMOJI_FOCUS_LIVE=1 python3 tools/integration/emoji_focus_host.py`).
   The guest half alone waits two minutes for keys nobody sends.
 - **The desk leg is started by its host half too**
-  (`OSK_DESK_LIVE=1 python3 tools/integration/desk_leg.py`, about two and
-  a half minutes). It starts `desk_leg.py --frame` in the guest, which
+  (`OSK_DESK_LIVE=1 python3 tools/integration/desk_leg.py`, about three
+  minutes). It starts `desk_leg.py --frame` in the guest, which
   stops oskar.service, runs `~/oskar`'s helper on the session socket and
   hosts the tree's Panel.qml with `XDG_CONFIG_HOME`/`XDG_STATE_HOME` under
   `/run/user/1000/osk-desk/` — the lab user's own config and state are
