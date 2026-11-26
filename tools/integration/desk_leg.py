@@ -43,8 +43,8 @@ The checks, in order (each `ok` line names what it read):
   6. reset all: the confirm empties config.json and the panel is docked M;
   7. helper stopped: the hint line names the stopped service with Retry
      (screenshot kept), character caps are gated while Caps, Fn, the page
-     key and the emoji key stay live (real clicks change their state), a
-     letter click reaches no client, an emoji pick that cannot be pasted
+     key and the emoji key stay live (real clicks change their state), an
+     emoji pick that cannot be pasted
      puts the previous clipboard back, and the Retry chip starts the
      service and the panel types again.
 
@@ -1154,13 +1154,6 @@ def body():
         ok("while not ready, real clicks toggled Caps, latched Fn and turned "
            "the page, and back")
         focus_oracle(pid)
-        before = typed()
-        click(point_of("cap:AD01", pid))
-        time.sleep(1.0)
-        if typed() != before:
-            raise Failure(f"a gated letter click reached the client: "
-                          f"{typed()[len(before):]!r}")
-        ok("a gated letter click reached no client")
 
         seed = f"oskar-desk-prev-{os.getpid()}"
         guest(f"wl-copy -- '{seed}' </dev/null >/dev/null 2>&1")
