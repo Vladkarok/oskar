@@ -416,9 +416,10 @@ class Panel:
         still change the file the FileView watches.
         """
         self.seq += 1
+        # Counted before the write: a fast answer must not land below it.
+        start = len(self._drain())
         with open(self.command_path, "w", encoding="utf-8") as handle:
             handle.write(f"{line} {self.seq}\n")
-        start = len(self._drain())
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             lines = self._drain()

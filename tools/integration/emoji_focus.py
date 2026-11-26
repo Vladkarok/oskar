@@ -252,18 +252,26 @@ class Panel:
         return out
 
     def command(self, line, expect, timeout=30):
-        self.seq += 1
-        with open(self.command_path, "w", encoding="utf-8") as handle:
-            handle.write(f"{line} {self.seq}\n")
+        """Write one command; return the first matching marker line.
+
+        restart_settle.Panel.command's rule: the answer count is taken
+        before the write, and a `state` query that stays unanswered (the
+        FileView can reload between the truncate and the write and miss
+        the command) is written again."""
         start = len(self.marker_lines())
         deadline = time.monotonic() + timeout
         lines = []
         while time.monotonic() < deadline:
-            lines = self.marker_lines()
-            for out in lines[start:]:
-                if expect in out:
-                    return out
-            time.sleep(0.1)
+            self.seq += 1
+            with open(self.command_path, "w", encoding="utf-8") as handle:
+                handle.write(f"{line} {self.seq}\n")
+            resend = time.monotonic() + 5 if line == "state" else deadline
+            while time.monotonic() < min(resend, deadline):
+                lines = self.marker_lines()
+                for out in lines[start:]:
+                    if expect in out:
+                        return out
+                time.sleep(0.1)
         raise Failure(f"panel never answered {line!r} with {expect!r}; "
                       f"shell log tail: {lines[-12:]}")
 
