@@ -52,7 +52,7 @@ this is the operating manual.
   is a QMP pointer event aimed at a target the frame locates in the
   scene; the verdicts come from a raw-mode reader in a kitty window
   (`/tmp/osk-desk-typed.bin`), the private config.json/state.json,
-  `hyprctl layers` and `wl-paste`. `OSK_DESK_ONLY=typing,paste,chrome,helper`
+  `hyprctl layers` and `wl-paste`. `OSK_DESK_ONLY=typing,paste,language,emoji,chrome,helper`
   narrows a run to those sections (for mutation runs);
   `OSK_DESK_SHOTS=<dir>` names the host directory the screenshots
   (settings, drag, helper stopped, failed pick, and the screen at a
@@ -203,8 +203,8 @@ ssh omarchy-vm 'export XDG_RUNTIME_DIR=/run/user/$(id -u); for d in $XDG_RUNTIME
 
 `OSK_WALL_LIVE=1 tools/test-wall.sh` covers the desk checklist with real
 compositor input in the lab: typing (letters, Shift, a Ctrl chord, a held
-BackSpace repeating and stopping), the layout toggle both ways and after
-a helper restart, the hold column, the emoji page (search, pick, the
+BackSpace repeating and stopping), the layout followed both ways and after
+a helper restart, the language chooser moving every physical keyboard, the hold column, the emoji page (search, pick, the
 character in the client, and a failed pick putting the previous clipboard
 back), the paste chip (hover and click), settings (size, mode, a custom
 colour, reset all, persisted across close/reopen and a re-host from
@@ -228,9 +228,10 @@ recovery). What is left to a human on the real desk:
   Hyprland; the lab runs stock 0.57.2. An `omarchy restart shell` of the
   owner's real shell is not run by the wall (the legs restart the helper
   and re-host the panel instead).
-- **Other clients.** Typing and pasting are checked into kitty, foot, an
-  XWayland window and Electron; a browser, a wine app or any other
-  client the owner uses daily is not.
+- **Other clients.** The wall types and pastes into kitty and foot (the
+  nested suite, `tools/nested-session.sh tools/smoke-daemon.sh`, adds an
+  XWayland window and Electron, outside the wall); a browser, a wine app
+  or any other client the owner uses daily is not checked.
 
 ## Still to do here
 
