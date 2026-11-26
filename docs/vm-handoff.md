@@ -202,16 +202,19 @@ ssh omarchy-vm 'export XDG_RUNTIME_DIR=/run/user/$(id -u); for d in $XDG_RUNTIME
 ## What the wall does not check
 
 `OSK_WALL_LIVE=1 tools/test-wall.sh` covers the desk checklist with real
-compositor input in the lab: typing (letters, Shift, a Ctrl chord, a held
-BackSpace repeating and stopping), the layout followed both ways and after
-a helper restart, the language chooser moving every physical keyboard, the hold column, the emoji page (search, pick, the
-character in the client, and a failed pick putting the previous clipboard
-back), the paste chip (hover and click), settings (size, mode, a custom
-colour, reset all, persisted across close/reopen and a re-host from
-disk), dragging the floating card (and its place after reopening), the
-gear and dismiss chips (click and tooltip), and the stopped helper (the
-notice, Retry, gated character caps with Caps/Fn/page/emoji live,
-recovery). What is left to a human on the real desk:
+compositor input in the lab: typing (letters, Shift, a Ctrl chord, a
+held BackSpace repeating and stopping), the physical layout toggle (Caps
+Lock, the lab's grp:caps_toggle) followed by the caps through every
+group, a keyboard switched on its own followed after a helper restart,
+the language chooser moving every physical keyboard, the hold column,
+the emoji page (search, pick, the character in the client, and a failed
+pick putting the previous clipboard back), the paste chip (hover and
+click), settings (size, mode, a custom colour, reset all, persisted
+across close/reopen and a re-host from disk), dragging the floating card
+(and its place after reopening), the gear and dismiss chips (click and
+tooltip), and the stopped helper (the notice, Retry, gated character
+caps with Caps/Fn/page/emoji live, recovery). What is left to a human on
+the real desk:
 
 - **How it looks.** Colours, contrast, font rendering, the dim of gated
   caps, where a tooltip stands against its glyph, the drag line's states,

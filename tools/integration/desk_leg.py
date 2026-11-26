@@ -25,7 +25,9 @@ The checks, in order (each `ok` line names what it read):
   2. paste chip: a click pastes the copied text into the client;
      language: the header's language control (the chooser, with more than
      two layouts) moves every physical keyboard to the clicked group and
-     back, and the panel draws it;
+     back, and the panel draws it; the physical toggle key (the lab's
+     grp:caps_toggle, sent on the QMP keyboard) is followed by the caps
+     through every group;
      emoji: the emoji key opens the page, clicked letters build the search
      query (and reach no client), and a click on the result puts the emoji
      into the client;
@@ -238,6 +240,9 @@ Item {
             codes: kb ? kb.layoutCodes : null,
             group: kb ? kb.groupCursor : null,
             switchSet: kb ? kb.switchKeyboards : null,
+            factsAD01: kb && kb.capsFacts && kb.capsFacts.AD01
+                && kb.capsFacts.AD01.length > 0
+                ? String(kb.capsFacts.AD01[0].text) : null,
             mode: panel ? panel.mode : null,
             sizePreset: panel ? panel.sizePreset : null,
             overrides: panel ? panel.userOverrides : null,
@@ -611,6 +616,16 @@ def layers(pid):
     return found
 
 
+def sendkey(key):
+    """One physical key on the lab's QMP keyboard."""
+    result = subprocess.run(
+        ["virsh", "-c", "qemu:///session", "qemu-monitor-command", "--hmp",
+         DOMAIN, f"sendkey {key}"], capture_output=True, text=True,
+        timeout=30, stdin=subprocess.DEVNULL)
+    if result.returncode != 0:
+        raise Failure(f"QMP sendkey {key} failed: {result.stderr.strip()}")
+
+
 def wheel(down):
     name = "wheel-down" if down else "wheel-up"
     for pressed in ("true", "false"):
@@ -921,6 +936,26 @@ def body():
         back = choose("us")
         ok(f"clicks on the language control moved the physical keyboards to "
            f"ua {moved} and back to us {back}")
+
+        # The physical toggle (the lab's grp:caps_toggle) on the QMP
+        # keyboard: the caps follow it through every group and back. A
+        # flip nobody commanded is held inside SettleGuard's window (10 s
+        # from the ready, re-anchored by a click inside it, as the chooser
+        # clicks above were); past it, it is followed at first sight.
+        time.sleep(11.0)
+        drawn = []
+        for step in range(1, len(codes) + 1):
+            sendkey("caps_lock")
+            group = step % len(codes)
+            wait_for(lambda: (lambda t: t["group"] == group and t["ready"])(
+                state()), 10, f"the caps to follow the physical toggle to "
+                f"group {group} ({codes[group]})")
+            drawn.append(f"{codes[group]}:{state()['factsAD01']}")
+        if not drawn[0].endswith("\u0439"):
+            raise Failure(f"after the physical toggle to ua the caps draw "
+                          f"{drawn[0]}, expected AD01 = \u0439")
+        ok(f"the physical layout toggle was followed by the caps through "
+           f"every group and back: {drawn}")
 
     # ---- 2b. the emoji page: search, pick, the character in the client ----
     if wanted("emoji"):
