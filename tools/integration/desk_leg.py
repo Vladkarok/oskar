@@ -72,7 +72,14 @@ CMD = f"{GUEST_RUNTIME}/osk-desk-cmd"
 LOG = f"{GUEST_RUNTIME}/osk-desk-log"
 TYPED = "/tmp/osk-desk-typed.bin"
 RAW_READER = "/tmp/osk-desk-raw.py"
+CLIP_LOG = f"{GUEST_RUNTIME}/osk-desk-clip.log"
 ORACLE = "desktarget"
+# The compositor's keyboards that are not a physical seat device: the
+# helper's and fcitx5's virtual keyboards, and the ACPI buttons.
+NOT_PHYSICAL = ("hl-virtual-keyboard", "power-button", "sleep-button",
+                "video-bus")
+# The lab's input zoo: two QEMU USB keyboards and the PS/2 one.
+LAB_PHYSICAL_KEYBOARDS = 3
 PANEL_NS = "io.github.vladkarok.oskar"
 SETTINGS_NS = "io.github.vladkarok.oskar.settings"
 MARK = "[desk] "
@@ -274,6 +281,9 @@ Item {
             var command = String(text() || "").trim()
             if (command === "") return
             var parts = command.split(" ")
+            // The answer below follows this line: the driver takes only an
+            // answer after its own sequence number, never a late duplicate.
+            log("seq " + parts[parts.length - 1])
             switch (parts[0]) {
             case "open":
                 panel.opened = true
@@ -374,18 +384,26 @@ class _Hosted:
         FileView can reload between the two, read nothing and miss the
         write (measured: one command in a few hundred went unanswered).
         Every command the shell serves is idempotent, so a silent one is
-        written again with a fresh sequence number."""
+        written again with a fresh sequence number. The shell logs `seq N`
+        before each answer, and only an answer after one of THIS command's
+        numbers counts: a late or doubled answer to an earlier command is
+        never read as this one's."""
         word = line.split(" ")[0]
         start = len(self.marker_lines())
         deadline = time.monotonic() + timeout
+        sent = set()
         while time.monotonic() < deadline:
             self.seq += 1
+            sent.add(f"seq {self.seq}")
             with open(self.command_path, "w", encoding="utf-8") as handle:
                 handle.write(f"{line} {self.seq}\n")
             resend = time.monotonic() + 4
             while time.monotonic() < min(resend, deadline):
+                armed = False
                 for out in self.marker_lines()[start:]:
-                    if out.startswith(word + " "):
+                    if out in sent:
+                        armed = True
+                    elif armed and out.startswith(word + " "):
                         return out
                 time.sleep(0.05)
         raise Failure(f"the hosted panel never answered {line!r}")
@@ -475,23 +493,26 @@ def frame():
                     time.sleep(0.05)
                     continue
                 served = text
-                command = text.rsplit(" ", 1)[0]
+                command, seq = text.rsplit(" ", 1)
+                # Every reply names the command it answers, so the host
+                # never takes a late reply to an earlier command.
+                reply = f"reply#{seq} "
                 if command == "quit":
-                    _note("reply quit {}")
+                    _note(reply + "quit {}")
                     break
                 if command == "helper-stop":
                     helper.close()
-                    _note("reply helper-stop {}")
+                    _note(reply + "helper-stop {}")
                     continue
                 if command == "helper-start":
                     helper = _Helper(repo, "2")
                     own_socket_or_die()
-                    _note("reply helper-start {}")
+                    _note(reply + "helper-start {}")
                     continue
                 try:
-                    _note("reply " + hosted.command(command))
+                    _note(reply + hosted.command(command))
                 except Failure as failure:
-                    _note(f"reply error {json.dumps(str(failure))}")
+                    _note(reply + f"error {json.dumps(str(failure))}")
             else:
                 _note("frame-timeout")
     finally:
@@ -581,13 +602,14 @@ def ask(command, timeout=30):
     word = command.split(" ")[0]
     start = len(frame_log())
     guest(f"printf '%s\\n' '{command} {_SEQ['n']}' > {CMD}")
+    tag = f" reply#{_SEQ['n']} "
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for line in frame_log()[start:]:
-            at = line.find(" reply ")
+            at = line.find(tag)
             if at == -1:
                 continue
-            body = line[at + len(" reply "):]
+            body = line[at + len(tag):]
             if body.startswith("error "):
                 raise Failure(f"frame: {command!r}: {body[6:]}")
             if body.startswith(word + " "):
@@ -705,9 +727,15 @@ def ok(line):
 
 
 def launch_oracle():
-    guest("pkill -f 'kitty --title=" + ORACLE + "' 2>/dev/null; "
+    # The lab collects Omarchy's crash notifications, and a click on one
+    # opens an agent terminal (app-id org.omarchy.agent) that takes focus
+    # from the oracle: dismiss them, and close any such terminal, first.
+    # Each `pkill -f` pattern starts with a bracket so it cannot match the
+    # guest shell running this very command line, which a plain pattern
+    # kills before the rest of the line runs.
+    guest("pkill -f '[k]itty --title=" + ORACLE + "' 2>/dev/null; "
           "omarchy-shell -q notifications dismissAll 2>/dev/null; "
-          "pkill -f 'app-id=org.omarchy.agent' 2>/dev/null; sleep 0.5; true")
+          "pkill -f '[a]pp-id=org.omarchy.agent' 2>/dev/null; sleep 0.5; true")
     reader = ("import os, sys, tty\n"
               "tty.setraw(0)\n"
               "out = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | "
@@ -769,6 +797,7 @@ def run_host():
         raise Failure("set OSK_DESK_LIVE=1 to drive the lab")
     if os.uname().nodename == LAB_HOSTNAME:
         raise Failure("the desk leg's driver runs on the lab HOST, not the guest")
+    check_only()
     if subprocess.run(["virsh", "-c", "qemu:///session", "domstate", DOMAIN],
                       capture_output=True, stdin=subprocess.DEVNULL,
                       timeout=30).returncode != 0:
@@ -810,12 +839,12 @@ def run_host():
         try:
             ask("quit", timeout=20)
         except Failure:
-            guest("pkill -f 'desk_leg.py --frame' 2>/dev/null; true")
+            guest("pkill -f '[d]esk_leg.py --frame' 2>/dev/null; true")
         try:
             frame_proc.wait(timeout=40)
         except subprocess.TimeoutExpired:
             frame_proc.kill()
-        guest("pkill -f 'kitty --title=" + ORACLE + "' 2>/dev/null; "
+        guest("pkill -f '[k]itty --title=" + ORACLE + "' 2>/dev/null; "
               f"rm -f {RAW_READER} {TYPED}; true")
         os.makedirs(out_dir, exist_ok=True)
         for path in SHOTS:
@@ -824,13 +853,17 @@ def run_host():
                            stdin=subprocess.DEVNULL)
         if SHOTS:
             print(f"shots {out_dir}", flush=True)
-        if any("frame-exit" in l for l in frame_log()):
-            print("ok    lab restored: the frame exited and restarted "
-                  "oskar.service", flush=True)
+        exited = any("frame-exit" in l for l in frame_log())
         if guest("systemctl --user is-active oskar.service").stdout.strip() \
                 != "active":
             guest("systemctl --user start oskar.service")
             raise Failure("oskar.service was not active after the leg")
+        if exited:
+            print("ok    lab restored: the frame exited and restarted "
+                  "oskar.service", flush=True)
+
+
+SECTIONS = ("typing", "paste", "language", "emoji", "chrome", "helper")
 
 
 def wanted(section):
@@ -838,6 +871,15 @@ def wanted(section):
     sections (mutation runs); unset runs all of them."""
     only = os.environ.get("OSK_DESK_ONLY", "")
     return not only or section in only.split(",")
+
+
+def check_only():
+    """A misspelt section would run nothing and still end green."""
+    only = os.environ.get("OSK_DESK_ONLY", "")
+    unknown = [name for name in only.split(",") if only and name not in SECTIONS]
+    if unknown:
+        raise Failure(f"OSK_DESK_ONLY names unknown sections {unknown}; "
+                      f"known: {','.join(SECTIONS)}")
 
 
 def body():
@@ -911,22 +953,34 @@ def body():
             raise Failure(f"the panel names no keyboards to switch: {s}")
 
         def seat_groups():
+            """Every PHYSICAL keyboard the compositor lists, by its own
+            list: the panel's switch set is what is under test, so it
+            cannot also be the list the verdict is read over."""
             try:
                 keyboards = json.loads(guest("hyprctl devices -j").stdout)[
                     "keyboards"]
             except (json.JSONDecodeError, KeyError):
                 return {}
             return {k["name"]: k["active_layout_index"] for k in keyboards
-                    if k["name"] in switch_set}
+                    if not k["name"].startswith(NOT_PHYSICAL)}
+
+        physical = sorted(seat_groups())
+        if len(physical) < LAB_PHYSICAL_KEYBOARDS:
+            raise Failure(f"the lab seat lists {physical}, expected "
+                          f"{LAB_PHYSICAL_KEYBOARDS} physical keyboards")
+        missing = [name for name in physical if name not in switch_set]
+        if missing:
+            raise Failure(f"the panel's switch set {switch_set} leaves out "
+                          f"the physical keyboards {missing}")
 
         def choose(code):
             group = codes.index(code)
             click(point_of("langchip", pid), settle=0.8)
             if len(codes) > 2:
                 click(point_of(f"langrow:{group}", pid), settle=0.8)
-            wait_for(lambda: set(seat_groups().values()) == {group}
-                     and len(seat_groups()) == len(switch_set), 10,
-                     f"every switch-set keyboard at group {group} ({code}); "
+            wait_for(lambda: (lambda seat: set(seat.values()) == {group}
+                              and sorted(seat) == physical)(seat_groups()), 10,
+                     f"every physical keyboard at group {group} ({code}); "
                      f"seat {seat_groups()}")
             wait_for(lambda: state()["group"] == group, 10,
                      f"the panel to draw group {group}")
@@ -1161,18 +1215,33 @@ def body():
         click(point_of("cap:emoji", pid), settle=1.0)
         wait_for(lambda: state()["emojiOpen"] is True, 5, "the emoji page to open")
         cell = ask("geom emojicell")
-        click(point_of("emojicell", pid), settle=0.4)
+        # Every clipboard change from here on, one record each: the seed
+        # coming back proves a restore only after the pick replaced it.
+        guest(f"rm -f {CLIP_LOG}; nohup wl-paste --watch sh -c "
+              f"'printf \"<%s>\\n\" \"$(cat)\" >> {CLIP_LOG}' "
+              ">/dev/null 2>&1 </dev/null & sleep 0.8; true")
+        try:
+            click(point_of("emojicell", pid), settle=0.4)
 
-        def serves():
-            return guest("wl-paste --no-newline 2>/dev/null").stdout
+            def records():
+                return guest(f"command cat {CLIP_LOG} 2>/dev/null").stdout
 
-        wait_for(lambda: state()["hint"]["text"].startswith("The pick did not"),
-                 8, "the failed pick's notice")
-        wait_for(lambda: serves() == seed, 8, "the previous clipboard to return")
+            wait_for(lambda: state()["hint"]["text"].startswith(
+                "The pick did not"), 8, "the failed pick's notice")
+            emoji = f"<{cell.get('text')}>"
+            seeded = f"<{seed}>"
+            wait_for(lambda: emoji in records() and seeded in
+                     records()[records().index(emoji):], 8,
+                     f"the clipboard to serve {emoji} and then {seeded} "
+                     "again")
+        finally:
+            # By the log path: the lab's own clipboard watchers stay.
+            guest(f"pkill -f '[w]l-paste --watch sh -c .*{CLIP_LOG}' "
+                  f"2>/dev/null; rm -f {CLIP_LOG}; true")
         shot("pick-failed")
         ok(f"the emoji key opened the page while not ready; a pick of "
-           f"{cell.get('text')!r} that could not paste said so and put "
-           f"{seed!r} back on the clipboard")
+           f"{cell.get('text')!r} that could not paste took the clipboard, "
+           f"said so and put {seed!r} back")
         click(point_of("cap:emoji", pid), settle=0.8)
         wait_for(lambda: state()["emojiOpen"] is False, 5, "the emoji page to close")
 

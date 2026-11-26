@@ -53,12 +53,28 @@ this is the operating manual.
   scene; the verdicts come from a raw-mode reader in a kitty window
   (`/tmp/osk-desk-typed.bin`), the private config.json/state.json,
   `hyprctl layers` and `wl-paste`. `OSK_DESK_ONLY=typing,paste,language,emoji,chrome,helper`
-  narrows a run to those sections (for mutation runs);
+  narrows a run to those sections (for mutation runs; an unknown name
+  fails the run, and the wall unsets the variable, and `OSK_CANARY_TREE`,
+  for its own runs);
   `OSK_DESK_SHOTS=<dir>` names the host directory the screenshots
   (settings, drag, helper stopped, failed pick, and the screen at a
   failure) are copied to. Its Retry check starts the packaged
   oskar.service through the product's own Retry, and the frame restarts
-  the service on exit whatever happened.
+  the service on exit: on a failure, on its own 900 s deadline, and on a
+  SIGINT or SIGTERM (every leg unwinds through its finally blocks on the
+  first of either and ignores the rest). Only a SIGKILL skips that; then
+  `systemctl --user start oskar.service` and closing the `desktarget`
+  kitty are by hand.
+- **The dwell leg never touches the lab user's config.** Its dwell
+  settings go to `/run/user/1000/osk-dwell-config.json`, which the QMP
+  guest frame (`OSK_QMP_CONFIG=<file>`) copies into a private
+  `XDG_CONFIG_HOME` under `/run/user/1000/osk-qmp-home/` before the panel
+  boots.
+- **Interrupting the wall.** Ctrl-C sends the running leg one SIGINT (a
+  guest leg's goes to the guest over ssh), lets it restore the lab, and
+  runs no further leg. A leg that fails or times out is interrupted in the
+  guest the same way and the wall waits for the lab to come free; a lab
+  still held after two minutes stops the remaining legs with a SKIP row.
 - **One at a time.** The script and the libvirt domain open the same
   qcow2; running both at once corrupts it.
 - Differences under libvirt: the display is SPICE rather than a QEMU GTK

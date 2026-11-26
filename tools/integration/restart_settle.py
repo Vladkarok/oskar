@@ -104,6 +104,10 @@ class LabSession:
                     raise Failure("the packaged service would not stop: "
                                   + state.strip())
                 continue
+        # Four stops that each timed out fall out of the loop above.
+        if service_active():
+            raise Failure("the packaged service would not stop: four "
+                          "`systemctl stop` calls timed out")
         # A stale socket file from the dying daemon reads as "another
         # daemon owns the socket" to the next one (measured live, canary).
         stale = os.path.join(RUNTIME, "oskar/control.sock")
@@ -420,6 +424,9 @@ Item {
             var command = String(text() || "").trim()
             if (command === "") return
             var parts = command.split(" ")
+            // The answer below follows this line: the driver takes only an
+            // answer after its own sequence number, never a late duplicate.
+            log("seq " + parts[parts.length - 1])
             switch (parts[0]) {
             case "open":
                 panel.opened = true
@@ -546,19 +553,27 @@ class Panel:
         a write, and the FileView can reload between the two and miss the
         command: a `state` query, the one command with no effect, is
         written again when it stays unanswered (measured: a query went
-        unanswered right after a click on a freshly booted lab)."""
+        unanswered right after a click on a freshly booted lab). The shell
+        logs `seq N` before each answer, and only an answer after one of
+        THIS command's numbers counts: a late or doubled answer to an
+        earlier command is never read as this one's."""
         start = len(self.marker_lines())
         deadline = time.monotonic() + timeout
         lines = []
+        sent = set()
         while time.monotonic() < deadline:
             self.seq += 1
+            sent.add(f"seq {self.seq}")
             with open(self.command_path, "w", encoding="utf-8") as handle:
                 handle.write(f"{line} {self.seq}\n")
             resend = time.monotonic() + 5 if line == "state" else deadline
             while time.monotonic() < min(resend, deadline):
                 lines = self.marker_lines()
+                armed = False
                 for out in lines[start:]:
-                    if expect in out:
+                    if out in sent:
+                        armed = True
+                    elif armed and expect in out:
                         return out
                 time.sleep(0.1)
         raise Failure(f"panel never answered {line!r} with {expect!r}; "

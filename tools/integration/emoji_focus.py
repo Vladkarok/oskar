@@ -185,6 +185,9 @@ Item {
             var command = String(text() || "").trim()
             if (command === "") return
             var parts = command.split(" ")
+            // The answer below follows this line: the driver takes only an
+            // answer after its own sequence number, never a late duplicate.
+            log("seq " + parts[parts.length - 1])
             switch (parts[0]) {
             case "open":
                 panel.opened = true
@@ -257,19 +260,25 @@ class Panel:
         restart_settle.Panel.command's rule: the answer count is taken
         before the write, and a `state` query that stays unanswered (the
         FileView can reload between the truncate and the write and miss
-        the command) is written again."""
+        the command) is written again. Only an answer after the shell's
+        `seq N` line for one of this command's numbers counts."""
         start = len(self.marker_lines())
         deadline = time.monotonic() + timeout
         lines = []
+        sent = set()
         while time.monotonic() < deadline:
             self.seq += 1
+            sent.add(f"seq {self.seq}")
             with open(self.command_path, "w", encoding="utf-8") as handle:
                 handle.write(f"{line} {self.seq}\n")
             resend = time.monotonic() + 5 if line == "state" else deadline
             while time.monotonic() < min(resend, deadline):
                 lines = self.marker_lines()
+                armed = False
                 for out in lines[start:]:
-                    if expect in out:
+                    if out in sent:
+                        armed = True
+                    elif armed and expect in out:
                         return out
                 time.sleep(0.1)
         raise Failure(f"panel never answered {line!r} with {expect!r}; "
