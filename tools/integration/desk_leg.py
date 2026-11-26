@@ -23,6 +23,9 @@ The checks, in order (each `ok` line names what it read):
   1. typing: q; Shift then q is Q; Ctrl then c is ^C (0x03, through a raw
      tty); BackSpace held down repeats, and stops when released;
   2. paste chip: a click pastes the copied text into the client;
+     language: the header's language control (the chooser, with more than
+     two layouts) moves every physical keyboard to the clicked group and
+     back, and the panel draws it;
      emoji: the emoji key opens the page, clicked letters build the search
      query (and reach no client), and a click on the result puts the emoji
      into the client;
@@ -165,6 +168,16 @@ Item {
             return o.carried !== undefined && o.grabbed !== undefined
                 && o.shortenBy !== undefined
         })
+        // The header's language control (a toggle or the chooser's
+        // opener, by the installed layout count).
+        if (kind === "langchip") return first(function (o) {
+            return o.shape !== undefined && o.mapToItem !== undefined
+                && (o.shape === "direct" || o.shape === "menu")
+        })
+        if (kind === "langrow") return first(function (o) {
+            return o.entry !== undefined && o.entry
+                && String(o.entry.group) === arg && o.mapToItem !== undefined
+        })
         if (kind === "swatch") return first(function (o) {
             return o.hex !== undefined && typeof o.hex === "string"
                 && o.width > 0
@@ -224,6 +237,7 @@ Item {
             ready: kb ? kb.inputReady : null,
             codes: kb ? kb.layoutCodes : null,
             group: kb ? kb.groupCursor : null,
+            switchSet: kb ? kb.switchKeyboards : null,
             mode: panel ? panel.mode : null,
             sizePreset: panel ? panel.sizePreset : null,
             overrides: panel ? panel.userOverrides : null,
@@ -805,7 +819,7 @@ def run_host():
 
 
 def wanted(section):
-    """OSK_DESK_ONLY=typing,paste,emoji,chrome,helper narrows a run to those
+    """OSK_DESK_ONLY=typing,paste,language,emoji,chrome,helper narrows a run to those
     sections (mutation runs); unset runs all of them."""
     only = os.environ.get("OSK_DESK_ONLY", "")
     return not only or section in only.split(",")
@@ -873,6 +887,40 @@ def body():
                    "a click on the paste chip")
         ok(f"a click on the paste chip pasted {phrase!r} into the client")
         move(*oracle_point(layers(pid)[PANEL_NS][0][1]))
+
+    # ---- 2a. the language control moves the physical keyboards ----
+    if wanted("language"):
+        s = state()
+        codes, switch_set = s["codes"], s["switchSet"]
+        if not switch_set:
+            raise Failure(f"the panel names no keyboards to switch: {s}")
+
+        def seat_groups():
+            try:
+                keyboards = json.loads(guest("hyprctl devices -j").stdout)[
+                    "keyboards"]
+            except (json.JSONDecodeError, KeyError):
+                return {}
+            return {k["name"]: k["active_layout_index"] for k in keyboards
+                    if k["name"] in switch_set}
+
+        def choose(code):
+            group = codes.index(code)
+            click(point_of("langchip", pid), settle=0.8)
+            if len(codes) > 2:
+                click(point_of(f"langrow:{group}", pid), settle=0.8)
+            wait_for(lambda: set(seat_groups().values()) == {group}
+                     and len(seat_groups()) == len(switch_set), 10,
+                     f"every switch-set keyboard at group {group} ({code}); "
+                     f"seat {seat_groups()}")
+            wait_for(lambda: state()["group"] == group, 10,
+                     f"the panel to draw group {group}")
+            return seat_groups()
+
+        moved = choose("ua")
+        back = choose("us")
+        ok(f"clicks on the language control moved the physical keyboards to "
+           f"ua {moved} and back to us {back}")
 
     # ---- 2b. the emoji page: search, pick, the character in the client ----
     if wanted("emoji"):
