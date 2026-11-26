@@ -24,7 +24,9 @@ packaged OSK service for its whole lifetime and starts it again on the
 way out, whatever the outcome.
 """
 
+import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -42,6 +44,32 @@ LOG_PATH = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""),
                         "osk-qmp-log")
 SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""),
                       "oskar/control.sock")
+PRIVATE_HOME = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""),
+                            "osk-qmp-home")
+
+
+def panel_env():
+    """With OSK_QMP_CONFIG=<file>, the panel reads that file as its
+    config.json from a private XDG_CONFIG_HOME (and keeps its state in a
+    private XDG_STATE_HOME), so a leg that needs a setting never writes the
+    lab user's own config. Without it, the panel runs under the lab user's
+    own dirs, as the canary needs."""
+    source = os.environ.get("OSK_QMP_CONFIG")
+    if not source:
+        return None
+    with open(source, encoding="utf-8") as handle:
+        json.load(handle)
+    shutil.rmtree(PRIVATE_HOME, ignore_errors=True)
+    config = os.path.join(PRIVATE_HOME, "config")
+    os.makedirs(os.path.join(config, "oskar"))
+    os.makedirs(os.path.join(PRIVATE_HOME, "state"))
+    # The shell's Commons read the omarchy theme and language here.
+    os.symlink(os.path.expanduser("~/.config/omarchy"),
+               os.path.join(config, "omarchy"))
+    shutil.copyfile(source, os.path.join(config, "oskar", "config.json"))
+    note(f"private-config {config}/oskar/config.json")
+    return dict(os.environ, XDG_CONFIG_HOME=config,
+                XDG_STATE_HOME=os.path.join(PRIVATE_HOME, "state"))
 
 
 def note(line):
@@ -83,6 +111,7 @@ def main():
         frame()
     finally:
         restore_service()
+        shutil.rmtree(PRIVATE_HOME, ignore_errors=True)
 
 
 def frame():
@@ -110,6 +139,10 @@ def frame():
                 if attempt == 3:
                     raise
                 continue
+        # Four stops that each timed out fall out of the loop above.
+        if service_active():
+            raise Failure("the packaged service would not stop: four "
+                          "`systemctl stop` calls timed out")
         if os.path.exists(SOCKET):
             os.unlink(SOCKET)
 
@@ -119,7 +152,7 @@ def frame():
             daemon.wait_socket()
             own_socket_or_die()
             note(f"daemon-pid {daemon.process.pid}")
-            panel = Panel(repo)
+            panel = Panel(repo, panel_env())
             wait_for(lambda: any(l == "alive" for l in panel.marker_lines()),
                      120, "the hosted panel to start")
             panel.command("open", "opened")

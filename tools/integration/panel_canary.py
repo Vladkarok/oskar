@@ -497,7 +497,7 @@ class CanaryDaemon(Daemon):
 class Panel:
     """The real panel, hosted by a minimal shell and driven by command file."""
 
-    def __init__(self, repo):
+    def __init__(self, repo, env=None):
         self.seq = 0
         self.cfg = os.path.join(RUNTIME, "osk-canary-shell")
         os.makedirs(self.cfg, exist_ok=True)
@@ -519,7 +519,7 @@ class Panel:
         self.log = open(os.path.join(RUNTIME, "osk-canary-shell.log"), "w+")
         self.process = subprocess.Popen(
             ["quickshell", "-p", shell],
-            stdout=self.log, stderr=subprocess.STDOUT,
+            stdout=self.log, stderr=subprocess.STDOUT, env=env,
         )
 
     def raw_lines(self):
@@ -741,6 +741,10 @@ def _run_leg(repo, window_start):
                     raise Failure("the packaged service would not stop: "
                                   + state.strip())
                 continue
+        # Four stops that each timed out fall out of the loop above.
+        if service_active():
+            raise Failure("the packaged service would not stop: four "
+                          "`systemctl stop` calls timed out")
         # A stale socket file from the dying daemon reads as 'another
         # daemon owns the socket' to the fresh one. With the service
         # confirmed down, the path is ours to clear.
@@ -1377,7 +1381,7 @@ def mask_leg():
     # one launches an agent terminal that takes focus: dismiss them and
     # any such terminal before the first real click.
     _guest("omarchy-shell -q notifications dismissAll; "
-           "pkill -f 'app-id=org.omarchy.agent' 2>/dev/null; "
+           "pkill -f '[a]pp-id=org.omarchy.agent' 2>/dev/null; "
            "pkill -x kitty 2>/dev/null; sleep 1; true")
     _guest("nohup kitty --title=mtarget sh -c 'sleep 600' >/dev/null "
            "2>&1 & sleep 2; true")
@@ -1562,13 +1566,15 @@ def chip_hover_leg():
           f"not a wait after the change (bound {TOOLTIP_PROBE_BOUND_MS} ms)")
 
 
-def _start_frame(tree):
+def _start_frame(tree, env=""):
+    """`env` is a guest-shell assignment prefix for the frame, such as
+    `OSK_QMP_CONFIG=<file> ` for a private config home."""
     _guest("rm -f /run/user/1000/osk-qmp-log /run/user/1000/osk-qmp-cmd")
     subprocess.Popen(
         ["ssh", GUEST,
          "export XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 "
          "HYPRLAND_INSTANCE_SIGNATURE=$(ls /run/user/1000/hypr | head -1); "
-         f"cd {tree} && pwd && python3 tools/integration/qmp_guest_frame.py"],
+         f"cd {tree} && pwd && {env}python3 tools/integration/qmp_guest_frame.py"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _wait_frame("frame-ready")
 

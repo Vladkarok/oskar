@@ -32,9 +32,11 @@ that character as the installed keymap's level 3 of the held position.
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -47,6 +49,26 @@ LIVE = os.environ.get("OSK_HOLD_LEG_LIVE", "") == "1"
 
 class Failure(Exception):
     pass
+
+
+def _unwind_once(signum, _frame):
+    """SIGINT or SIGTERM ends a leg THROUGH its finally blocks, which stop
+    what it hosted and restart the lab's service; Python's default SIGTERM
+    skips them. The first signal unwinds and later ones are ignored: a
+    Ctrl-C reaches a leg both from the terminal and through the wall's
+    `timeout`, and a second interrupt landing inside a finally would skip
+    the rest of that restore."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if signum == signal.SIGINT:
+        raise KeyboardInterrupt
+    raise SystemExit(128 + signum)
+
+
+# Every lab leg imports this module, so every leg gets the handler.
+if threading.current_thread() is threading.main_thread():
+    signal.signal(signal.SIGINT, _unwind_once)
+    signal.signal(signal.SIGTERM, _unwind_once)
 
 
 def guard():
@@ -90,10 +112,20 @@ class LiveSession:
 
     def __enter__(self):
         if self.active:
-            subprocess.run(
-                ["systemctl", "--user", "stop", "oskar.service"],
-                capture_output=True, timeout=30, check=True,
-            )
+            try:
+                subprocess.run(
+                    ["systemctl", "--user", "stop", "oskar.service"],
+                    capture_output=True, timeout=30, check=True,
+                )
+            except (subprocess.CalledProcessError,
+                    subprocess.TimeoutExpired):
+                # __exit__ does not run for a failed __enter__: the
+                # restart that puts the lab back is ours here.
+                subprocess.run(
+                    ["systemctl", "--user", "start", "oskar.service"],
+                    capture_output=True, timeout=15,
+                )
+                raise
             # Remember the seat's per-keyboard groups so the leg can put
             # the lab back where it found it.
             try:

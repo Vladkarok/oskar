@@ -6,9 +6,10 @@ absolute motion, the panel is the ticket-48 guest frame, and the oracle is
 the strace count of protocol `down` lines the helper receives. No button is
 ever pressed — every character here comes from a rest.
 
-With dwell on (dwell_enabled true, dwell_delay_ms 800, written into the
-lab user's config BEFORE the frame boots — FileView does not see a file
-created after load):
+With dwell on (dwell_enabled true, dwell_delay_ms 800, in a config file
+the frame copies into a PRIVATE config home before the panel boots —
+FileView does not see a file created after load — so the lab user's own
+config.json is never read or written):
   1. a rest on a plain cap types exactly once, and keeps not repeating;
   2. leaving a cap before the delay types nothing;
   3. a rest on a cap with a hold column types once, then opens the column
@@ -20,6 +21,7 @@ The cap points are per lab output size, like the canary's Q cap.
 
   OSK_DWELL_LIVE=1 python3 tools/integration/dwell_leg.py
 """
+import json
 import os
 import subprocess
 import sys
@@ -28,7 +30,9 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import panel_canary as pc  # noqa: E402
 
-CONFIG = "~/.config/oskar/config.json"
+# The leg's own config file in the guest; the frame serves it to the
+# panel from a private XDG_CONFIG_HOME (qmp_guest_frame.panel_env).
+CONFIG = "/run/user/1000/osk-dwell-config.json"
 # Docked, default size preset. PARK is empty band beside the key grid.
 POINTS_BY_OUTPUT = {
     (1920, 1080): {"park": (200, 1000), "q": (643, 902), "w": (696, 902),
@@ -44,23 +48,20 @@ def move(x, y):
             f'{{"type":"abs","data":{{"axis":"y","value":{y * 32767 // height}}}}}]}}}}')
 
 
-def write_config(text):
-    subprocess.run(["ssh", pc.GUEST, f"command cat > {CONFIG}"], input=text,
-                   text=True, capture_output=True, timeout=30)
-
-
-def with_dwell(base, enabled):
-    import json
-    try:
-        config = json.loads(base) if base.strip() else {}
-    except json.JSONDecodeError:
-        raise pc.Failure("the lab's config.json is not JSON; fix it first")
-    config.update({"dwell_enabled": enabled, "dwell_delay_ms": 800})
-    return json.dumps(config, indent=2) + "\n"
+def write_config(enabled):
+    text = json.dumps({"dwell_enabled": enabled, "dwell_delay_ms": 800},
+                      indent=2) + "\n"
+    result = subprocess.run(["ssh", pc.GUEST, f"command cat > {CONFIG}"],
+                            input=text, text=True, capture_output=True,
+                            timeout=30)
+    if result.returncode != 0:
+        raise pc.Failure(f"could not write {CONFIG} in the lab: "
+                         f"{result.stderr.strip()}")
 
 
 def framed(points, body):
-    pc._start_frame(os.environ.get("OSK_CANARY_TREE", "~/oskar"))
+    pc._start_frame(os.environ.get("OSK_CANARY_TREE", "~/oskar"),
+                    env=f"OSK_QMP_CONFIG={CONFIG} ")
     try:
         pc._strace_on(pc._daemon_pid())
         move(*points["park"])
@@ -87,9 +88,8 @@ def main():
     if points is None:
         raise pc.Failure(f"no dwell calibration for a {size[0]}x{size[1]} "
                          "lab output — add one to POINTS_BY_OUTPUT")
-    base = pc._guest(f"command cat {CONFIG} 2>/dev/null").stdout
     try:
-        write_config(with_dwell(base, True))
+        write_config(True)
 
         def dwell_on():
             before = pc._strace_presses()
@@ -120,7 +120,7 @@ def main():
             move(*points["park"])
 
         framed(points, dwell_on)
-        write_config(with_dwell(base, False))
+        write_config(False)
 
         def dwell_off():
             before = pc._strace_presses()
@@ -133,11 +133,7 @@ def main():
         framed(points, dwell_off)
         print("ok    DWELL LEG GREEN")
     finally:
-        # Back exactly as found: a config that did not exist stays absent.
-        if base:
-            write_config(base)
-        else:
-            pc._guest(f"rm -f {CONFIG}")
+        pc._guest(f"rm -f {CONFIG}")
         pc._guest("sudo -n pkill strace; true")
     return 0
 
