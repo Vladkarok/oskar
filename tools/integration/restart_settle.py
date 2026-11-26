@@ -534,18 +534,28 @@ class Panel:
                 if "settle guard: holding" in l]
 
     def command(self, line, expect, timeout=30):
-        self.seq += 1
-        with open(self.command_path, "w", encoding="utf-8") as handle:
-            handle.write(f"{line} {self.seq}\n")
+        """Write one command; return the first matching marker line.
+
+        The answer count is taken BEFORE the write, or a fast answer lands
+        below it and reads as silence. Rewriting the file is a truncate and
+        a write, and the FileView can reload between the two and miss the
+        command: a `state` query, the one command with no effect, is
+        written again when it stays unanswered (measured: a query went
+        unanswered right after a click on a freshly booted lab)."""
         start = len(self.marker_lines())
         deadline = time.monotonic() + timeout
         lines = []
         while time.monotonic() < deadline:
-            lines = self.marker_lines()
-            for out in lines[start:]:
-                if expect in out:
-                    return out
-            time.sleep(0.1)
+            self.seq += 1
+            with open(self.command_path, "w", encoding="utf-8") as handle:
+                handle.write(f"{line} {self.seq}\n")
+            resend = time.monotonic() + 5 if line == "state" else deadline
+            while time.monotonic() < min(resend, deadline):
+                lines = self.marker_lines()
+                for out in lines[start:]:
+                    if expect in out:
+                        return out
+                time.sleep(0.1)
         raise Failure(f"panel never answered {line!r} with {expect!r}; "
                       f"shell log tail: {lines[-12:]}")
 
