@@ -42,6 +42,23 @@ this is the operating manual.
 - **The emoji-focus leg is started by its host half**
   (`OSK_EMOJI_FOCUS_LIVE=1 python3 tools/integration/emoji_focus_host.py`).
   The guest half alone waits two minutes for keys nobody sends.
+- **The desk leg is started by its host half too**
+  (`OSK_DESK_LIVE=1 python3 tools/integration/desk_leg.py`, about two and
+  a half minutes). It starts `desk_leg.py --frame` in the guest, which
+  stops oskar.service, runs `~/oskar`'s helper on the session socket and
+  hosts the tree's Panel.qml with `XDG_CONFIG_HOME`/`XDG_STATE_HOME` under
+  `/run/user/1000/osk-desk/` — the lab user's own config and state are
+  never read or written. Every click, hover, drag, wheel and held button
+  is a QMP pointer event aimed at a target the frame locates in the
+  scene; the verdicts come from a raw-mode reader in a kitty window
+  (`/tmp/osk-desk-typed.bin`), the private config.json/state.json,
+  `hyprctl layers` and `wl-paste`. `OSK_DESK_ONLY=typing,paste,chrome,helper`
+  narrows a run to those sections (for mutation runs);
+  `OSK_DESK_SHOTS=<dir>` names the host directory the screenshots
+  (settings, drag, helper stopped, failed pick, and the screen at a
+  failure) are copied to. Its Retry check starts the packaged
+  oskar.service through the product's own Retry, and the frame restarts
+  the service on exit whatever happened.
 - **One at a time.** The script and the libvirt domain open the same
   qcow2; running both at once corrupts it.
 - Differences under libvirt: the display is SPICE rather than a QEMU GTK
@@ -181,6 +198,39 @@ ssh omarchy-vm 'export XDG_RUNTIME_DIR=/run/user/$(id -u); for d in $XDG_RUNTIME
   muted and clicking it moved nothing. Physical devices and the
   `power-button` pseudo-device never left group 0 unless a switch
   targeted them.
+
+## What the wall does not check
+
+`OSK_WALL_LIVE=1 tools/test-wall.sh` covers the desk checklist with real
+compositor input in the lab: typing (letters, Shift, a Ctrl chord, a held
+BackSpace repeating and stopping), the layout toggle both ways and after
+a helper restart, the hold column, the emoji page (search, pick, the
+character in the client, and a failed pick putting the previous clipboard
+back), the paste chip (hover and click), settings (size, mode, a custom
+colour, reset all, persisted across close/reopen and a re-host from
+disk), dragging the floating card (and its place after reopening), the
+gear and dismiss chips (click and tooltip), and the stopped helper (the
+notice, Retry, gated character caps with Caps/Fn/page/emoji live,
+recovery). What is left to a human on the real desk:
+
+- **How it looks.** Colours, contrast, font rendering, the dim of gated
+  caps, where a tooltip stands against its glyph, the drag line's states,
+  animation. The wall asserts the properties that drive them and keeps
+  screenshots (the path is printed under the table) — a glance, not a
+  judgement.
+- **The real seat.** The owner's keyboards and their layouts, a real mouse
+  and touchpad (the lab pointer is an absolute USB tablet: no relative
+  motion, no acceleration), a touchscreen (the touch profile is reached
+  only offscreen), the click sound through real speakers.
+- **The real outputs.** One 1920x1080 output at scale 1 in the lab:
+  HiDPI scaling and a drag across two monitors are not exercised.
+- **The real compositor and shell.** The owner runs a locally patched
+  Hyprland; the lab runs stock 0.57.2. An `omarchy restart shell` of the
+  owner's real shell is not run by the wall (the legs restart the helper
+  and re-host the panel instead).
+- **Other clients.** Typing and pasting are checked into kitty, foot, an
+  XWayland window and Electron; a browser, a wine app or any other
+  client the owner uses daily is not.
 
 ## Still to do here
 
