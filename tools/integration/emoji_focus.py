@@ -258,10 +258,12 @@ class Panel:
         """Write one command; return the first matching marker line.
 
         restart_settle.Panel.command's rule: the answer count is taken
-        before the write, and a `state` query that stays unanswered (the
+        before the write, and a command that stays unanswered (the
         FileView can reload between the truncate and the write and miss
-        the command) is written again. Only an answer after the shell's
-        `seq N` line for one of this command's numbers counts."""
+        it) is written again; every command this shell serves is
+        idempotent (measured: an `emoji` went unread once in a run). Only
+        an answer after the shell's `seq N` line for one of this command's
+        numbers counts."""
         start = len(self.marker_lines())
         deadline = time.monotonic() + timeout
         lines = []
@@ -271,7 +273,7 @@ class Panel:
             sent.add(f"seq {self.seq}")
             with open(self.command_path, "w", encoding="utf-8") as handle:
                 handle.write(f"{line} {self.seq}\n")
-            resend = time.monotonic() + 5 if line == "state" else deadline
+            resend = time.monotonic() + 5
             while time.monotonic() < min(resend, deadline):
                 lines = self.marker_lines()
                 armed = False

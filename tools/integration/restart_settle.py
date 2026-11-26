@@ -493,6 +493,11 @@ Item {
 """
 
 
+# The shell's commands that may be written twice when unanswered: `tap`
+# types, so it is not among them.
+IDEMPOTENT = ("state", "open", "close", "group")
+
+
 class Panel:
     """The real panel, hosted by a minimal shell and driven by command file.
 
@@ -551,9 +556,9 @@ class Panel:
         The answer count is taken BEFORE the write, or a fast answer lands
         below it and reads as silence. Rewriting the file is a truncate and
         a write, and the FileView can reload between the two and miss the
-        command: a `state` query, the one command with no effect, is
-        written again when it stays unanswered (measured: a query went
-        unanswered right after a click on a freshly booted lab). The shell
+        command: an IDEMPOTENT one is written again when it stays
+        unanswered (measured: a query went unanswered right after a click
+        on a freshly booted lab). The shell
         logs `seq N` before each answer, and only an answer after one of
         THIS command's numbers counts: a late or doubled answer to an
         earlier command is never read as this one's."""
@@ -566,7 +571,8 @@ class Panel:
             sent.add(f"seq {self.seq}")
             with open(self.command_path, "w", encoding="utf-8") as handle:
                 handle.write(f"{line} {self.seq}\n")
-            resend = time.monotonic() + 5 if line == "state" else deadline
+            resend = (time.monotonic() + 5
+                      if line.split(" ")[0] in IDEMPOTENT else deadline)
             while time.monotonic() < min(resend, deadline):
                 lines = self.marker_lines()
                 armed = False
