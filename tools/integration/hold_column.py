@@ -92,7 +92,7 @@ class LiveSession:
         if self.active:
             subprocess.run(
                 ["systemctl", "--user", "stop", "oskar.service"],
-                capture_output=True, timeout=15, check=True,
+                capture_output=True, timeout=30, check=True,
             )
             # Remember the seat's per-keyboard groups so the leg can put
             # the lab back where it found it.

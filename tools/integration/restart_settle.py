@@ -81,10 +81,15 @@ class LabSession:
 
     def __enter__(self):
         for attempt in range(4):
-            subprocess.run(
-                ["systemctl", "--user", "stop", "oskar.service"],
-                capture_output=True, timeout=15,
-            )
+            # The helper bounds its own shutdown at 20 s; the stop gets
+            # longer than that, and a slower one is retried, not a crash.
+            try:
+                subprocess.run(
+                    ["systemctl", "--user", "stop", "oskar.service"],
+                    capture_output=True, timeout=30,
+                )
+            except subprocess.TimeoutExpired:
+                continue
             try:
                 wait_for(lambda: not service_active(), 5,
                          "the packaged service to stop "
