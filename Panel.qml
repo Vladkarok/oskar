@@ -1379,10 +1379,14 @@ Item {
     // CLIPBOARD watch: event-driven, not a poll. --watch
     // fires on each change; open and paste click still do a one-shot
     // refresh because --watch does not always emit the current value.
+    // wl-paste --watch never exits on its own, and a shell that dies
+    // without unwinding (a crash, a signal) leaves it running for the
+    // rest of the session; setpriv ties its life to the shell's.
     Process {
         id: clipboardWatch
         running: root.opened
-        command: ["wl-paste", "--watch", "echo", "."]
+        command: ["setpriv", "--pdeathsig", "TERM",
+                  "wl-paste", "--watch", "echo", "."]
         stdout: SplitParser {
             onRead: function () { root.refreshClipboardPreview() }
         }

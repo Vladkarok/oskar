@@ -13,6 +13,7 @@ pkgbase = oskar
 	depends = qt6-declarative
 	depends = jq
 	depends = wl-clipboard
+	depends = util-linux
 	depends = libxkbcommon
 	depends = gcc-libs
 	depends = glibc
