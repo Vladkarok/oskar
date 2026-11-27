@@ -792,6 +792,15 @@ def tip_check(spec, prefix, pid):
     return point
 
 
+def watchers():
+    """The panel clipboard watchers alive in the guest, pid -> parent pid.
+    The lab's own clipboard plugin watches with another command."""
+    out = guest("ps -eo pid=,ppid=,args= | grep '[w]l-paste --watch echo'; "
+                "true").stdout
+    return {f[0]: f[1] for f in (l.split() for l in out.splitlines())
+            if len(f) > 2}
+
+
 def run_host():
     if os.environ.get("OSK_DESK_LIVE") != "1":
         raise Failure("set OSK_DESK_LIVE=1 to drive the lab")
@@ -806,6 +815,7 @@ def run_host():
         raise Failure("cannot reach the lab guest over ssh")
     tree = os.environ.get("OSK_CANARY_TREE", "~/oskar")
     guest(f"rm -f {LOG} {CMD}")
+    watchers_before = set(watchers())
     frame_proc = subprocess.Popen(
         ["ssh", "-o", "BatchMode=yes", GUEST,
          _ENV + f"cd {tree} && python3 tools/integration/desk_leg.py --frame"
@@ -858,9 +868,15 @@ def run_host():
                 != "active":
             guest("systemctl --user start oskar.service")
             raise Failure("oskar.service was not active after the leg")
+        orphans = {p: pp for p, pp in watchers().items()
+                   if p not in watchers_before}
+        if orphans:
+            guest("kill " + " ".join(orphans) + " 2>/dev/null; true")
+            raise Failure("the hosted shell was ended by a signal and left "
+                          f"its clipboard watcher running: {orphans}")
         if exited:
-            print("ok    lab restored: the frame exited and restarted "
-                  "oskar.service", flush=True)
+            print("ok    lab restored: the frame exited, restarted "
+                  "oskar.service and left no clipboard watcher", flush=True)
 
 
 SECTIONS = ("typing", "paste", "language", "emoji", "chrome", "helper")
@@ -1256,7 +1272,18 @@ def body():
         wait_typed(lambda b: b[len(before):] == b"q", 6,
                    "a click after the recovery")
         ok("Retry started oskar.service; the panel recovered and typed q again")
-    ask("close")
+    # The panel's clipboard watcher is a child that never exits by itself:
+    # alive under this shell for the whole run here, gone with the shell
+    # in run_host's restore.
+    if state()["opened"] is not True:
+        raise Failure("the panel was not open at the end of the run")
+    if str(pid) not in watchers().values():
+        raise Failure(f"no clipboard watcher under the shell {pid} after "
+                      f"the whole run: {watchers()}")
+    ok(f"the clipboard watcher is still the shell's child at the end "
+       f"({watchers()})")
+    # No close here: the frame ends the shell by a signal with the panel
+    # open, which is the only way a watcher is ever left behind.
     ok("DESK LEG GREEN" if not os.environ.get("OSK_DESK_ONLY")
        else f"DESK LEG GREEN for {os.environ['OSK_DESK_ONLY']}")
 
