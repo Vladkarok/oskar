@@ -83,6 +83,14 @@ _QML_STATE = """\
             benchMark("ready", kb.inputReady) })
         panel.openedChanged.connect(function () {
             benchMark("opened", panel.opened) })
+        // Every line the helper sends, by its first word: the toggle's
+        // path through the protocol (the pushed event, the seat answer,
+        // the configure ack) lands between the panel's own marks.
+        var link = first(function (o) {
+            return o.lineReceived !== undefined && o.rebuild !== undefined })
+        if (link) link.lineReceived.connect(function (line) {
+            var word = String(line).split(/[\t ]/)[0]
+            benchMark("rx", word) })
         benchProbe = Qt.createQmlObject(
             'import QtQuick\\n'
             + 'Item {\\n'
@@ -477,6 +485,14 @@ def body():
         to_group.append(g - t if g and g - t < 1400 else None)
         to_facts.append(f - t if f and f - t < 1400 else None)
         to_frame.append(fr - t if fr and fr - t < 1400 else None)
+    # The protocol between them: the helper's pushed event, its seat
+    # answer, the configure ack the drawn facts wait for.
+    for word in ("event", "seat", "configured"):
+        stage = []
+        for t in presses:
+            at = first_after(series, t, "rx", lambda v, w=word: v == w)
+            stage.append(at - t if at and at - t < 1400 else None)
+        record(f"toggle_to_rx_{word}", "ms", stage)
     missed = sum(1 for v in to_group if v is None)
     record("toggle_to_group", "ms", to_group)
     record("toggle_to_facts", "ms", to_facts)
