@@ -285,27 +285,19 @@ for (var e = 0; e < catalog.length; e++) {
     matchUk.push(lowerAll(catalog[e].uk))
 }
 
-// The same text cut for the three tiers, once at load rather than on every
-// entry of every search: the name's words, each keyword list's words, and
-// each list joined for the substring tier. A term never holds whitespace
-// (the query splits on it), so it cannot match across the joining newline:
-// a joined list answers "does any keyword contain the term" exactly.
-var nameWords = []
-var keywordWords = [[], [], []]
+// The same text, joined once at load for the tiers: the name behind a
+// space, and each keyword list behind a newline with its keywords joined
+// by newlines. A term never holds whitespace (the query splits on it), so
+// " " + term or "\\n" + term can only be found where a word begins — a
+// name or keyword word leading with the term — and a bare term can only
+// be found inside one keyword, never across two.
+var nameText = []
 var keywordText = [[], [], []]
 var keywordLists = [matchKeywords, matchRu, matchUk]
 for (var w = 0; w < catalog.length; w++) {
-    nameWords.push(matchNames[w].split(" "))
-    for (var l = 0; l < keywordLists.length; l++) {
-        var list = keywordLists[l][w]
-        var cut = []
-        for (var c = 0; c < list.length; c++) {
-            var parts = list[c].split(" ")
-            for (var q = 0; q < parts.length; q++) cut.push(parts[q])
-        }
-        keywordWords[l].push(cut)
-        keywordText[l].push(list.join("\\n"))
-    }
+    nameText.push(" " + matchNames[w])
+    for (var l = 0; l < keywordLists.length; l++)
+        keywordText[l].push("\\n" + keywordLists[l][w].join("\\n"))
 }
 
 function lowerAll(words) {
@@ -335,21 +327,17 @@ function outsideAscii(term) {
     return false
 }
 
-function termTier(index, term, query, extended) {
-    var name = matchNames[index]
-    if (name === query) return 1
-    var words = nameWords[index]
-    for (var i = 0; i < words.length; i++) {
-        if (words[i].indexOf(term) === 0) return 1
-    }
+// `space` and `line` are the term behind a space and behind a newline,
+// built once per search by the caller.
+function termTier(index, term, space, line, query, extended) {
+    if (matchNames[index] === query) return 1
+    if (nameText[index].indexOf(space) >= 0) return 1
     var sets = extended ? 3 : 1
     for (var s = 0; s < sets; s++) {
-        var kw = keywordWords[s][index]
-        for (var j = 0; j < kw.length; j++) {
-            if (kw[j].indexOf(term) === 0) return 2
-        }
+        var text = keywordText[s][index]
+        if (text.indexOf(line) >= 0 || text.indexOf(space) >= 0) return 2
     }
-    if (name.indexOf(term) >= 0) return 3
+    if (matchNames[index].indexOf(term) >= 0) return 3
     for (var m = 0; m < sets; m++) {
         if (keywordText[m][index].indexOf(term) >= 0) return 3
     }
@@ -360,11 +348,15 @@ function search(query, limit) {
     var text = String(query === undefined || query === null ? "" : query).trim().toLowerCase()
     var terms = []
     var beyond = []
+    var spaced = []
+    var lined = []
     var raw = text.split(/\\s+/)
     for (var r = 0; r < raw.length; r++) {
         if (raw[r] !== "") {
             terms.push(raw[r])
             beyond.push(outsideAscii(raw[r]))
+            spaced.push(" " + raw[r])
+            lined.push("\\n" + raw[r])
         }
     }
     if (terms.length === 0) return []
@@ -372,7 +364,7 @@ function search(query, limit) {
     for (var i = 0; i < catalog.length; i++) {
         var tier = 0
         for (var t = 0; t < terms.length; t++) {
-            var earned = termTier(i, terms[t], text, beyond[t])
+            var earned = termTier(i, terms[t], spaced[t], lined[t], text, beyond[t])
             if (earned === 0) { tier = 0; break }
             if (earned > tier) tier = earned
         }
@@ -518,6 +510,12 @@ def strip_trailing_tones(sequence):
 
 def main():
     entries, groups = build()
+    # The search joins keywords with newlines and finds a word's start
+    # behind a space or a newline: text that carried one would move both.
+    for entry in entries:
+        for text in [entry["name"], *entry["keywords"], *entry["ru"], *entry["uk"]]:
+            if "\n" in text:
+                raise SystemExit(f"a newline in emoji text {text!r}")
     parts = emit_parts(entries)
     # Stale parts from an earlier, larger split must not linger as
     # runtime files nobody imports.
