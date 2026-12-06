@@ -83,6 +83,9 @@ LAB_PHYSICAL_KEYBOARDS = 3
 PANEL_NS = "io.github.vladkarok.oskar"
 SETTINGS_NS = "io.github.vladkarok.oskar.settings"
 MARK = "[desk] "
+# The script the host starts as the guest half; a leg that reuses this
+# frame (bench_leg) names itself so its own patches run in the guest.
+FRAME_SCRIPT = "desk_leg.py"
 
 # --------------------------------------------------------------------------
 # The guest half.
@@ -818,7 +821,7 @@ def run_host():
     watchers_before = set(watchers())
     frame_proc = subprocess.Popen(
         ["ssh", "-o", "BatchMode=yes", GUEST,
-         _ENV + f"cd {tree} && python3 tools/integration/desk_leg.py --frame"
+         _ENV + f"cd {tree} && python3 tools/integration/{FRAME_SCRIPT} --frame"
          f" >{GUEST_RUNTIME}/osk-desk-frame.out 2>&1"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL)
@@ -849,7 +852,8 @@ def run_host():
         try:
             ask("quit", timeout=20)
         except Failure:
-            guest("pkill -f '[d]esk_leg.py --frame' 2>/dev/null; true")
+            guest(f"pkill -f '[{FRAME_SCRIPT[0]}]{FRAME_SCRIPT[1:]} --frame' "
+                  "2>/dev/null; true")
         try:
             frame_proc.wait(timeout=40)
         except subprocess.TimeoutExpired:
