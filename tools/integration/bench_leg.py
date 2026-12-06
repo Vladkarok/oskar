@@ -19,6 +19,8 @@ Metrics (lower is better; ms unless named otherwise):
   toggle_to_frame       ... -> the first frame swapped after those facts
   open_to_frame         panel.opened = true -> its first visible frame
   cold_load             quickshell spawned -> the panel component completed
+                        (the first run after a boot reads a cold disk: noise)
+  panel_load            the panel component built again, warm (Loader)
   cold_first_frame      first open -> its first visible frame
   cpu_idle_open_pct     shell / helper CPU, panel open, nobody touching it
   cpu_idle_closed_pct   the same, panel closed
@@ -132,6 +134,19 @@ _QML_CASES = """\
                     return o.query !== undefined && o.emojiChosen !== undefined })
                 log("bench-rects " + JSON.stringify({ popover: rectOf(pop),
                                                        emoji: rectOf(page) }))
+                break
+            }
+            case "bench-reload": {
+                // The panel component torn down and built again, warm:
+                // the part of a shell start that is the panel's own.
+                var t0 = Date.now()
+                panelLoader.active = false
+                var t1 = Date.now()
+                panelLoader.active = true
+                var t2 = Date.now()
+                log("bench-reload " + JSON.stringify({ unload: t1 - t0,
+                                                        load: t2 - t1,
+                                                        loaded: panel !== null }))
                 break
             }
             case "bench-close":
@@ -525,6 +540,18 @@ def body():
     time.sleep(0.8)
     crop_shot("settings", pid)
     D.click(D.point_of("tip:Settings", pid), settle=0.8)
+
+    # ---- the panel component, rebuilt warm (last: it drops the hooks) ----
+    loads, unloads = [], []
+    for _ in range(5):
+        r = D.ask("bench-reload", timeout=60)
+        if not r.get("loaded"):
+            raise Failure(f"the panel did not load again: {r}")
+        loads.append(r["load"])
+        unloads.append(r["unload"])
+        time.sleep(1.0)
+    record("panel_load", "ms", loads)
+    record("panel_unload", "ms", unloads)
 
     final = proc(pids)
     for p, name in ((pid, "shell"), (hpid, "helper")):

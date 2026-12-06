@@ -25,8 +25,15 @@ if [[ "${1:-}" == --at ]]; then
   if [[ ! -d "$wt" ]]; then
     git -C "$root" worktree add --detach "$wt" "$rev" >/dev/null || exit 2
   else
-    git -C "$wt" checkout -q --detach "$rev" || exit 2
+    git -C "$wt" checkout -f -q --detach "$rev" || exit 2
   fi
+  # The measuring tools are the working tree's, whatever the commit: a
+  # comparison between commits is only fair with one ruler.
+  for f in tools/loop-eval.sh tools/lab.sh tools/integration/bench_leg.py \
+      tools/bench/compare.py tools/bench/visual-diff.py tools/bench/host-bench.sh \
+      tools/bench/js-bench.qml; do
+    cp "$root/$f" "$wt/$f"
+  done
   args=()
   for a in "$@"; do
     if [[ "$a" != -* && ( "$a" == */* || -d "$a" ) && "$a" != /* ]]; then a=$PWD/$a; fi
