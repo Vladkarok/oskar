@@ -285,6 +285,29 @@ for (var e = 0; e < catalog.length; e++) {
     matchUk.push(lowerAll(catalog[e].uk))
 }
 
+// The same text cut for the three tiers, once at load rather than on every
+// entry of every search: the name's words, each keyword list's words, and
+// each list joined for the substring tier. A term never holds whitespace
+// (the query splits on it), so it cannot match across the joining newline:
+// a joined list answers "does any keyword contain the term" exactly.
+var nameWords = []
+var keywordWords = [[], [], []]
+var keywordText = [[], [], []]
+var keywordLists = [matchKeywords, matchRu, matchUk]
+for (var w = 0; w < catalog.length; w++) {
+    nameWords.push(matchNames[w].split(" "))
+    for (var l = 0; l < keywordLists.length; l++) {
+        var list = keywordLists[l][w]
+        var cut = []
+        for (var c = 0; c < list.length; c++) {
+            var parts = list[c].split(" ")
+            for (var q = 0; q < parts.length; q++) cut.push(parts[q])
+        }
+        keywordWords[l].push(cut)
+        keywordText[l].push(list.join("\\n"))
+    }
+}
+
 function lowerAll(words) {
     var lowered = []
     for (var i = 0; i < words.length; i++) {
@@ -315,28 +338,20 @@ function outsideAscii(term) {
 function termTier(index, term, query, extended) {
     var name = matchNames[index]
     if (name === query) return 1
-    var words = name.split(" ")
+    var words = nameWords[index]
     for (var i = 0; i < words.length; i++) {
         if (words[i].indexOf(term) === 0) return 1
     }
-    var keywordSets = extended
-        ? [matchKeywords[index], matchRu[index], matchUk[index]]
-        : [matchKeywords[index]]
-    for (var s = 0; s < keywordSets.length; s++) {
-        var keywords = keywordSets[s]
-        for (var k = 0; k < keywords.length; k++) {
-            var kw = keywords[k].split(" ")
-            for (var j = 0; j < kw.length; j++) {
-                if (kw[j].indexOf(term) === 0) return 2
-            }
+    var sets = extended ? 3 : 1
+    for (var s = 0; s < sets; s++) {
+        var kw = keywordWords[s][index]
+        for (var j = 0; j < kw.length; j++) {
+            if (kw[j].indexOf(term) === 0) return 2
         }
     }
     if (name.indexOf(term) >= 0) return 3
-    for (var m = 0; m < keywordSets.length; m++) {
-        var substrings = keywordSets[m]
-        for (var n = 0; n < substrings.length; n++) {
-            if (substrings[n].indexOf(term) >= 0) return 3
-        }
+    for (var m = 0; m < sets; m++) {
+        if (keywordText[m][index].indexOf(term) >= 0) return 3
     }
     return 0
 }
