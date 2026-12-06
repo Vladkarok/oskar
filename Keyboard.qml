@@ -1658,11 +1658,19 @@ Item {
         anchors { bottom: parent.bottom }
         spacing: root.cellGap
 
+        // Both Repeaters count, and every cap reads its data from
+        // `rowModel` by position: a language change or a facts refresh
+        // keeps the same shape, so the delegates stay and only their
+        // bindings move (rebuilding every row and cap cost tens of ms of
+        // main-thread time per layout switch). A different shape (another
+        // page, the Fn row) changes a count and rebuilds what it must.
         Repeater {
-            model: root.rowModel
+            model: root.rowModel.length
             delegate: Row { id: rowItem
                 spacing: root.cellGap
-                readonly property var rowModel: modelData  // row -> caps
+                // row -> caps; empty for the instant a shorter model
+                // leaves this row standing before the count removes it.
+                readonly property var rowModel: root.rowModel[index] || []
                 // `index` is the Repeater's, and the inner delegate's own
                 // `index` shadows it, so the row's position is carried here.
                 readonly property int rowIndex: index
@@ -1671,9 +1679,22 @@ Item {
                     ? root.edgeOutset : root.halfGap
 
                 Repeater {
-                    model: rowModel  // this row's caps
+                    model: rowItem.rowModel.length  // this row's caps
                     delegate: Item { id: capDelegate
-                        property var capData: modelData
+                        property var capData: rowItem.rowModel[index] || ({})
+                        // A kept delegate under a resting pointer: the
+                        // rebuild fold (onRowModelChanged) drops the rest it
+                        // had, and a recreated cap would arm a new one on the
+                        // pointer's next motion. Arm it now for the cap it
+                        // has become, after the fold has run.
+                        onCapDataChanged: {
+                            if (capHit.containsMouse && !capHit.pressed)
+                                Qt.callLater(capDelegate.rearmRest)
+                        }
+                        function rearmRest() {
+                            if (capHit.containsMouse && !capHit.pressed)
+                                root.capEntered(capData, capDelegate)
+                        }
                         width: (capData.w || 1) * root.cellPitch - root.cellGap
                         height: root.capRowHeight
                         readonly property real hitLeft: index === 0
