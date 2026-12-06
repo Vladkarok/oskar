@@ -77,11 +77,13 @@ def main():
         # One number per run (CPU ticks, RSS) carries no within-run spread:
         # a wider relative gate.
         rel = 0.10 if single else 0.05
-        # CPU time is read in 10 ms ticks over a few dozen events; the A/A
-        # runs moved the helper's per-toggle figure by a third, iter02 by 60 %.
-        if name.startswith("cpu_"):
-            rel = 0.5
-        threshold = max(2 * noise, rel * abs(b), FLOOR.get(unit, 0.0))
+        floor = FLOOR.get(unit, 0.0)
+        # CPU time per event is read in 10 ms ticks over a few dozen events:
+        # the A/A runs moved the helper's ~4 ms per toggle by 1-2 ms, while
+        # the shell's ~65 ms stayed within 5 ms.
+        if name.startswith("cpu_ms_per"):
+            floor = 3.0
+        threshold = max(2 * noise, rel * abs(b), floor)
         delta = n - b
         call = "~"
         if abs(delta) > threshold:
