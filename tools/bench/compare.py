@@ -78,9 +78,9 @@ def main():
         # a wider relative gate.
         rel = 0.10 if single else 0.05
         # CPU time is read in 10 ms ticks over a few dozen events; the A/A
-        # runs moved the helper's per-toggle figure by half.
+        # runs moved the helper's per-toggle figure by a third, iter02 by 60 %.
         if name.startswith("cpu_"):
-            rel = 0.25
+            rel = 0.5
         threshold = max(2 * noise, rel * abs(b), FLOOR.get(unit, 0.0))
         delta = n - b
         call = "~"
