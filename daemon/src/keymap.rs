@@ -228,7 +228,7 @@ fn compile_text(
 /// fact is then read from. A source compile, a compile of its serialization
 /// (what the block allocator probes) and, once a block is built, a compile of
 /// the extended text (which proves the block opens): at most three.
-fn compile_final_keymap(
+pub(crate) fn compile_final_keymap(
     config: &XkbConfig,
     kb_file_bytes: Option<&[u8]>,
 ) -> Option<(String, xkbcommon::xkb::Keymap)> {
@@ -913,7 +913,7 @@ pub(crate) fn parse_keycodes(keymap: &str) -> std::collections::HashMap<String, 
 /// the group it resolves in. Under `us,ua` without an `lv3:` option, RALT is
 /// Alt_R (Mod1) in us and ISO_Level3_Shift (Mod5) in ua. `Shared::modifier_mask`
 /// picks the entry for the group the device is typing in.
-fn modifier_masks(
+pub(crate) fn modifier_masks(
     compiled: &xkbcommon::xkb::Keymap,
     codes: &std::collections::HashMap<String, u32>,
 ) -> std::collections::HashMap<u32, Vec<u32>> {
@@ -958,7 +958,7 @@ fn modifier_masks(
 /// dropped from resolved text — they are not drawable, and a Linefeed keysym
 /// must not inject a newline into a one-line protocol — with a level left
 /// with nothing drawable reported as the textless kind it then is.
-fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<String> {
+pub(crate) fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<String> {
     use xkbcommon::xkb;
 
     let groups = compiled.num_layouts();

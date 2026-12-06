@@ -65,6 +65,8 @@
 //! wedged. Modifier codes are exempt; locked Shift is deliberately held.
 
 mod apply;
+#[cfg(test)]
+mod bench;
 mod claims;
 mod custody;
 mod deadlines;
