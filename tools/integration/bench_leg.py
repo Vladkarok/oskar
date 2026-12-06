@@ -83,6 +83,34 @@ _QML_STATE = """\
             benchMark("ready", kb.inputReady) })
         panel.openedChanged.connect(function () {
             benchMark("opened", panel.opened) })
+        // The emoji page rides the settings overlay, another window: its
+        // own frames ("oframe"), its open state and its query.
+        var page = findAll(panel, function (o) {
+            return o.query !== undefined && o.emojiChosen !== undefined }, [], 0)[0]
+        if (page) {
+            page.queryChanged.connect(function () { benchMark("query", page.query) })
+            var oprobe = Qt.createQmlObject(
+                'import QtQuick\n'
+                + 'Item {\n'
+                + '  id: probe\n'
+                + '  signal swapped(bool shown)\n'
+                + '  property var w: Window.window\n'
+                + '  property var hooked: null\n'
+                + '  onWChanged: hook()\n'
+                + '  Component.onCompleted: hook()\n'
+                + '  function hook() {\n'
+                + '    if (!w || hooked === w) return\n'
+                + '    hooked = w\n'
+                + '    w.frameSwapped.connect(function () { probe.swapped(true) })\n'
+                + '  }\n'
+                + '}\n', page, "benchOverlayProbe")
+            oprobe.swapped.connect(function () { benchMark("oframe", true) })
+        }
+        panel.emojiOpenChanged.connect(function () {
+            benchMark("emoji", panel.emojiOpen) })
+        if (panel.placedChanged)
+            panel.placedChanged.connect(function () {
+                benchMark("placed", panel.placed) })
         // Every line the helper sends, by its first word: the toggle's
         // path through the protocol (the pushed event, the seat answer,
         // the configure ack) lands between the panel's own marks.
@@ -98,7 +126,7 @@ _QML_STATE = """\
             + '  signal swapped(bool shown)\\n'
             + '  property var w: Window.window\\n'
             + '  property var hooked: null\\n'
-            + '  onWChanged: hook()\\n'
+            + '  onWChanged: { probe.swapped(false); hook() }\\n'
             + '  Component.onCompleted: hook()\\n'
             + '  function hook() {\\n'
             + '    if (!w || hooked === w) return\\n'
@@ -493,6 +521,9 @@ def body():
             at = first_after(series, t, "rx", lambda v, w=word: v == w)
             stage.append(at - t if at and at - t < 1400 else None)
         record(f"toggle_to_rx_{word}", "ms", stage)
+    METRICS["_toggle_trace"] = {"presses": presses[:4], "marks": [
+        m for m in series if m[0] != "frame" and presses
+        and presses[0] - 5 <= m[1] <= presses[min(3, len(presses) - 1)] + 1400]}
     missed = sum(1 for v in to_group if v is None)
     record("toggle_to_group", "ms", to_group)
     record("toggle_to_facts", "ms", to_facts)
@@ -518,6 +549,51 @@ def body():
             fr = first_after(series, at, "frame", lambda v: v is True)
             opens.append(fr - at if fr else None)
     record("open_to_frame", "ms", opens)
+    METRICS["_open_trace"] = [m for m in series][:80]
+
+    # ---- the emoji page: open, and a search letter by letter ----
+    D.ask("bench-open")
+    wait_for(lambda: D.state()["ready"] is True, 30, "the panel ready again")
+    marks()
+    emoji_pt = D.point_of("cap:emoji", pid)
+    t0 = guest_now()
+    for _ in range(8):
+        D.click(emoji_pt, settle=0.8)
+    series = marks()
+    presses = [t for t in events(BTN_LEFT, 1) if t >= t0]
+    opened = []
+    for t in presses:
+        e = first_after(series, t, "emoji")
+        if e is None or e - t > 1500:
+            opened.append(None)
+            continue
+        value = [m[2] for m in series if m[0] == "emoji" and m[1] == e][0]
+        if value is True:
+            f = first_after(series, e, "oframe")
+            opened.append(f - t if f and f - t < 1500 else None)
+    record("emoji_open_to_frame", "ms", opened)
+    if D.state()["emojiOpen"] is not False:
+        D.click(emoji_pt, settle=0.8)
+    D.click(emoji_pt, settle=1.0)
+    wait_for(lambda: D.state()["emojiOpen"] is True, 5, "the emoji page")
+    word = ["AC02", "AB07", "AD08", "AC09", "AD03", "AC05", "AD09", "AC06"]
+    points = [D.point_of(f"cap:{p}", pid) for p in word]
+    marks()
+    t0 = guest_now()
+    for point in points:
+        D.click(point, settle=0.4)
+    series = marks()
+    presses = [t for t in events(BTN_LEFT, 1) if t >= t0]
+    to_query, to_frame = [], []
+    for t in presses:
+        q = first_after(series, t, "query")
+        f = first_after(series, q, "oframe") if q else None
+        to_query.append(q - t if q and q - t < 1500 else None)
+        to_frame.append(f - t if f and f - t < 1500 else None)
+    record("emoji_letter_to_query", "ms", to_query)
+    record("emoji_letter_to_frame", "ms", to_frame)
+    D.click(emoji_pt, settle=0.8)
+    wait_for(lambda: D.state()["emojiOpen"] is False, 5, "the page to close")
 
     # ---- idle, closed ----
     D.ask("bench-close")
@@ -590,6 +666,10 @@ if __name__ == "__main__":
         sys.exit(0)
     out = os.environ.get("OSK_BENCH_OUT") or f"/tmp/oskar-bench-{int(time.time())}"
     os.makedirs(out, exist_ok=True)
+    # Diagnostics only (QSG_RENDER_TIMING=1 and the like): exported in the
+    # guest shell that starts the frame, so the hosted panel inherits it.
+    if os.environ.get("OSK_BENCH_GUEST_ENV"):
+        D._ENV += "export " + os.environ["OSK_BENCH_GUEST_ENV"] + "; "
     os.environ["OSK_DESK_LIVE"] = "1"
     os.environ["OSK_DESK_SHOTS"] = os.path.join(out, "shots")
     os.environ.pop("OSK_DESK_ONLY", None)
