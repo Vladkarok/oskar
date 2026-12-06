@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One measurement of the tree as it stands, for optimisation loops.
 #
-#   tools/loop-eval.sh [--runs N] [--host-only] [--no-legs] [--base <dir>] <out-dir>
+#   tools/loop-eval.sh [--at <rev>] [--runs N] [--host-only] [--no-legs] [--base <dir>] <out-dir>
 #
 # Host: the battery (tools/run-tests.sh), clippy, and the host micro-bench
 # (three runs). Lab (one tools/lab.sh session, so the shared VM's lock,
@@ -15,6 +15,25 @@
 set -uo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# --at <rev> (first): measure that commit from a standing detached worktree
+# (.claude/worktrees/eval, its cargo target kept between runs), so the
+# working tree stays free to edit while the lab runs.
+if [[ "${1:-}" == --at ]]; then
+  rev=$(git -C "$root" rev-parse --verify "$2^{commit}") || exit 2
+  shift 2
+  wt=$root/.claude/worktrees/eval
+  if [[ ! -d "$wt" ]]; then
+    git -C "$root" worktree add --detach "$wt" "$rev" >/dev/null || exit 2
+  else
+    git -C "$wt" checkout -q --detach "$rev" || exit 2
+  fi
+  args=()
+  for a in "$@"; do
+    if [[ "$a" != -* && ( "$a" == */* || -d "$a" ) && "$a" != /* ]]; then a=$PWD/$a; fi
+    args+=("$a")
+  done
+  exec "$wt/tools/loop-eval.sh" "${args[@]}"
+fi
 runs=2
 host_only=0
 legs=1
