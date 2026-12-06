@@ -1301,6 +1301,16 @@ Item {
             root.readHyprBorder()
             root.refreshClipboardPreview()
             root.placed = false
+            // One output: the pointer is on it, so there is nothing to ask
+            // and the panel maps now. The probe spawns hyprctl, which held
+            // every open back by a process start (about 100 ms measured).
+            var screens = Quickshell.screens
+            if (screens.length === 1) {
+                panel.screen = screens[0]
+                root.applyFloatingPosition()
+                root.showPlaced()
+                return
+            }
             placementFallback.restart()
             root.moveToPointerScreen(function (pointer, pointerScreen) {
                 if (pointerScreen) panel.screen = pointerScreen
