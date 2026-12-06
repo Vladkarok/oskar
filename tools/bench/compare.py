@@ -76,8 +76,12 @@ def main():
             noise = max(noise, max(np_) - min(np_))
         # One number per run (CPU ticks, RSS) carries no within-run spread:
         # a wider relative gate.
-        threshold = max(2 * noise, (0.10 if single else 0.05) * abs(b),
-                        FLOOR.get(unit, 0.0))
+        rel = 0.10 if single else 0.05
+        # CPU time is read in 10 ms ticks over a few dozen events; the A/A
+        # runs moved the helper's per-toggle figure by half.
+        if name.startswith("cpu_"):
+            rel = 0.25
+        threshold = max(2 * noise, rel * abs(b), FLOOR.get(unit, 0.0))
         delta = n - b
         call = "~"
         if abs(delta) > threshold:
