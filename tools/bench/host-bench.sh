@@ -15,11 +15,18 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
-echo "host-bench: helper part (cargo test --release)" >&2
-timeout 900 cargo test --release --manifest-path "$root/daemon/Cargo.toml" -- \
-  --ignored --test-threads=1 --nocapture bench_ </dev/null >"$out/rust.txt" 2>"$out/rust.err" \
-  || { cat "$out/rust.err" >&2; echo "host-bench: helper bench failed" >&2; exit 1; }
-grep '^bench:' "$out/rust.err" >&2 || true
+# A tree from before the helper bench (an old baseline) has no bench
+# module: its helper metrics are simply absent, the panel part still runs.
+: >"$out/rust.txt"
+if [[ -f "$root/daemon/src/bench.rs" ]]; then
+  echo "host-bench: helper part (cargo test --release)" >&2
+  timeout 900 cargo test --release --manifest-path "$root/daemon/Cargo.toml" -- \
+    --ignored --test-threads=1 --nocapture bench_ </dev/null >"$out/rust.txt" 2>"$out/rust.err" \
+    || { cat "$out/rust.err" >&2; echo "host-bench: helper bench failed" >&2; exit 1; }
+  grep '^bench:' "$out/rust.err" >&2 || true
+else
+  echo "host-bench: no helper bench in this tree; skipping the helper part" >&2
+fi
 
 qml=""
 for candidate in /usr/lib/qt6/bin/qml "$(command -v qml6 || true)" "$(command -v qml || true)"; do

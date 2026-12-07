@@ -29,8 +29,9 @@ if [[ "${1:-}" == --at ]]; then
   fi
   # The measuring tools are the working tree's, whatever the commit: a
   # comparison between commits is only fair with one ruler.
+  # desk_leg.py rides along: bench_leg drives the frame through it.
   for f in tools/loop-eval.sh tools/lab.sh tools/integration/bench_leg.py \
-      tools/bench/compare.py tools/bench/visual-diff.py tools/bench/host-bench.sh \
+      tools/integration/desk_leg.py tools/bench/compare.py tools/bench/visual-diff.py tools/bench/host-bench.sh \
       tools/bench/js-bench.qml; do
     cp "$root/$f" "$wt/$f"
   done
