@@ -45,9 +45,10 @@ Rectangle {
     // while the card stands or as it opens. "Auto" follows the active
     // layout, so every us/ua switch flips uiLang — and a hidden card that
     // tracked it rebuilt every row's button group (hundreds of buttons) on
-    // each switch nobody saw. Set imperatively; never a binding.
-    property string lang: "en"
-    Component.onCompleted: popoverRoot.lang = settings ? settings.uiLang : "en"
+    // each switch nobody saw. Bound only until the first open writes it
+    // (the card is built on that open), so it is born in the right
+    // language and never builds its rows twice; imperative from then on.
+    property string lang: settings ? settings.uiLang : "en"
     Connections {
         target: popoverRoot.settings
         function onUiLangChanged() {

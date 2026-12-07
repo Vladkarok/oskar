@@ -214,7 +214,7 @@ Item {
     readonly property bool popoverVisible: settingsPopover.visible
     function openPopover() {
         popoverLoader.active = true
-        popoverLoader.item.visible = true
+        if (popoverLoader.item) popoverLoader.item.visible = true
     }
     function closePopover() { settingsPopover.visible = false }
     function disarmResetAll() {

@@ -1689,16 +1689,21 @@ Item {
                         property var capData: rowItem.rowModel[index] || ({})
                         // A kept delegate under a resting pointer: the
                         // rebuild fold (onRowModelChanged) drops the rest it
-                        // had, and a recreated cap would arm a new one on the
-                        // pointer's next motion. Arm it now for the cap it
-                        // has become, after the fold has run.
+                        // had. A recreated cap is entered at once — Qt
+                        // re-delivers hover to a new item under a parked
+                        // pointer — so the kept one arms the same rest, for
+                        // the cap it has become, after the fold has run.
                         onCapDataChanged: {
                             if (capHit.containsMouse && !capHit.pressed)
                                 Qt.callLater(capDelegate.rearmRest)
                         }
+                        // A shorter model can remove this delegate before
+                        // the deferred call runs (capFill's same rule).
                         function rearmRest() {
-                            if (capHit.containsMouse && !capHit.pressed)
-                                root.capEntered(capData, capDelegate)
+                            try {
+                                if (capHit.containsMouse && !capHit.pressed)
+                                    root.capEntered(capData, capDelegate)
+                            } catch (error) {}
                         }
                         width: (capData.w || 1) * root.cellPitch - root.cellGap
                         height: root.capRowHeight
