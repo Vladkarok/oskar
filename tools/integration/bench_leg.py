@@ -597,14 +597,15 @@ def body():
 
     # ---- the settings card: its first open in this shell, then re-opens ----
     # Every second click closes it. The first open stands apart: a card
-    # built on demand pays for its construction there.
+    # built on demand pays for its construction there. Timed from the
+    # RELEASE: the gear acts on click, and D.click holds the button 120 ms.
     gear = D.point_of("tip:Settings", pid)
     marks()
     t0 = guest_now()
     for _ in range(8):
         D.click(gear, settle=0.8)
     series = marks()
-    presses = [t for t in events(BTN_LEFT, 1) if t >= t0]
+    presses = [t for t in events(BTN_LEFT, 0) if t >= t0]
     shown = []
     for n, t in enumerate(presses):
         if n % 2:
