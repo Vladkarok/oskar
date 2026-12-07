@@ -275,6 +275,12 @@ Item {
     // and Caps' dedicated boolean state, owned by the reducer. The panel
     // draws it; transitions and lines are the module's.
     property var modifierState: Modifiers.initialState()
+    // The two facts every cap's drawing reads, apart from the state they
+    // come from. The state is a new object on every press and release (its
+    // `pending` key moves), so a cap binding that read it directly
+    // re-evaluated on every key typed; a bool only notifies when it flips.
+    readonly property bool capsOn: !!modifierState.caps
+    readonly property bool shiftOn: Modifiers.isActive(modifierState, "shift")
     property string activeLayoutCode: "us"
     property var layoutCodes: ["us"]
     // The seat as the panel sees it (SeatFollow.js): the settle guard, who
@@ -978,7 +984,7 @@ Item {
     }
 
     function shiftActive() {
-        return Modifiers.isActive(modifierState, "shift")
+        return shiftOn
     }
 
     function symbolLayerHeld() {
@@ -1001,8 +1007,7 @@ Item {
     // and what its exact press types — letters swap on
     // Caps XOR Shift, and other paired caps shift with Shift alone.
     function charUnderModifiers(capData) {
-        return Layout.charUnderModifiers(capData, modifierState.caps,
-            Modifiers.isActive(modifierState, "shift"))
+        return Layout.charUnderModifiers(capData, capsOn, shiftOn)
     }
 
     // Punctuation/number keys show both symbols stacked (like the
