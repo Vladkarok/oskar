@@ -8,8 +8,13 @@
 .import "EmojiCatalog.js" as Catalog
 .import "TextGlyphs.js" as TextGlyphs
 
+// Built once: both halves are fixed at load, and one array is also what
+// lets familyBases answer the same catalogue from its cache.
+var everything = null
 function allEntries() {
-    return Catalog.entries().concat(TextGlyphs.entries())
+    if (everything === null)
+        everything = Catalog.entries().concat(TextGlyphs.entries())
+    return everything
 }
 
 function allGroups() {
@@ -82,7 +87,21 @@ function toneFamilyKey(sequence) {
         .replace(/\ufe0f/g, "")
 }
 
+// The last catalogue's bases, by identity: the grid asks for the same
+// catalogue's bases on every search letter, and building them walks
+// every entry through toneFamilyKey's two regex replaces.
+var basesFor = null
+var basesCache = null
+
 function familyBases(entries) {
+    if (entries === basesFor) return basesCache
+    var bases = buildFamilyBases(entries)
+    basesFor = entries
+    basesCache = bases
+    return bases
+}
+
+function buildFamilyBases(entries) {
     var bases = {}
     for (var i = 0; i < entries.length; i++) {
         // The text-glyph shelf NEVER joins a family: toneFamilyKey strips
