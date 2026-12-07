@@ -153,21 +153,36 @@ Item {
         }
     }
 
-    SettingsPopover {
-        id: settingsPopover
-        settings: root.settings
-        surfaces: root.surfaces
-        tokens: root.chrome
-        keyTokens: root.tokens
-        hostWidth: root.leftoverBox.w
-        hostHeight: root.leftoverBox.h
-        x: root.popoverPlace.x
-        y: root.popoverPlace.y
+    // The card is built on its first open, then kept: the panel loads (and
+    // reloads) far more often than settings open, and the card with its
+    // button groups is most of this layer's construction. Until then the
+    // stand-in answers its geometry and visibility reads as a closed card.
+    Loader {
+        id: popoverLoader
+        active: false
         z: 1
-        onCustomColourRequested: function (fieldName, labelText) {
-            root.surfaces.openCustomEditor(fieldName, labelText)
+        sourceComponent: Component {
+            SettingsPopover {
+                settings: root.settings
+                surfaces: root.surfaces
+                tokens: root.chrome
+                keyTokens: root.tokens
+                hostWidth: root.leftoverBox.w
+                hostHeight: root.leftoverBox.h
+                x: root.popoverPlace.x
+                y: root.popoverPlace.y
+                onCustomColourRequested: function (fieldName, labelText) {
+                    root.surfaces.openCustomEditor(fieldName, labelText)
+                }
+            }
         }
     }
+    Item {
+        id: popoverStandIn
+        visible: false
+    }
+    readonly property Item settingsPopover: popoverLoader.item
+        ? popoverLoader.item : popoverStandIn
 
     SettingsColorEditor {
         id: customColorEditor
@@ -186,7 +201,7 @@ Item {
         onDismissed: root.surfaces.closeCustomEditor()
         onColourApplied: function (fieldName, hex) {
             root.settings.setOverride(fieldName, hex)
-            settingsPopover.adoptAppliedColour(fieldName, hex)
+            if (popoverLoader.item) popoverLoader.item.adoptAppliedColour(fieldName, hex)
         }
     }
 
@@ -197,10 +212,19 @@ Item {
     // function per intent instead of a writable alias. resetAllArmed
     // only ever clears, so it clears through its own name.
     readonly property bool popoverVisible: settingsPopover.visible
-    function openPopover() { settingsPopover.visible = true }
+    function openPopover() {
+        popoverLoader.active = true
+        popoverLoader.item.visible = true
+    }
     function closePopover() { settingsPopover.visible = false }
-    function disarmResetAll() { settingsPopover.resetAllArmed = false }
-    function syncColourRows() { settingsPopover.syncColourRows() }
-    function popoverInsertHexText(text) { settingsPopover.insertHexText(text) }
+    function disarmResetAll() {
+        if (popoverLoader.item) popoverLoader.item.resetAllArmed = false
+    }
+    function syncColourRows() {
+        if (popoverLoader.item) popoverLoader.item.syncColourRows()
+    }
+    function popoverInsertHexText(text) {
+        if (popoverLoader.item) popoverLoader.item.insertHexText(text)
+    }
     function editorInsertHexText(text) { customColorEditor.insertHexText(text) }
 }
