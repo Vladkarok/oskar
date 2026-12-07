@@ -41,10 +41,25 @@ Rectangle {
     // the popover closes.
     property bool resetAllArmed: false
 
+    // The language this card is drawn in: settings.uiLang, but taken only
+    // while the card stands or as it opens. "Auto" follows the active
+    // layout, so every us/ua switch flips uiLang — and a hidden card that
+    // tracked it rebuilt every row's button group (hundreds of buttons) on
+    // each switch nobody saw. Set imperatively; never a binding.
+    property string lang: "en"
+    Component.onCompleted: popoverRoot.lang = settings ? settings.uiLang : "en"
+    Connections {
+        target: popoverRoot.settings
+        function onUiLangChanged() {
+            if (popoverRoot.visible) popoverRoot.lang = popoverRoot.settings.uiLang
+        }
+    }
+
     signal customColourRequested(string fieldName, string labelText)
 
     onVisibleChanged: {
         if (visible) {
+            if (settings) popoverRoot.lang = settings.uiLang
             forceActiveFocus()
             resetRowDrafts()
             popoverRoot.resetAllArmed = false
@@ -141,25 +156,25 @@ Rectangle {
     // TRANSLATION while the language stands — a Cyrillic label must not
     // clip against a column measured in English.
     readonly property var settingsRowLabels:
-        [UiStrings.tr("settings.row.mode", settings.uiLang),
-         UiStrings.tr("settings.row.size", settings.uiLang),
-         UiStrings.tr("settings.row.language", settings.uiLang),
-         UiStrings.tr("settings.row.inputProfile", settings.uiLang),
-         UiStrings.tr("settings.row.superMark", settings.uiLang),
-         UiStrings.tr("settings.row.sound", settings.uiLang),
-         UiStrings.tr("settings.row.emojiPicking", settings.uiLang),
-         UiStrings.tr("settings.row.emojiPageSize", settings.uiLang),
-         UiStrings.tr("settings.row.emojiDrag", settings.uiLang),
-         UiStrings.tr("settings.row.dwellTyping", settings.uiLang),
-         UiStrings.tr("settings.row.dwellDelay", settings.uiLang),
-         UiStrings.tr("settings.row.look", settings.uiLang),
-         UiStrings.tr("settings.row.keyRadius", settings.uiLang),
-         UiStrings.tr("settings.row.panelRadius", settings.uiLang),
-         UiStrings.tr("settings.row.keyBackground", settings.uiLang),
-         UiStrings.tr("settings.row.panelBackground", settings.uiLang),
-         UiStrings.tr("settings.row.textColor", settings.uiLang),
-         UiStrings.tr("settings.row.accentColor", settings.uiLang),
-         UiStrings.tr("settings.row.panelBorder", settings.uiLang)]
+        [UiStrings.tr("settings.row.mode", popoverRoot.lang),
+         UiStrings.tr("settings.row.size", popoverRoot.lang),
+         UiStrings.tr("settings.row.language", popoverRoot.lang),
+         UiStrings.tr("settings.row.inputProfile", popoverRoot.lang),
+         UiStrings.tr("settings.row.superMark", popoverRoot.lang),
+         UiStrings.tr("settings.row.sound", popoverRoot.lang),
+         UiStrings.tr("settings.row.emojiPicking", popoverRoot.lang),
+         UiStrings.tr("settings.row.emojiPageSize", popoverRoot.lang),
+         UiStrings.tr("settings.row.emojiDrag", popoverRoot.lang),
+         UiStrings.tr("settings.row.dwellTyping", popoverRoot.lang),
+         UiStrings.tr("settings.row.dwellDelay", popoverRoot.lang),
+         UiStrings.tr("settings.row.look", popoverRoot.lang),
+         UiStrings.tr("settings.row.keyRadius", popoverRoot.lang),
+         UiStrings.tr("settings.row.panelRadius", popoverRoot.lang),
+         UiStrings.tr("settings.row.keyBackground", popoverRoot.lang),
+         UiStrings.tr("settings.row.panelBackground", popoverRoot.lang),
+         UiStrings.tr("settings.row.textColor", popoverRoot.lang),
+         UiStrings.tr("settings.row.accentColor", popoverRoot.lang),
+         UiStrings.tr("settings.row.panelBorder", popoverRoot.lang)]
     readonly property real labelColumnWidth: {
         var widest = 0
         for (var i = 0; i < labelProbe.children.length; i++) {
@@ -363,8 +378,8 @@ Rectangle {
                 text: "−"
                 canStep: stepper.target(-1) !== null
                 enabled: settings.healthy && stepper.writable
-                accessName: UiStrings.tr("access.decreaseValue", settings.uiLang)
-                tipText: UiStrings.tr("settings.decrease", settings.uiLang)
+                accessName: UiStrings.tr("access.decreaseValue", popoverRoot.lang)
+                tipText: UiStrings.tr("settings.decrease", popoverRoot.lang)
                 onClicked: stepper.bump(-1)
             }
 
@@ -390,8 +405,8 @@ Rectangle {
                 text: "+"
                 canStep: stepper.target(1) !== null
                 enabled: settings.healthy && stepper.writable
-                accessName: UiStrings.tr("access.increaseValue", settings.uiLang)
-                tipText: UiStrings.tr("settings.increase", settings.uiLang)
+                accessName: UiStrings.tr("access.increaseValue", popoverRoot.lang)
+                tipText: UiStrings.tr("settings.increase", popoverRoot.lang)
                 onClicked: stepper.bump(1)
             }
         }
@@ -437,7 +452,7 @@ Rectangle {
 
             Text {
                 width: parent.width
-                text: UiStrings.tr("settings.title", settings.uiLang)
+                text: UiStrings.tr("settings.title", popoverRoot.lang)
                 color: tokens.foreground
                 font.family: tokens.fontFamily
                 font.pixelSize: tokens.fontBody
@@ -447,7 +462,7 @@ Rectangle {
             // ---- GENERAL ----
 
             SettingsSection {
-                title: UiStrings.tr("settings.section.general", settings.uiLang)
+                title: UiStrings.tr("settings.section.general", popoverRoot.lang)
             }
 
             // Mode. The chips name the STATE, unlike the bar's button which
@@ -458,7 +473,7 @@ Rectangle {
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.mode", settings.uiLang)
+                    text: UiStrings.tr("settings.row.mode", popoverRoot.lang)
                 }
 
                 SettingsChoice {
@@ -466,9 +481,9 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     options: [
                         { value: ConfigFile.MODE_DOCKED,
-                          label: UiStrings.tr("settings.mode.docked", settings.uiLang) },
+                          label: UiStrings.tr("settings.mode.docked", popoverRoot.lang) },
                         { value: ConfigFile.MODE_FLOATING,
-                          label: UiStrings.tr("settings.mode.floating", settings.uiLang) }
+                          label: UiStrings.tr("settings.mode.floating", popoverRoot.lang) }
                     ]
                     value: settings.mode
                     onPicked: function (picked) {
@@ -498,7 +513,7 @@ Rectangle {
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.size", settings.uiLang)
+                    text: UiStrings.tr("settings.row.size", popoverRoot.lang)
                 }
 
                 SettingsChoice {
@@ -537,14 +552,14 @@ Rectangle {
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.language", settings.uiLang)
+                    text: UiStrings.tr("settings.row.language", popoverRoot.lang)
                 }
 
                 SettingsChoice {
                     id: languageControl
                     anchors.verticalCenter: parent.verticalCenter
                     readonly property var languageLabels: ({
-                        auto: UiStrings.tr("settings.lang.auto", settings.uiLang),
+                        auto: UiStrings.tr("settings.lang.auto", popoverRoot.lang),
                         en: "English", ru: "Русский", uk: "Українська"
                     })
                     // The offered languages mirror the seat's layouts:
@@ -556,7 +571,7 @@ Rectangle {
                             return { value: code,
                                 label: languageControl.languageLabels[code] }
                         })
-                    value: settings.uiLanguageDisplay
+                    value: popoverRoot.languageDisplay
                     onPicked: function (picked) {
                         if (picked !== languageControl.value)
                             settings.setOverride("uiLanguage", picked)
@@ -589,16 +604,16 @@ Rectangle {
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.inputProfile", settings.uiLang)
+                    text: UiStrings.tr("settings.row.inputProfile", popoverRoot.lang)
                 }
 
                 SettingsChoice {
                     id: inputProfileControl
                     anchors.verticalCenter: parent.verticalCenter
                     readonly property var profileLabels: ({
-                        auto: UiStrings.tr("settings.profile.auto", settings.uiLang),
-                        mouse: UiStrings.tr("settings.profile.mouse", settings.uiLang),
-                        touch: UiStrings.tr("settings.profile.touch", settings.uiLang)
+                        auto: UiStrings.tr("settings.profile.auto", popoverRoot.lang),
+                        mouse: UiStrings.tr("settings.profile.mouse", popoverRoot.lang),
+                        touch: UiStrings.tr("settings.profile.touch", popoverRoot.lang)
                     })
                     options: ConfigFile.INPUT_PROFILES.map(function (value) {
                         var label = inputProfileControl.profileLabels[value]
@@ -618,7 +633,7 @@ Rectangle {
                                 && settings.inputProfile === "auto"
                                 && !settings.dwellEnabled)
                             label = UiStrings.tr("settings.profile.autoTouch",
-                                settings.uiLang)
+                                popoverRoot.lang)
                         return { value: value, label: label }
                     })
                     value: settings.inputProfile
@@ -650,7 +665,7 @@ Rectangle {
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.superMark", settings.uiLang)
+                    text: UiStrings.tr("settings.row.superMark", popoverRoot.lang)
                 }
 
                 SettingsChoice {
@@ -659,10 +674,10 @@ Rectangle {
                     // Omarchy, Windows and macOS are names and stay; the
                     // word and the penguin translate.
                     readonly property var superMarkLabels:
-                        ({ word: UiStrings.tr("settings.superMark.word", settings.uiLang),
+                        ({ word: UiStrings.tr("settings.superMark.word", popoverRoot.lang),
                            omarchy: "Omarchy", windows: "Windows",
                            macos: "macOS",
-                           penguin: UiStrings.tr("settings.superMark.penguin", settings.uiLang) })
+                           penguin: UiStrings.tr("settings.superMark.penguin", popoverRoot.lang) })
                     options: ConfigFile.SUPER_MARKS.map(function (mark) {
                         return { value: mark, label: superMarkControl.superMarkLabels[mark] }
                     })
@@ -699,7 +714,7 @@ Rectangle {
                     anchors.verticalCenterOffset:
                         settings.sound && settings.soundUnavailable
                             ? -tokens.space(7) : 0
-                    text: UiStrings.tr("settings.row.sound", settings.uiLang)
+                    text: UiStrings.tr("settings.row.sound", popoverRoot.lang)
                 }
 
                 Text {
@@ -709,7 +724,7 @@ Rectangle {
                         topMargin: 1
                     }
                     visible: settings.sound && settings.soundUnavailable
-                    text: UiStrings.tr("settings.sound.unavailable", settings.uiLang)
+                    text: UiStrings.tr("settings.sound.unavailable", popoverRoot.lang)
                     color: tokens.urgent
                     font.family: tokens.fontFamily
                     font.pixelSize: tokens.fontBodySmall
@@ -740,7 +755,7 @@ Rectangle {
             // ---- EMOJI PAGE ----
 
             SettingsSection {
-                title: UiStrings.tr("settings.section.emoji", settings.uiLang)
+                title: UiStrings.tr("settings.section.emoji", popoverRoot.lang)
             }
 
             Item {
@@ -748,16 +763,16 @@ Rectangle {
                 height: tokens.space(28)
                 opacity: settings.healthy ? 1 : 0.55
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.emojiPicking", settings.uiLang)
+                    text: UiStrings.tr("settings.row.emojiPicking", popoverRoot.lang)
                 }
                 SettingsChoice {
                     id: emojiPickingControl
                     anchors.verticalCenter: parent.verticalCenter
                     options: [
                         { value: "false",
-                          label: UiStrings.tr("settings.emoji.keepOpen", settings.uiLang) },
+                          label: UiStrings.tr("settings.emoji.keepOpen", popoverRoot.lang) },
                         { value: "true",
-                          label: UiStrings.tr("settings.emoji.close", settings.uiLang) }
+                          label: UiStrings.tr("settings.emoji.close", popoverRoot.lang) }
                     ]
                     value: String(settings.emojiCloseAfterPick)
                     onPicked: function (picked) {
@@ -787,7 +802,7 @@ Rectangle {
                 height: tokens.space(28)
                 opacity: settings.healthy ? 1 : 0.55
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.emojiPageSize", settings.uiLang)
+                    text: UiStrings.tr("settings.row.emojiPageSize", popoverRoot.lang)
                 }
                 SettingsChoice {
                     id: emojiPageSizeControl
@@ -822,16 +837,16 @@ Rectangle {
                 height: tokens.space(28)
                 opacity: settings.healthy ? 1 : 0.55
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.emojiDrag", settings.uiLang)
+                    text: UiStrings.tr("settings.row.emojiDrag", popoverRoot.lang)
                 }
                 SettingsChoice {
                     id: emojiDragControl
                     anchors.verticalCenter: parent.verticalCenter
                     options: [
                         { value: "false",
-                          label: UiStrings.tr("settings.emojiDrag.inPlace", settings.uiLang) },
+                          label: UiStrings.tr("settings.emojiDrag.inPlace", popoverRoot.lang) },
                         { value: "true",
-                          label: UiStrings.tr("settings.emojiDrag.movable", settings.uiLang) }
+                          label: UiStrings.tr("settings.emojiDrag.movable", popoverRoot.lang) }
                     ]
                     value: String(settings.emojiDrag)
                     onPicked: function (picked) {
@@ -860,7 +875,7 @@ Rectangle {
             // keyboard would refuse.
 
             SettingsSection {
-                title: UiStrings.tr("settings.section.dwell", settings.uiLang)
+                title: UiStrings.tr("settings.section.dwell", popoverRoot.lang)
             }
 
             Item {
@@ -870,7 +885,7 @@ Rectangle {
 
                 SettingsRowLabel {
                     id: dwellRowLabel
-                    text: UiStrings.tr("settings.row.dwellTyping", settings.uiLang)
+                    text: UiStrings.tr("settings.row.dwellTyping", popoverRoot.lang)
                 }
 
                 SettingsSwitch {
@@ -905,7 +920,7 @@ Rectangle {
                 opacity: settings.healthy && settings.dwellEnabled ? 1 : 0.55
 
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.dwellDelay", settings.uiLang)
+                    text: UiStrings.tr("settings.row.dwellDelay", popoverRoot.lang)
                 }
 
                 SettingsStepper {
@@ -937,7 +952,7 @@ Rectangle {
             }
 
             SettingsHint {
-                text: UiStrings.tr("settings.hint.dwellDelay", settings.uiLang)
+                text: UiStrings.tr("settings.hint.dwellDelay", popoverRoot.lang)
             }
 
             // ---- APPEARANCE ----
@@ -949,7 +964,7 @@ Rectangle {
             // fields' drafts, which wait for their check or Return.
 
             SettingsSection {
-                title: UiStrings.tr("settings.section.appearance", settings.uiLang)
+                title: UiStrings.tr("settings.section.appearance", popoverRoot.lang)
             }
 
             // The choice writes followTheme exactly as a switch would, and
@@ -960,7 +975,7 @@ Rectangle {
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
-                    text: UiStrings.tr("settings.row.look", settings.uiLang)
+                    text: UiStrings.tr("settings.row.look", popoverRoot.lang)
                 }
 
                 SettingsChoice {
@@ -968,9 +983,9 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     options: [
                         { value: "theme",
-                          label: UiStrings.tr("settings.look.theme", settings.uiLang) },
+                          label: UiStrings.tr("settings.look.theme", popoverRoot.lang) },
                         { value: "custom",
-                          label: UiStrings.tr("settings.look.custom", settings.uiLang) }
+                          label: UiStrings.tr("settings.look.custom", popoverRoot.lang) }
                     ]
                     value: settings.followTheme ? "theme" : "custom"
                     onPicked: function (picked) {
@@ -986,7 +1001,7 @@ Rectangle {
 
             SettingsHint {
                 visible: settings.followTheme
-                text: UiStrings.tr("settings.hint.lookTheme", settings.uiLang)
+                text: UiStrings.tr("settings.hint.lookTheme", popoverRoot.lang)
             }
 
             // The user's own look. Hidden while the theme answers: a stored
@@ -1004,7 +1019,7 @@ Rectangle {
                     opacity: settings.healthy ? 1 : 0.55
 
                     SettingsRowLabel {
-                        text: UiStrings.tr("settings.row.keyRadius", settings.uiLang)
+                        text: UiStrings.tr("settings.row.keyRadius", popoverRoot.lang)
                     }
 
                     SettingsStepper {
@@ -1033,7 +1048,7 @@ Rectangle {
                 }
 
                 SettingsHint {
-                    text: UiStrings.tr("settings.hint.keyRadius", settings.uiLang)
+                    text: UiStrings.tr("settings.hint.keyRadius", popoverRoot.lang)
                 }
 
                 // The docked card is always square, so the panel radius
@@ -1047,7 +1062,7 @@ Rectangle {
                     opacity: settings.healthy && applies ? 1 : 0.55
 
                     SettingsRowLabel {
-                        text: UiStrings.tr("settings.row.panelRadius", settings.uiLang)
+                        text: UiStrings.tr("settings.row.panelRadius", popoverRoot.lang)
                     }
 
                     SettingsStepper {
@@ -1087,7 +1102,7 @@ Rectangle {
                     surfaces: popoverRoot.surfaces
                     controlX: popoverRoot.controlColumnX
                     fieldName: "keyBackground"
-                    labelText: UiStrings.tr("settings.row.keyBackground", settings.uiLang)
+                    labelText: UiStrings.tr("settings.row.keyBackground", popoverRoot.lang)
                     effectiveColor: settings.effectiveColor("keyBackground")
                     onCustomRequested: popoverRoot.customColourRequested(
                         keyBackgroundRow.fieldName, keyBackgroundRow.labelText)
@@ -1100,7 +1115,7 @@ Rectangle {
                     surfaces: popoverRoot.surfaces
                     controlX: popoverRoot.controlColumnX
                     fieldName: "panelBackground"
-                    labelText: UiStrings.tr("settings.row.panelBackground", settings.uiLang)
+                    labelText: UiStrings.tr("settings.row.panelBackground", popoverRoot.lang)
                     effectiveColor: settings.effectiveColor("panelBackground")
                     onCustomRequested: popoverRoot.customColourRequested(
                         panelBackgroundRow.fieldName, panelBackgroundRow.labelText)
@@ -1113,7 +1128,7 @@ Rectangle {
                     surfaces: popoverRoot.surfaces
                     controlX: popoverRoot.controlColumnX
                     fieldName: "textColor"
-                    labelText: UiStrings.tr("settings.row.textColor", settings.uiLang)
+                    labelText: UiStrings.tr("settings.row.textColor", popoverRoot.lang)
                     effectiveColor: settings.effectiveColor("textColor")
                     onCustomRequested: popoverRoot.customColourRequested(
                         textColorRow.fieldName, textColorRow.labelText)
@@ -1126,7 +1141,7 @@ Rectangle {
                     surfaces: popoverRoot.surfaces
                     controlX: popoverRoot.controlColumnX
                     fieldName: "accentColor"
-                    labelText: UiStrings.tr("settings.row.accentColor", settings.uiLang)
+                    labelText: UiStrings.tr("settings.row.accentColor", popoverRoot.lang)
                     effectiveColor: settings.effectiveColor("accentColor")
                     onCustomRequested: popoverRoot.customColourRequested(
                         accentColorRow.fieldName, accentColorRow.labelText)
@@ -1141,11 +1156,11 @@ Rectangle {
                     surfaces: popoverRoot.surfaces
                     controlX: popoverRoot.controlColumnX
                     fieldName: "borderColor"
-                    labelText: UiStrings.tr("settings.row.borderColor", settings.uiLang)
+                    labelText: UiStrings.tr("settings.row.borderColor", popoverRoot.lang)
                     effectiveColor: settings.effectiveColor("borderColor")
                     active: keyTokens.borderShown
                     hasSwitch: true
-                    switchLabel: UiStrings.tr("settings.row.panelBorder", settings.uiLang)
+                    switchLabel: UiStrings.tr("settings.row.panelBorder", popoverRoot.lang)
                     switchChecked: keyTokens.borderShown
                     switchOverrideName: "panelBorder"
                     onSwitchToggled: settings.setOverride("panelBorder", !keyTokens.borderShown)
@@ -1154,7 +1169,7 @@ Rectangle {
                 }
 
                 SettingsHint {
-                    text: UiStrings.tr("settings.hint.hex", settings.uiLang)
+                    text: UiStrings.tr("settings.hint.hex", popoverRoot.lang)
                 }
             }
 
@@ -1168,12 +1183,12 @@ Rectangle {
                 visible: settings.configurationError !== ""
                     || settings.stateError !== ""
                 text: (settings.configurationError
-                    ? UiStrings.tr("settings.hint.configError", settings.uiLang,
+                    ? UiStrings.tr("settings.hint.configError", popoverRoot.lang,
                         [settings.configurationError])
                     : "")
                     + (settings.configurationError && settings.stateError ? "\n" : "")
                     + (settings.stateError
-                    ? UiStrings.tr("settings.hint.stateError", settings.uiLang,
+                    ? UiStrings.tr("settings.hint.stateError", popoverRoot.lang,
                         [settings.stateError])
                     : "")
                 color: tokens.urgent
@@ -1208,7 +1223,7 @@ Rectangle {
                     height: tokens.space(24)
                     verticalPadding: 0
                     bordered: true
-                    text: UiStrings.tr("settings.resetAll", settings.uiLang)
+                    text: UiStrings.tr("settings.resetAll", popoverRoot.lang)
                     foreground: tokens.foreground
                     accent: tokens.accent
                     fontFamily: tokens.fontFamily
@@ -1237,7 +1252,7 @@ Rectangle {
                         Text {
                             id: confirmPrompt
                             anchors.centerIn: parent
-                            text: UiStrings.tr("settings.resetAllConfirm", settings.uiLang)
+                            text: UiStrings.tr("settings.resetAllConfirm", popoverRoot.lang)
                             color: tokens.foreground
                             font.family: tokens.fontFamily
                             font.pixelSize: tokens.fontBodySmall
@@ -1256,7 +1271,7 @@ Rectangle {
                         Text {
                             id: confirmResetLabel
                             anchors.centerIn: parent
-                            text: UiStrings.tr("settings.reset", settings.uiLang)
+                            text: UiStrings.tr("settings.reset", popoverRoot.lang)
                             color: tokens.background
                             font.family: tokens.fontFamily
                             font.pixelSize: tokens.fontBodySmall
@@ -1280,7 +1295,7 @@ Rectangle {
                         height: tokens.space(24)
                         verticalPadding: 0
                         bordered: true
-                        text: UiStrings.tr("settings.keep", settings.uiLang)
+                        text: UiStrings.tr("settings.keep", popoverRoot.lang)
                         foreground: tokens.foreground
                         accent: tokens.accent
                         fontFamily: tokens.fontFamily
