@@ -414,9 +414,11 @@ Item {
     // tables exist to avoid. One loud line per offending row at rebuild
     // time, in the same spirit as reportMisses in KeyboardLayout.js.
     onRowModelChanged: {
-        // A rebuild destroys every cap delegate (page switch, language
-        // change, facts refresh): a rest or a pending hold pointing at
-        // one of them dies with it, and any held key is released —
+        // A rebuild re-points every cap delegate (page switch, language
+        // change, facts refresh): a same-shape model keeps the delegates
+        // and moves their capData, a different shape destroys what the
+        // counts drop. Either way a rest or a pending hold judged against
+        // the old cap dies here, and any held key is released —
         // otherwise a rebuild under a held key never sends `up` and the
         // key repeats into the focused window until the daemon's 15s cap
         // (CapPress.invalidate's "rows"). Rows that came out identical
