@@ -571,7 +571,7 @@ Rectangle {
                             return { value: code,
                                 label: languageControl.languageLabels[code] }
                         })
-                    value: popoverRoot.languageDisplay
+                    value: settings.uiLanguageDisplay
                     onPicked: function (picked) {
                         if (picked !== languageControl.value)
                             settings.setOverride("uiLanguage", picked)
