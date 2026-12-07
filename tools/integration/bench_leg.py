@@ -595,6 +595,28 @@ def body():
     D.click(emoji_pt, settle=0.8)
     wait_for(lambda: D.state()["emojiOpen"] is False, 5, "the page to close")
 
+    # ---- the settings card: its first open in this shell, then re-opens ----
+    # Every second click closes it. The first open stands apart: a card
+    # built on demand pays for its construction there.
+    gear = D.point_of("tip:Settings", pid)
+    marks()
+    t0 = guest_now()
+    for _ in range(8):
+        D.click(gear, settle=0.8)
+    series = marks()
+    presses = [t for t in events(BTN_LEFT, 1) if t >= t0]
+    shown = []
+    for n, t in enumerate(presses):
+        if n % 2:
+            continue
+        f = first_after(series, t, "oframe")
+        shown.append(f - t if f and f - t < 1500 else None)
+    record("settings_first_open_to_frame", "ms", shown[:1])
+    record("settings_open_to_frame", "ms", shown[1:])
+    if D.state()["settingsOpen"] is not False:
+        D.click(gear, settle=0.8)
+    wait_for(lambda: D.state()["settingsOpen"] is False, 5, "settings to close")
+
     # ---- idle, closed ----
     D.ask("bench-close")
     time.sleep(3)
