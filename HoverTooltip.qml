@@ -71,6 +71,9 @@ Item {
     function ended() {
         if (!tooltipHost.hovered && !tooltipHost.held) tooltipHost.opened = false
     }
+    // A host built already hovered (one loaded on hover) never sees
+    // `hovered` change, so it starts its wait here.
+    Component.onCompleted: Qt.callLater(refresh)
     onTextChanged: Qt.callLater(refresh)
     onHoveredChanged: {
         ended()

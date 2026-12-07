@@ -768,10 +768,17 @@ Rectangle {
                                     emojiRoot.activeGroup))
                         }
                     }
-                    HoverTooltip {
-                        text: modelData.name
-                        hovered: cellArea.containsMouse
-                            && emojiRoot.tooltipHoverShows
+                    // Built on hover, not with the tile: a search letter
+                    // rebuilds every visible tile, and a popup per tile
+                    // is most of what a tile costs.
+                    Loader {
+                        anchors.fill: parent
+                        active: cellArea.containsMouse
+                        sourceComponent: HoverTooltip {
+                            text: modelData.name
+                            hovered: cellArea.containsMouse
+                                && emojiRoot.tooltipHoverShows
+                        }
                     }
                 }
 
