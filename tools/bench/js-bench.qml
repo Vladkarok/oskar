@@ -82,6 +82,12 @@ QtObject {
             })(queries[i][0], queries[i][1])
         }
         root.measure("emoji_catalog_search_smile", function () { return Catalog.search("smile", 192) })
+        // What the grid's model binding computes per search letter: the
+        // ranked search, families collapsed against the whole catalogue.
+        root.measure("emoji_grid_model_smile", function () {
+            return Page.visibleEntries(Page.searchEverything("smile", 64),
+                Page.allEntries(), 0)
+        })
 
         var facts = capsFacts()
         root.measure("layout_glyph_index", function () { return Layout.buildGlyphIndex(facts) })

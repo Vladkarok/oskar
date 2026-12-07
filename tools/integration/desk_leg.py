@@ -365,7 +365,10 @@ class _Hosted:
             handle.write(SHELL_QML.replace("__TREE__", repo)
                          .replace("__RUNTIME__", GUEST_RUNTIME))
         self.log = open(os.path.join(GUEST_RUNTIME, "osk-desk-shell.log"), "w+")
-        self.process = subprocess.Popen(["quickshell", "-p", shell],
+        # OSK_QS_ARGS: extra quickshell arguments for diagnostics runs
+        # (`--debug <port>` for a QML profiler); empty on a plain leg.
+        extra = os.environ.get("OSK_QS_ARGS", "").split()
+        self.process = subprocess.Popen(["quickshell", *extra, "-p", shell],
                                         stdout=self.log,
                                         stderr=subprocess.STDOUT, env=env)
 
