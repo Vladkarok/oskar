@@ -95,6 +95,12 @@ if (( ! host_only )); then
         echo "lab-bench run $i PASS"
       else
         echo "lab-bench run $i FAIL (see $out/lab-$i.log)"
+        # What the guest knows about it, before the session reverts it.
+        timeout 60 ssh -o BatchMode=yes omarchy-vm \
+          "coredumpctl list --no-pager 2>&1 | tail -5; echo ---; \
+           tail -60 /run/user/1000/osk-desk-shell.log 2>&1; echo ---; \
+           tail -30 /run/user/1000/osk-desk-frame.out 2>&1" \
+          >"$out/lab-$i.guest.txt" 2>&1 </dev/null || true
       fi
     done
     if (( legs )); then
