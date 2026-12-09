@@ -377,9 +377,34 @@ lasting rules are §107.
   nothing waits on the custody lock across a filesystem call; a deadline is
   judged on a clock read taken after the lock wait; a press is refused only
   for a cap that produces input, so Caps, Fn, page and emoji stay live while
-  the helper is not ready. Left as they were, each differing from the shared
-  shape: the clipboard peek, the snapshot read, `CursorPolicy`'s option read,
-  and the language, mode, paste and tone chips.
+  the helper is not ready. Left as they were in that pass: `CursorPolicy`'s
+  option read (since deepened into `CursorPolicy.js` in §122), and the
+  language, mode, paste and tone chips.
+- **§122 Second deepening pass (helper seams + panel coordinators).** Deepened
+  both halves behind testable interfaces without changing user-facing
+  behaviour, plus two seam bug fixes:
+  - Helper (`daemon/src/`): `TypingCore` (`apply.rs`) encapsulates the virtual
+    keyboard, claims, keymap, deadlines, and Churn budget behind a
+    `VirtualKeyboard` trait so `state.rs` is only the Wayland adapter;
+    `OwnFiles` (`custody.rs`) owns runtime-dir claiming and published-keymap
+    identity with no process-wide static, fixing `configure` to fall back to
+    RMLVO when `kb_file` names our own published `keymap.xkb`; `protocol.rs`
+    owns the full wire grammar and `caps` framing while `keymap.rs` returns
+    structured `GroupCaps` with zero crate dependencies; `custody.rs` owns the
+    `kb_file` gate (`Condvar`) and share readback retries behind a narrower
+    5-method `SeatBackend` (breaking the `seat.rs`/`custody.rs` cycle);
+    `server.rs` accepts an injected `ServerEnv` and no global subscriber static.
+  - Panel: `PasteChords.js` absorbs `PasteFlow.js`, Wine pacer, lock-drift
+    check, and compensating releases; `ClipboardHost.qml` unifies clipboard
+    observation, local paste, and the emoji transaction with **every** payload
+    read (including peek and emoji snapshot, amending §121) on `BoundedRead.qml`
+    so retired runs cannot race later reads; `OverlayState.js` owns overlay
+    surface mutual exclusion, Escape-twice, outside-dismiss, and the 75 ms
+    focus prime; `CapPress.js` absorbs modifier-chord planning and tap/hold/
+    special dispatch from `Keyboard.qml`; `CursorPolicy.js` absorbs physical
+    process-slot queuing and the 10 s watchdog; `PrivateSaves.js` absorbs
+    write coalescing, retry-once-unless-newer, stand-off filtering, and the
+    0600 writer script. Colour math in `Config.js` stays put until §120 reverts.
 
 ## Dead ends — do not retry
 

@@ -607,7 +607,7 @@ explains why it works that way.
 | `EmojiPage.qml`, `EmojiCatalog.js` | the panel's own emoji page over the keys; catalogue generated from vendored Unicode data (`third_party/emoji/`) |
 | `ClipboardPaste.js` | the emoji delivery transaction (a failed pick puts the previous text back) and the paste chip's target rule (colour field, emoji search, external client) |
 | `ChordAcks.js` | reply correlation: every command one queue slot, every reply pops it — the paste chord's verdict is its own final line's ack |
-| `PasteFlow.js` | the paste lifecycle: busy-gate, dispatch region, ordered cancellation |
+| `PasteChords.js` | the paste lifecycle: busy-gate, dispatch region, Wine pacing, lock-drift check, and ordered cancellation |
 | `ShareQueue.js` | the keymap-share scheduler: one share run at a time, the pending generation consumed on success |
 | `GapsNudge.js` | the docked relayout nudge: reads `general:gaps_out` in any form Hyprland answers, writes the exact value back |
 | `LanguageControl.js` | the language control's shapes and the chooser's entries; languages named in their own language |
