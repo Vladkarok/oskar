@@ -1042,59 +1042,6 @@ QtObject {
 
         // The paste chip classifies CLIPBOARD types and flattens a text
         // payload to a single-line preview. Elision is the chip width.
-        T.test("clipboard kinds hide empty, preview text, and keep a glyph for non-text", function () {
-            T.equal(Config.clipboardKind("", 1), "empty")
-            T.equal(Config.clipboardKind("Nothing is copied\n", 1), "empty")
-            T.equal(Config.clipboardKind("text/plain\ntext/html\n", 0), "text")
-            T.equal(Config.clipboardKind("UTF8_STRING\n", 0), "text")
-            T.equal(Config.clipboardKind("text/uri-list\n", 0), "text")
-            T.equal(Config.clipboardKind("image/png\nimage/jpeg\n", 0), "other")
-            T.equal(Config.clipboardKind("text/html\nimage/png\n", 0), "other")
-            T.equal(Config.clipboardKind("text/plain\nimage/png\n", 0), "other")
-            T.equal(Config.clipboardKind("text/uri-list\ntext/plain\n", 0), "text")
-            T.equal(Config.clipboardContentReadable("text"), true)
-            T.equal(Config.clipboardContentReadable("other"), false)
-            T.equal(Config.clipboardContentReadable("empty"), false)
-        })
-
-        // A password manager marks a secret copy with an extra MIME type.
-        // The type list alone decides: the payload is never read, so it can
-        // never be previewed, snapshotted or republished.
-        T.test("content a password manager marks secret is hidden and never read", function () {
-            var secret = "text/plain\ntext/plain;charset=utf-8\nx-kde-passwordManagerHint\n"
-            T.equal(Config.clipboardKind(secret, 0), "hidden")
-            T.equal(Config.clipboardKind("X-KDE-PASSWORDMANAGERHINT\nUTF8_STRING\n", 0),
-                "hidden")
-            T.equal(Config.clipboardKind("image/png\nx-kde-passwordManagerHint\n", 0), "hidden")
-            T.equal(Config.clipboardContentReadable("hidden"), false, "no read action")
-            T.equal(Config.pasteChipKind("hidden", "", false), "hidden",
-                "the chip still shows, and still pastes")
-            T.equal(Config.pasteChipKind("hidden", "leaked", true), "hidden")
-            // Without the hint, as before.
-            T.equal(Config.clipboardKind("text/plain\nx-kde-something-else\n", 0), "text")
-            T.equal(Config.pastePreviewText("http://172.25.30.242/\n"),
-                "http://172.25.30.242/")
-            T.equal(Config.pastePreviewText("a\nb\tc"), "a b c")
-            T.equal(Config.pastePreviewText(""), "")
-        })
-
-        // Chip visibility is types-kind + preview + whether wl-paste
-        // --no-newline succeeded. Text stays hidden until a non-empty
-        // preview exists: no flash on layout, no glyph for whitespace-only
-        // clipboards, no leftover "text" on a failed paste.
-        T.test("paste chip hides until a non-empty text preview exists", function () {
-            T.equal(Config.pasteChipKind("empty", "", false), "empty")
-            T.equal(Config.pasteChipKind("other", "", false), "other")
-            T.equal(Config.pasteChipKind("other", "not a preview", true), "other")
-            T.equal(Config.pasteChipKind("text", "", false), "empty")
-            T.equal(Config.pasteChipKind("text", "", true), "empty")
-            T.equal(Config.pasteChipKind("text", "   \n\t", true), "empty")
-            T.equal(Config.pasteChipKind("text", "http://172.25.30.242/", false),
-                "empty")
-            T.equal(Config.pasteChipKind("text", "http://172.25.30.242/", true),
-                "text")
-        })
-
         // Key radius 0–24 is a medium-key proportion; the drawn radius
         // scales with the size preset so 24 stays a circle.
         T.test("key radius 24 scales with the size preset", function () {

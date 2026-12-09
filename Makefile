@@ -17,7 +17,7 @@
 HELPER := daemon/target/release/oskar-daemon
 DESTDIR ?=
 
-PLUGIN_RUNTIME := Panel.qml BarWidget.qml Keyboard.qml HelperLink.qml PasteChords.qml PrivateSaves.qml EmojiDelivery.qml HoldMenu.qml KeyboardLayout.js \
+PLUGIN_RUNTIME := Panel.qml BarWidget.qml Keyboard.qml HelperLink.qml PasteChords.qml PrivateSaves.qml ClipboardHost.qml HoldMenu.qml KeyboardLayout.js \
 	KeyboardSession.js ModifierReducer.js Config.js Theme.qml \
 	CursorPolicy.js CursorPolicy.qml LayoutDevices.js SettleGuard.js SeatMotion.js SeatFollow.js \
 	EmojiPage.qml EmojiPage.js EmojiCatalog.js EmojiCatalogData1.js EmojiCatalogData2.js EmojiCatalogData3.js TextGlyphs.js \

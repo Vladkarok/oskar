@@ -552,3 +552,141 @@ function chipPeekEnd(state) {
     return { state: chipWith(state, { peek: "", peeking: false, peekSeq: state.peekSeq + 1 }),
         action: "none" }
 }
+
+// ---- MIME classification & cross-lane arbitration ----
+
+// The MIME type a password manager adds to a copy it marks secret
+// (KDE's convention, also offered by KeePassXC and others). Compared
+// case-insensitively.
+var PASSWORD_MANAGER_HINT = "x-kde-passwordmanagerhint"
+
+/// wl-paste --list-types classification for the header paste chip. Empty
+/// CLIPBOARD hides the chip; text shows kind + count; anything else keeps the
+/// glyph. "hidden" is content a password manager marked secret: decided from
+/// the type list alone before anything reads the payload.
+function clipboardKind(typesText, exitCode) {
+    var raw = String(typesText || "")
+    if (exitCode && exitCode !== 0 && raw.replace(/^\s+|\s+$/g, "") === "")
+        return "empty"
+    var lines = raw.split(/\r?\n/)
+    var hasAny = false
+    var hasText = false
+    var hasImage = false
+    var secret = false
+    for (var i = 0; i < lines.length; i++) {
+        var t = lines[i].replace(/^\s+|\s+$/g, "")
+        if (!t) continue
+        if (/^nothing is copied/i.test(t)) continue
+        hasAny = true
+        var lower = t.toLowerCase()
+        if (lower === PASSWORD_MANAGER_HINT) secret = true
+        if (lower.indexOf("image/") === 0)
+            hasImage = true
+        if (lower === "text/plain" || lower.indexOf("text/plain;") === 0
+            || lower === "text" || lower === "string"
+            || lower === "utf8_string" || lower === "text/uri-list")
+            hasText = true
+    }
+    if (!hasAny) return "empty"
+    if (secret) return "hidden"
+    if (hasImage) return "other"
+    return hasText ? "text" : "other"
+}
+
+/// Cross-lane arbitration for a paste-chip click: refuses while an emoji
+/// pick owns the clipboard, routes panel-local inputs to a bounded text read,
+/// and sends external clients through the paste chord.
+function pasteChipDecision(pasteEnabled, txnState, chipKind, target) {
+    if (!pasteEnabled) return { action: "noop" }
+    if (txnState && txnState.phase !== "idle")
+        return { action: "refuse", hint: "hint.pasteBusy" }
+    if (target !== "external-client") {
+        if (localPasteAllowed(chipKind))
+            return { action: "localRead", target: target, refresh: true }
+        return { action: "refuse", hint: "hint.pasteTextOnly", refresh: true }
+    }
+    return { action: "externalChord" }
+}
+
+/// Cross-lane arbitration for an emoji pick: refuses while the paste chip's
+/// own chord (not a transaction's own chord) is pacing or awaiting ack.
+function emojiPickBlockedByPaste(pastePacing, pasteFlow, txnState) {
+    var pasteBusy = !!pastePacing || !!(pasteFlow && pasteFlow.phase !== "idle")
+    var txnIdle = !txnState || txnState.phase === "idle"
+    return pasteBusy && txnIdle
+}
+
+// ---- Preview refresh coordinator ----
+
+function refreshInitial() {
+    return { seq: 0, queued: false, gone: false }
+}
+
+function refreshWith(state, patch) {
+    return {
+        seq: patch.seq !== undefined ? patch.seq : state.seq,
+        queued: patch.queued !== undefined ? patch.queued : state.queued,
+        gone: patch.gone !== undefined ? patch.gone : state.gone
+    }
+}
+
+/// Ask for a fresh type listing. If the type probe is busy or retiring,
+/// retire it and queue one re-drive on its exit.
+function refreshRequest(state, typesBusy) {
+    if (typesBusy)
+        return { state: refreshWith(state, { queued: true }), action: "retireTypes" }
+    var nextSeq = state.seq + 1
+    return {
+        state: refreshWith(state, { seq: nextSeq }),
+        action: "readTypes",
+        seq: nextSeq
+    }
+}
+
+/// A retired type or count probe exited: re-drive if a refresh waited for it.
+function refreshRetired(state, typesBusy) {
+    if (!state.queued) return { state: state, action: "none" }
+    var cleared = refreshWith(state, { queued: false })
+    return refreshRequest(cleared, typesBusy)
+}
+
+/// The clipboard owner failed a pre-flight read: retire any in-flight preview
+/// by advancing `seq`, clear the chip to empty, and arm the gone notice.
+function refreshMarkGone(state, chip) {
+    return {
+        state: refreshWith(state, { seq: state.seq + 1, gone: true }),
+        chip: chipTypes(chip, "empty").state
+    }
+}
+
+function refreshClearGone(state) {
+    return refreshWith(state, { gone: false })
+}
+
+/// Apply a type-listing reply. Returns the updated refresh + chip states and
+/// whether to read the count, retire a busy count probe, or stop.
+function refreshTypesResult(state, chip, seq, typesText, exitCode, countBusy) {
+    if (seq !== state.seq)
+        return { state: state, chip: chip, action: "stale", clearGoneTimer: false }
+    var kind = clipboardKind(typesText, exitCode)
+    var clearGone = kind !== "empty"
+    var nextRefresh = clearGone ? refreshWith(state, { gone: false }) : state
+    var step = chipTypes(chip, kind)
+    if (step.action !== "count")
+        return { state: nextRefresh, chip: step.state, action: "none", clearGoneTimer: clearGone }
+    if (countBusy) {
+        return {
+            state: refreshWith(nextRefresh, { queued: true }),
+            chip: step.state,
+            action: "retireCount",
+            clearGoneTimer: clearGone
+        }
+    }
+    return {
+        state: nextRefresh,
+        chip: step.state,
+        action: "readCount",
+        countSeq: step.seq,
+        clearGoneTimer: clearGone
+    }
+}

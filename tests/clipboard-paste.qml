@@ -838,6 +838,93 @@ QtObject {
             secretChecksAround(script, "wl-paste --no-newline")
         })
 
+        T.test("clipboardKind classifies empty, text, image/other, and password-manager secret", function () {
+            T.equal(ClipboardPaste.clipboardKind("", 1), "empty")
+            T.equal(ClipboardPaste.clipboardKind("Nothing is copied\n", 1), "empty")
+            T.equal(ClipboardPaste.clipboardKind("text/plain\ntext/html\n", 0), "text")
+            T.equal(ClipboardPaste.clipboardKind("UTF8_STRING\n", 0), "text")
+            T.equal(ClipboardPaste.clipboardKind("text/uri-list\n", 0), "text")
+            T.equal(ClipboardPaste.clipboardKind("image/png\nimage/jpeg\n", 0), "other")
+            T.equal(ClipboardPaste.clipboardKind("text/plain\nimage/png\n", 0), "other")
+            T.equal(ClipboardPaste.clipboardKind("text/plain\nx-kde-passwordManagerHint\n", 0), "hidden")
+            T.equal(ClipboardPaste.clipboardKind("X-KDE-PASSWORDMANAGERHINT\nUTF8_STRING\n", 0), "hidden")
+            T.equal(ClipboardPaste.clipboardKind("image/png\nx-kde-passwordManagerHint\n", 0), "hidden")
+            T.equal(ClipboardPaste.clipboardKind("text/plain\nx-kde-something-else\n", 0), "text")
+        })
+
+        T.test("cross-lane arbitration: paste chip vs emoji pick mutual exclusion", function () {
+            var idleTxn = ClipboardPaste.txnInitial()
+            var busyTxn = ClipboardPaste.txnPick(idleTxn, "😀", "kitty").state
+            T.deepEqual(
+                ClipboardPaste.pasteChipDecision(false, idleTxn, "text", "external-client"),
+                { action: "noop" }
+            )
+            T.deepEqual(
+                ClipboardPaste.pasteChipDecision(true, busyTxn, "text", "external-client"),
+                { action: "refuse", hint: "hint.pasteBusy" }
+            )
+            T.deepEqual(
+                ClipboardPaste.pasteChipDecision(true, idleTxn, "text", "colour:popover:textColor"),
+                { action: "localRead", target: "colour:popover:textColor", refresh: true }
+            )
+            T.deepEqual(
+                ClipboardPaste.pasteChipDecision(true, idleTxn, "hidden", "emoji-search"),
+                { action: "refuse", hint: "hint.pasteTextOnly", refresh: true }
+            )
+            T.deepEqual(
+                ClipboardPaste.pasteChipDecision(true, idleTxn, "hidden", "external-client"),
+                { action: "externalChord" }
+            )
+
+            // Emoji pick blocked while paste-chip chord owns the lane, but NOT
+            // while an emoji transaction's own chord is running (queued picks).
+            T.equal(ClipboardPaste.emojiPickBlockedByPaste(true, { phase: "paced" }, idleTxn), true)
+            T.equal(ClipboardPaste.emojiPickBlockedByPaste(false, { phase: "awaiting" }, idleTxn), true)
+            T.equal(ClipboardPaste.emojiPickBlockedByPaste(false, { phase: "idle" }, idleTxn), false)
+            T.equal(ClipboardPaste.emojiPickBlockedByPaste(true, { phase: "paced" }, busyTxn), false)
+        })
+
+        T.test("preview refresh coordinator coalesces busy probes and clears stale answers", function () {
+            var r = ClipboardPaste.refreshInitial()
+            var chip = ClipboardPaste.chipInitial()
+
+            var req1 = ClipboardPaste.refreshRequest(r, false)
+            T.equal(req1.action, "readTypes")
+            T.equal(req1.seq, 1)
+
+            // Busy probe retires and queues a re-drive.
+            var req2 = ClipboardPaste.refreshRequest(req1.state, true)
+            T.equal(req2.action, "retireTypes")
+            T.equal(req2.state.queued, true)
+            var redrive = ClipboardPaste.refreshRetired(req2.state, false)
+            T.equal(redrive.action, "readTypes")
+            T.equal(redrive.seq, 2)
+            T.equal(redrive.state.queued, false)
+
+            // Stale seq answer is ignored.
+            var stale = ClipboardPaste.refreshTypesResult(
+                redrive.state, chip, 1, "text/plain\n", 0, false)
+            T.equal(stale.action, "stale")
+
+            // Current text answer triggers count read (or retires busy count probe).
+            var ok = ClipboardPaste.refreshTypesResult(
+                redrive.state, chip, 2, "text/plain\n", 0, false)
+            T.equal(ok.action, "readCount")
+            T.equal(ok.clearGoneTimer, true)
+
+            var busyCount = ClipboardPaste.refreshTypesResult(
+                redrive.state, chip, 2, "text/plain\n", 0, true)
+            T.equal(busyCount.action, "retireCount")
+            T.equal(busyCount.state.queued, true)
+
+            // Mark gone advances seq so in-flight preview cannot resurrect the chip.
+            var gone = ClipboardPaste.refreshMarkGone(ok.state, ok.chip)
+            T.equal(gone.state.gone, true)
+            T.equal(gone.state.seq, 3)
+            T.equal(gone.chip.kind, "empty")
+            T.equal(ClipboardPaste.refreshClearGone(gone.state).gone, false)
+        })
+
         Qt.exit(T.report("clipboard-paste"))
     }
 }

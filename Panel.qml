@@ -14,7 +14,6 @@ import "LanguageControl.js" as LanguageControl
 import "Placement.js" as Placement
 import "UiStrings.js" as UiStrings
 import "HintLine.js" as HintLine
-import "ReadLane.js" as ReadLane
 
 Item {
     id: root
@@ -597,38 +596,13 @@ Item {
     // stays empty/stale here).
     readonly property bool pasteEnabled: root.hexEditing || root.emojiOpen
         || keyboard.inputReady
-    // CLIPBOARD observation for the chip: its kind and size at rest, the
-    // text only while a peek lasts (ClipboardPaste's chip machine).
-    // Refreshed on panel open, on paste click, and by wl-paste --watch —
-    // never polled.
-    property var chip: ClipboardPaste.chipInitial()
-
-    // Clipboard text read by a Process lingers in its collector until the
-    // next run. A collector's text cannot be cleared, so once a read has
-    // been used its collector is replaced by an empty one.
-    Component {
-        id: collectorFactory
-        StdioCollector { waitForEnd: true }
-    }
-    function freshCollector(proc) {
-        var old = proc.stdout
-        proc.stdout = collectorFactory.createObject(proc)
-        if (old) old.destroy()
-    }
-    readonly property string clipboardKind: ClipboardPaste.chipShown(root.chip)
-    property int clipboardSeq: 0
-    property bool clipboardContentGone: false
-    property var clipboardReadState: ClipboardPaste.readInitial()
-    // Last non-empty focused class: a layer click can briefly clear
-    // activeToplevel, and terminals vs GTK pick different CLIPBOARD chords.
-    // Refreshed from the compositor's own `activewindow` event stream:
-    // while a panel overlay holds the keyboard (the armed
-    // emoji search), activeToplevel is null and this memory is the only
-    // witness of the chat the keys — and an emoji pick — must return to.
-    // Fed by the event, it is the compositor's focus history, not a
-    // snapshot of whenever a caller last asked; the class half of the
-    // event's data is the toplevel's class, exactly what the routing
-    // table keys on.
+    // Clipboard observation, peek, local-paste reads and emoji transactions
+    // live in `ClipboardHost.qml` behind `ClipboardPaste.js`; these aliases
+    // keep the panel's header/canary surface unchanged.
+    readonly property var chip: clipboardHost.chip
+    readonly property string clipboardKind: clipboardHost.clipboardKind
+    readonly property bool clipboardContentGone: clipboardHost.clipboardContentGone
+    // Last non-empty focused class: refreshed from Hyprland `activewindow`.
     property string lastClientClass: ""
 
     function focusedClientClass() {
@@ -640,187 +614,17 @@ Item {
         return cls || root.lastClientClass
     }
 
-    function pasteCurrentContent() {
-        if (!root.pasteEnabled) return
-        // While an emoji pick owns the clipboard, a chip click must not
-        // paste mid-transaction — the paste chord is fire-and-forget and
-        // would reopen the paste gate for a second paste behind it.
-        // Refuse; the queue drains in milliseconds. A refusal must be
-        // VISIBLE: a chip that draws enabled and clicks dead is the
-        // silence class.
-        if (emojiDelivery.emojiTxnState.phase !== "idle") {
-            console.warn("[oskar] paste chip refused: an emoji pick owns"
-                + " the clipboard")
-            root.flashRefused(UiStrings.tr("hint.pasteBusy", root.uiLang))
-            return
-        }
-        // R2: one target determination before any delivery choice. A
-        // panel-local input — the colour field, or the emoji page whose
-        // search every key is typing into while it is open — takes the
-        // paste itself; only a panel with no local input delivers the
-        // chord to the focused client behind it.
-        // A local input takes text only (ClipboardPaste.localPasteAllowed):
-        // hidden content and images are refused visibly, before any read.
-        var target = currentPasteTarget()
-        if (target !== "external-client") {
-            if (ClipboardPaste.localPasteAllowed(root.chip.kind))
-                root.startLocalClipboardRead(target)
-            else
-                root.flashRefused(UiStrings.tr("hint.pasteTextOnly", root.uiLang))
-            root.refreshClipboardPreview()
-            return
-        }
-        // The callback is the paste flow's own refusal channel
-        // (PasteFlow.begin refuses one-at-a-time, the paced dispatch can
-        // refuse on an empty plan): a refusal must flash on the hint
-        // line rather than pass silently.
-        keyboard.pasteCurrent(root.focusedClientClass(), function (ok) {
-            if (!ok) {
-                root.flashRefused(UiStrings.tr("hint.pasteBusy", root.uiLang))
-            }
-        })
-    }
-
-    // The panel-local read (colour field, emoji search) — bounded and
-    // target-guarded the way the probe is (R2): the same wl-paste that
-    // blocks on a dead owner serves this read, so a watchdog force-kills
-    // it, and an answer arriving for a target that closed or was replaced
-    // inserts nothing.
-    // The paste/read target carries FIELD identity: "colour field" alone
-    // would let a delayed paste started for key background land in text
-    // colour when focus moved mid-read — the arrival guard refuses
-    // exactly that.
     function currentPasteTarget() {
-        // The RULE lives in ClipboardPaste.js with its suite; the panel
-        // supplies only the live facts.
         return ClipboardPaste.pasteTargetFor(root.emojiSearchActive,
             root.hexEditing, root.hexEditField,
             root.customEditorField !== "")
     }
 
-    function startLocalClipboardRead(target) {
-        // A kill from the previous read's watchdog may still be in flight:
-        // the Process object is not reusable until that exit lands. The
-        // click waits it out (the external audit's finding 9): the retired
-        // exit re-drives it with the very target the click captured.
-        if (localClipboardRead.retiring) {
-            localClipboardRead.request({ target: target })
-            return
-        }
-        var started = ClipboardPaste.readStart(root.clipboardReadState, target)
-        root.clipboardReadState = started.state
-        if (started.action !== "read") return
-        localClipboardRead.request({ seq: started.state.seq, target: target })
-    }
+    function pasteCurrentContent() { clipboardHost.pasteCurrentContent() }
+    function refreshClipboardPreview() { clipboardHost.refreshPreview() }
+    function startClipboardPeek() { clipboardHost.startPeek() }
+    function endClipboardPeek() { clipboardHost.endPeek() }
 
-    function finishLocalClipboardRead(seq, raw, exitCode) {
-        // The target is re-derived at arrival by the same determination
-        // the click made; readExited refuses a mismatch for us.
-        var result = ClipboardPaste.readExited(root.clipboardReadState, seq,
-            currentPasteTarget())
-        root.clipboardReadState = result.state
-        if (result.action !== "insert") return
-        // The kind the click was allowed on can be stale by now: a read
-        // that gives no text is the same visible refusal.
-        var text = ClipboardPaste.localReadText(exitCode, raw)
-        if (text === null) {
-            root.flashRefused(UiStrings.tr("hint.pasteTextOnly", root.uiLang))
-            return
-        }
-        insertLocalClipboardText(text)
-    }
-
-    function markClipboardContentGone() {
-        // Retire any one-shot preview answer that was already in flight: it
-        // describes the dead owner's old selection and must not resurrect
-        // the chip after the failed pre-flight.
-        root.clipboardSeq += 1
-        root.chip = ClipboardPaste.chipTypes(root.chip, "empty").state
-        root.clipboardContentGone = true
-        clipboardGoneTimer.restart()
-    }
-
-    // Set when a refresh had to wait a retiring probe out: the retired
-    // exit re-drives it, so a burst of clipboard changes never leaves the
-    // chip stale-hidden.
-    property bool clipboardRefreshQueued: false
-
-    function refreshClipboardPreview() {
-        // A probe in flight is killed ONLY, and one whose kill is in flight
-        // is left to land (the external audit's finding 6): the Process
-        // is not reusable until the killed run's exit, and that run's
-        // bytes are never applied. The retired exit re-drives through the
-        // queue — the one flag the type and count probes share.
-        if (clipboardTypes.busy) {
-            root.clipboardRefreshQueued = true
-            clipboardTypes.retire()
-            return
-        }
-        root.clipboardSeq += 1
-        clipboardTypes.request(root.clipboardSeq)
-    }
-
-    // A retired type or count probe's exit: the refresh that waited the
-    // kill out runs now, with a fresh sequence and a reusable Process.
-    function redriveQueuedRefresh() {
-        if (!root.clipboardRefreshQueued) return
-        root.clipboardRefreshQueued = false
-        refreshClipboardPreview()
-    }
-
-    function applyClipboardTypes(text, seq, exitCode) {
-        if (seq !== root.clipboardSeq) return
-        var kind = ConfigFile.clipboardKind(text, exitCode)
-        if (kind !== "empty") {
-            root.clipboardContentGone = false
-            clipboardGoneTimer.stop()
-        }
-        // A new listing is a changed clipboard: any peek text is dropped
-        // here. Only plain text gets a size read, and that read yields a
-        // count, never the text.
-        var step = ClipboardPaste.chipTypes(root.chip, kind)
-        root.chip = step.state
-        if (step.action !== "count") return
-        if (clipboardCount.busy) {
-            // Kill only — the retired exit re-drives (finding 6).
-            root.clipboardRefreshQueued = true
-            clipboardCount.retire()
-            return
-        }
-        clipboardCount.request(step.seq)
-    }
-
-    // The peek: the one moment the chip reads the text — the pointer at
-    // rest on it (mouse), or a touch holding it. Ending the peek drops the
-    // text from the state at once; a read still in flight lands stale.
-    function startClipboardPeek() {
-        var step = ClipboardPaste.chipPeekStart(root.chip)
-        root.chip = step.state
-        if (step.action !== "read") return
-        if (clipboardPeek.running) killProcessGroup(clipboardPeek)
-        clipboardPeek.seq = step.seq
-        clipboardPeek.running = true
-        clipboardPeekWatchdog.restart()
-    }
-    function endClipboardPeek() {
-        clipboardPeekWatchdog.stop()
-        if (clipboardPeek.running) killProcessGroup(clipboardPeek)
-        root.chip = ClipboardPaste.chipPeekEnd(root.chip).state
-    }
-
-    // What a pick gets for its snapshot: permission to read the clipboard
-    // once, at the pick, or the reason it gets none.
-    function clipboardSnapshotPlan() {
-        var refreshing = clipboardTypes.busy || root.clipboardRefreshQueued
-        return ClipboardPaste.snapshotPlan(root.chip.kind, refreshing)
-    }
-
-    // The local read's insert. Routing reads the live surfaces: the read's
-    // target was verified against the same determination at arrival, so
-    // reaching here means the target it served is the one now open. wl-paste
-    // reads compositor CLIPBOARD — Quickshell.clipboardText is empty/stale
-    // in this stack and cannot be the insert path. `text` is
-    // ClipboardPaste.localReadText's answer: non-empty text.
     function insertLocalClipboardText(text) {
         if (root.hexEditing) {
             if (root.customEditorField !== "") settingsLayerHost.editorInsertHexText(text)
@@ -846,7 +650,7 @@ Item {
         startingElapsedMs: root.startingElapsedMs,
         // The queue-cap flash's flag lives in the delivery component; it
         // keeps its own timer and its own slot above the general flash.
-        pickRefused: emojiDelivery.emojiPickRefused,
+        pickRefused: clipboardHost.emojiPickRefused,
         // The general transient channel (flashRefused): the newest
         // refusal or one-shot notice, already translated by its caller.
         refusedText: root.refusedHint,
@@ -1333,150 +1137,21 @@ Item {
         touchObserved = false
     }
 
-    // The group kill for the reads still hosted here (the peek, and the
-    // emoji snapshot through EmojiDelivery): ReadLane.killCommand names
-    // the rule.
-    function killProcessGroup(proc) {
-        var kill = ReadLane.killCommand(proc.processId)
-        if (kill) Quickshell.execDetached(kill)
-        else proc.signal(9)
-    }
-
-    // Panel-local clipboard read (colour field, emoji search — R2). Bounded
-    // by process group like every read. A late output from a timed-out
-    // read is never delivered, and an answer the settled read machine no
-    // longer waits for inserts nothing.
-    BoundedRead {
-        id: localClipboardRead
-        // head caps the stream (the security audit): a malicious clipboard
-        // owner cannot balloon the shell's memory through the collector —
-        // SIGPIPE closes wl-paste past the bound. The shared reader
-        // (ClipboardPaste.READ_SCRIPT) lists the types before and after:
-        // content a password manager marks secret is never read or kept
-        // (exit 3, no bytes).
-        command: ["setsid", "bash", "-c", ClipboardPaste.READ_SCRIPT]
-        timeoutMs: 500
-        // A read that never started is stopped and forgotten; only a
-        // started one has an exit to wait out.
-        killUnstarted: false
-        onAnswered: (tag, exitCode, text) =>
-            root.finishLocalClipboardRead(tag.seq, text, exitCode)
-        onRedrive: (tag) => root.startLocalClipboardRead(tag.target)
-        onTimedOut: (tag) => {
-            var result = ClipboardPaste.readTimedOut(root.clipboardReadState,
-                tag.seq, currentPasteTarget())
-            root.clipboardReadState = result.state
-            if (result.action === "ignore") return
-            if (result.action === "gone") root.markClipboardContentGone()
-            // Retire: the late output is then never delivered, and while
-            // that physical exit is pending another click cannot reuse
-            // the Process.
-            localClipboardRead.retire()
-        }
-    }
-
-    // CLIPBOARD watch: event-driven, not a poll. --watch
-    // fires on each change; open and paste click still do a one-shot
-    // refresh because --watch does not always emit the current value.
-    // wl-paste --watch never exits on its own, and a shell that dies
-    // without unwinding (a crash, a signal) leaves it running for the
-    // rest of the session; setpriv ties its life to the shell's.
-    Process {
-        id: clipboardWatch
-        running: root.opened
-        command: ["setpriv", "--pdeathsig", "TERM",
-                  "wl-paste", "--watch", "echo", "."]
-        stdout: SplitParser {
-            onRead: function () { root.refreshClipboardPreview() }
-        }
-    }
-
-    // The type listing. A retired run's bytes describe a clipboard the seq
-    // has already moved past and are never applied.
-    BoundedRead {
-        id: clipboardTypes
-        command: ["setsid", "bash", "-c", "wl-paste --list-types | head -c 4096"]
-        onAnswered: (seq, exitCode, text) => root.applyClipboardTypes(text, seq, exitCode)
-        onRetired: root.redriveQueuedRefresh()
-    }
-
-    // The chip's size read: the shared type checks around a pipeline that
-    // emits only "<characters> <bytes>" (ClipboardPaste.COUNT_SCRIPT).
-    BoundedRead {
-        id: clipboardCount
-        command: ["setsid", "bash", "-c", ClipboardPaste.COUNT_SCRIPT]
-        onAnswered: (seq, exitCode, text) => {
-            root.chip = ClipboardPaste.chipCounted(root.chip, seq, exitCode, text).state
-        }
-        onRetired: root.redriveQueuedRefresh()
-    }
-
-    // The peek read: the shared reader (types checked before and after),
-    // bounded like every read; its text goes into the chip state only
-    // while the peek lasts.
-    Process {
-        id: clipboardPeek
-        property int seq: 0
-        command: ["setsid", "bash", "-c", ClipboardPaste.READ_SCRIPT]
-        stdout: StdioCollector { waitForEnd: true }
-        onExited: function (exitCode) {
-            clipboardPeekWatchdog.stop()
-            var text = clipboardPeek.stdout.text
-            root.freshCollector(clipboardPeek)
-            root.chip = ClipboardPaste.chipPeekRead(root.chip, clipboardPeek.seq,
-                exitCode, text).state
-        }
-    }
-    Timer {
-        id: clipboardPeekWatchdog
-        interval: 500
-        repeat: false
-        onTriggered: root.killProcessGroup(clipboardPeek)
-    }
-
-    Timer {
-        id: clipboardGoneTimer
-        interval: 4000
-        repeat: false
-        onTriggered: root.clipboardContentGone = false
-    }
-
-    // Emoji delivery goes through the clipboard, the one channel: the
-    // transaction's processes, timers and verdict arms live in
-    // EmojiDelivery.qml — the pure
-    // machine stays ClipboardPaste.txn*. The panel keeps what a pick is
-    // ABOUT: the dispatch facts below (the class derivation at the
-    // click), the refusal flashing (flashRefused, the machinery the
-    // verdict arms call back through), the usage recording and the
-    // delivered pick's settle and close (onPickSettled) — while the
-    // txn's own state stays readable under its own name for the paste
-    // chip's gate (pasteCurrentContent above) and the hint line's
-    // queue-cap flash (hintState above).
-    EmojiDelivery {
-        id: emojiDelivery
-
-        // The txn's translated refusals name their language here.
+    ClipboardHost {
+        id: clipboardHost
+        opened: root.opened
         uiLang: root.uiLang
-        // The one visible-refusal channel, handed down: the verdict
-        // arms flash exactly where the panel's own refusals flash.
-        flashRefused: (text, ms) => root.flashRefused(text, ms)
-        // The snapshot read's group kill — the panel's own helper.
-        killProcessGroup: (proc) => root.killProcessGroup(proc)
-        // The pacing/flow facts, from the keyboard's frozen surface.
+        pasteEnabled: root.pasteEnabled
         pastePacing: keyboard.pastePacing
         pasteFlow: keyboard.pasteFlow
-        // The txn's chord goes through keyboard.pasteCurrent with its
-        // completed callback — the chordSeq discipline rides in
-        // the delivery's own closure.
+        currentPasteTarget: () => root.currentPasteTarget()
+        focusedClientClass: () => root.focusedClientClass()
+        flashRefused: (text, ms) => root.flashRefused(text, ms)
         pasteChordStart: (wmClass, done) => keyboard.pasteCurrent(wmClass, done)
+        insertLocalText: (text) => root.insertLocalClipboardText(text)
 
-        // The delivered pick's verdict: usage, the search settle and
-        // the close-after-pick read, in the monolith's order — the
-        // three panel-side effects the completed arm ran inline.
         onPickSettled: function (emoji) {
             root.recordEmojiSuccess(emoji)
-            // The keys go back to the chat the emoji
-            // landed in.
             root.emojiPickSettled()
             if (root.emojiCloseAfterPick) root.emojiOpen = false
         }
@@ -2893,8 +2568,7 @@ Item {
                 // the delivery's own gate, so it stays an idempotent
                 // refresh of the same memory the event
                 // stream keeps.
-                emojiDelivery.request(delivered.emoji,
-                    root.focusedClientClass(), root.clipboardSnapshotPlan())
+                clipboardHost.requestEmojiPick(delivered.emoji, root.focusedClientClass())
             }
             onSkinToneChosen: function (tone) { root.chooseEmojiSkinTone(tone) }
             onDismissed: root.emojiOpen = false

@@ -166,6 +166,17 @@ QtObject {
             T.equal(ReadLane.killCommand(undefined), null)
         })
 
+        T.test("spawn failure settles the live run immediately as exit -1", function () {
+            var s = ReadLane.request(ReadLane.initial(), "snap-1", false).state
+            var failed = ReadLane.spawnFailed(s, s.run)
+            T.deepEqual(failed.actions, [{ op: "answer", tag: "snap-1", exitCode: -1, text: "" }])
+            T.equal(ReadLane.busy(failed.state, false), false)
+            // Stale or already-retiring runs ignore spawnFailed.
+            T.deepEqual(ReadLane.spawnFailed(failed.state, s.run).actions, [])
+            var retiring = ReadLane.retire(running("snap-2"), true).state
+            T.deepEqual(ReadLane.spawnFailed(retiring, retiring.run).actions, [])
+        })
+
         Qt.exit(T.report("read lane"))
     }
 }

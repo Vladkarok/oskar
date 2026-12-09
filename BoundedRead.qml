@@ -64,6 +64,13 @@ Item {
                     watchdog.restart()
                 }
                 proc.running = true
+                if (!proc.running) {
+                    watchdog.stop()
+                    var failedRun = action.run
+                    Qt.callLater(function () {
+                        host.step(ReadLane.spawnFailed(host.lane, failedRun))
+                    })
+                }
             } else if (action.op === "kill") {
                 watchdog.stop()
                 var kill = ReadLane.killCommand(proc.processId)
