@@ -3,6 +3,27 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.3.0
+
+### Performance
+
+- Opening the keyboard is roughly twice as fast: the invisible settings layer now waits until the keyboard has painted its first frame, unused Super-mark and dwell-underline items are created only where needed instead of on every key, and tooltips and the colour editor build on first use rather than at panel load. Memory use drops by ~20–25 MB compared to 0.2.5.
+- Layout switches keep keycap delegates in place and stop rebuilding the hidden settings card when the UI language flips on auto; switch-to-frame time drops from ~35 ms to ~8–12 ms.
+- Emoji search indexes words and tone families once at load and reuses grid tiles in place while typing; search latency drops from ~33 ms to ~5–9 ms per letter.
+- Ordinary key presses no longer re-evaluate every modifier cap or copy state dynamically in JS, cutting shell CPU per key and press-to-byte latency.
+
+### Changed
+
+- Colour fields return to native Qt text editing (restoring undo and standard cursor/selection handling) now that `qt6-declarative` 6.12.1 fixes QTBUG-149610. OSKar's bounded paste-chord guards (`Ctrl+V`, `Shift+Insert`, no middle-click paste) remain in place, `PKGBUILD` requires `qt6-declarative>=6.12.1`, and `install.sh` warns when an older Qt is installed.
+- Language, mode, paste, tone, gear and dismiss controls share one `ChromeChip` interaction model.
+
+### Fixed
+
+- Reserved symbols such as `×`, `≈`, `÷` and `≠` now type reliably into `kitty`. Ordinary spare punctuation keys (which carry a real level-1 symbol) are used before falling back to empty `AB11`/`AE13` slots whose `NoSymbol` base level kitty ignores.
+- Killing the shell while the panel is open no longer leaves a stray `wl-paste --watch` child behind (uses `setpriv --pdeathsig TERM`; `util-linux` declared in `PKGBUILD`).
+- The emoji page keeps a constant height across tabs and scrolls to the top of the usage header instead of hiding "Most frequent" off-top.
+- `Caps`, `Fn`, `&123` and the emoji button stay live when the helper service is stopped, and switching language selects the active choice reliably again.
+
 ## 0.2.5
 
 ### Fixed
