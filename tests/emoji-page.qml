@@ -291,13 +291,6 @@ QtObject {
             T.deepEqual(Page.pageCapacity("bad"), { columns: 8, rows: 4 })
         })
 
-        T.test("usage chrome is direct arithmetic, not GridView geometry", function () {
-            T.equal(Page.usageChromeHeight(false, 18, 5, 4), 0)
-            T.equal(Page.usageChromeHeight(true, 18, 5, 4), 59)
-        })
-
-
-
         T.test("successful usage ranks, deduplicates and evicts deterministically", function () {
             var records = []
             records = Page.usageAfterSuccess(records, "😁")

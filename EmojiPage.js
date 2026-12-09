@@ -326,15 +326,6 @@ function pageCapacity(size) {
     return PAGE_SIZES[size] || PAGE_SIZES.medium
 }
 
-// The frequent row is one of the preset's emoji rows. Its two labels, three
-// Column gaps and enlarged separator are extra chrome; compute them without
-// reading GridView.header geometry (that creates a QML binding cycle).
-function usageChromeHeight(hasUsage, lineHeight, spacing, gap) {
-    if (!hasUsage) return 0
-    return Math.max(0, lineHeight) * 2 + Math.max(0, spacing) * 3
-        + Math.max(0, gap) * 2
-}
-
 
 function usageAfterSuccess(records, emoji) {
     var out = []

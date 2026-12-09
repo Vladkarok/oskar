@@ -152,6 +152,7 @@ Rectangle {
                 ? "__usage__" : EmojiGrid.allGroups()[0]
             emojiRoot.usageSnapshotRecords = EmojiGrid.usageViewOnOpen(
                 emojiRoot.usageRecords)
+            Qt.callLater(grid.positionViewAtBeginning)
             // The page opens armed, so the key scope takes the
             // scene's focus at open — the last assignment wins, and it
             // must be the scope, not this Rectangle.
@@ -251,13 +252,12 @@ Rectangle {
     readonly property int gridColumnCount: EmojiGrid.columnsFor(
         width - pageMargin * 2, cellSize, gridGap, naturalColumns)
 
+    // The page height is fixed by the size preset (never per-tab): switching
+    // between Recent/Frequent, category tabs, and search must not resize or
+    // jump the window; the usage header scrolls inside the grid viewport.
     readonly property real gridRowsWanted: requestedCapacity.rows
-    readonly property real usageChromeHeight: EmojiGrid.usageChromeHeight(
-        !searching && activeGroup === "__usage__"
-            && usageSections.frequent.length > 0,
-        tokens.space(18), tokens.space(5), gridGap)
     readonly property real gridIdealHeight:
-        gridRowsWanted * (cellSize + gridGap) - gridGap + usageChromeHeight
+        gridRowsWanted * (cellSize + gridGap) - gridGap
     // The clipboard note's line under the grid.
     readonly property real noteHeight: tokens.space(16)
     readonly property real naturalPageHeight: pageMargin * 2 + headerRow.height
@@ -648,7 +648,13 @@ Rectangle {
                 cellHeight: emojiRoot.cellSize + emojiRoot.gridGap
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                onModelChanged: grid.contentY = 0
+                // `positionViewAtBeginning()` scrolls to `originY` (above the
+                // usage header when present); setting `contentY = 0` skips past
+                // the negative-Y header and hides "Most frequent" off-top.
+                onModelChanged: {
+                    grid.positionViewAtBeginning()
+                    Qt.callLater(grid.positionViewAtBeginning)
+                }
                 ScrollBar.vertical: ScrollBar {
                     policy: grid.contentHeight > grid.height
                         ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
