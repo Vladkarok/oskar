@@ -82,7 +82,9 @@ Rectangle {
         if (cur > target) {
             gridModel.remove(target, cur - target)
         } else if (cur < target) {
-            for (var i = cur; i < target; i++) gridModel.append({})
+            var add = new Array(target - cur)
+            for (var i = 0; i < add.length; i++) add[i] = {}
+            gridModel.append(add)
         }
         // `positionViewAtBeginning()` scrolls to `originY` (above the
         // usage header when present); setting `contentY = 0` skips past

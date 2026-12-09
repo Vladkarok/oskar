@@ -423,6 +423,15 @@ Item {
         onDisarmResetAllRequested: settingsLayerHost.disarmResetAll()
         onCloseLanguageMenuRequested: languageMenu.close()
         onPasteRequested: root.pasteCurrentContent()
+        // If an overlay is requested before the keyboard's first frame swaps,
+        // latch panelPainted so closing the overlay right away cannot hide and
+        // remap settingsLayer within the same open.
+        onOverlayOpenChanged: {
+            if (overlayOpen && root.opened && root.placed && !root.panelPainted) {
+                overlayDeferFallback.stop()
+                root.panelPainted = true
+            }
+        }
     }
 
     Process {

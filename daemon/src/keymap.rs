@@ -26,7 +26,7 @@ pub(crate) struct PositionCaps {
 /// zero per-position string clones or hashing.
 #[derive(Debug, Default)]
 pub(crate) struct GroupCaps {
-    pub(crate) records: Vec<PositionCaps>,
+    records: Vec<PositionCaps>,
     by_name: Vec<usize>,
     /// Lazily cached wire encoding of all records, owned and populated by
     /// `protocol::caps_reply` so `keymap.rs` stays wire-format-agnostic.
