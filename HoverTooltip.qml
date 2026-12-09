@@ -34,18 +34,28 @@ Item {
     // Whether this hover's (or hold's) wait has run out: the tooltip may
     // show at once from here until the pointer leaves or the hold ends.
     property bool opened: false
-    // The popup this host shows: the lab canary times what is on screen
-    // through it, since no shared attached ToolTip carries it any more.
-    readonly property alias popup: tip
+    // The popup this host shows: the lab canary and ChromeChip Quick Tests
+    // read its `visible` and `text`. Until the first hover/hold finishes its
+    // wait, a lightweight stand-in answers closed so dozens of idle controls
+    // do not instantiate PanelToolTip popups on startup or popover open.
+    readonly property var _closedPopup: ({ visible: false, text: "" })
+    readonly property var popup: tipLoader.item ? tipLoader.item : _closedPopup
 
     anchors.fill: parent
 
     // The shell's own tooltip: its [tooltip] colours, its border, its
     // font, and a plain-text content item — the same popup every Omarchy
-    // panel shows. Only the delay is ours (zero: the wait is `opening`'s).
-    PanelToolTip {
-        id: tip
-        delay: 0
+    // panel shows. Built lazily on first show and kept afterwards; only the
+    // delay is ours (zero: the wait is `opening`'s).
+    Loader {
+        id: tipLoader
+        anchors.fill: parent
+        active: false
+        sourceComponent: Component {
+            PanelToolTip {
+                delay: 0
+            }
+        }
     }
 
     Timer {
@@ -61,9 +71,10 @@ Item {
     function refresh() {
         if (tooltipHost.text === "" || !(tooltipHost.hovered || tooltipHost.held)) {
             opening.stop()
-            tip.hide()
+            if (tipLoader.item) tipLoader.item.hide()
         } else if (tooltipHost.opened) {
-            tip.show(tooltipHost.text, 4000)
+            if (!tipLoader.active) tipLoader.active = true
+            if (tipLoader.item) tipLoader.item.show(tooltipHost.text, 4000)
         } else if (!opening.running) {
             opening.start()
         }
@@ -72,9 +83,15 @@ Item {
         if (!tooltipHost.hovered && !tooltipHost.held) tooltipHost.opened = false
     }
     // A host built already hovered (one loaded on hover) never sees
-    // `hovered` change, so it starts its wait here.
-    Component.onCompleted: Qt.callLater(refresh)
-    onTextChanged: Qt.callLater(refresh)
+    // `hovered` change, so it starts its wait here. Idle hosts schedule nothing.
+    Component.onCompleted: {
+        if (tooltipHost.hovered || tooltipHost.held) Qt.callLater(refresh)
+    }
+    onTextChanged: {
+        if (tooltipHost.hovered || tooltipHost.held || tooltipHost.opened
+                || (tipLoader.item && tipLoader.item.visible))
+            Qt.callLater(refresh)
+    }
     onHoveredChanged: {
         ended()
         Qt.callLater(refresh)

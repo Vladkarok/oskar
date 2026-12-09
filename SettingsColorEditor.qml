@@ -169,15 +169,24 @@ Rectangle {
         if (surfaces && surfaces.hexEditField === name) surfaces.endHexEdit()
     }
 
+    function resetForOpen() {
+        draftDirty = false
+        invalid = false
+        modeChooserOpen = false
+        channelMode = "rgb"
+        editor.syncFromColor(oldColor)
+        editor.pushFields()
+    }
+
     onLiveColorChanged: editor.followLiveIfClean()
+    // When constructed lazily via Loader with visible already true,
+    // onVisibleChanged does not fire; initialize the draft on completion too.
+    Component.onCompleted: {
+        if (visible) editor.resetForOpen()
+    }
     onVisibleChanged: {
         if (visible) {
-            draftDirty = false
-            invalid = false
-            modeChooserOpen = false
-            channelMode = "rgb"
-            editor.syncFromColor(oldColor)
-            editor.pushFields()
+            editor.resetForOpen()
         } else if (surfaces) {
             surfaces.endHexEdit()
         }

@@ -144,6 +144,10 @@ Item {
             if (root.surfaces && root.surfaces.popoverOpen)
                 popoverLoader.active = true
         }
+        function onCustomEditorFieldChanged() {
+            if (root.surfaces && root.surfaces.customEditorField !== "")
+                editorLoader.active = true
+        }
     }
     Loader {
         id: popoverLoader
@@ -173,26 +177,40 @@ Item {
     readonly property Item settingsPopover: popoverLoader.item
         ? popoverLoader.item : popoverStandIn
 
-    SettingsColorEditor {
-        id: customColorEditor
-        settings: root.settings
-        surfaces: root.surfaces
-        tokens: root.chrome
-        fieldName: root.surfaces.customEditorField
-        labelText: root.surfaces.customEditorLabel
-        visible: root.surfaces.customEditorField !== ""
-        oldColor: root.surfaces.customEditorOldColor
-        hostWidth: root.leftoverBox.w
-        hostHeight: root.leftoverBox.h
-        x: root.editorPlace.x
-        y: root.editorPlace.y
+    // Built on first Custom-colour open and kept afterwards, matching
+    // popoverLoader: avoids instantiating four TextInputs, gradients and
+    // tooltips on every panel load and overlay sync while unused.
+    Loader {
+        id: editorLoader
+        active: false
         z: 2
-        onDismissed: root.surfaces.closeCustomEditor()
-        onColourApplied: function (fieldName, hex) {
-            root.settings.setOverride(fieldName, hex)
-            if (popoverLoader.item) popoverLoader.item.adoptAppliedColour(fieldName, hex)
+        sourceComponent: Component {
+            SettingsColorEditor {
+                settings: root.settings
+                surfaces: root.surfaces
+                tokens: root.chrome
+                fieldName: root.surfaces.customEditorField
+                labelText: root.surfaces.customEditorLabel
+                visible: root.surfaces.customEditorField !== ""
+                oldColor: root.surfaces.customEditorOldColor
+                hostWidth: root.leftoverBox.w
+                hostHeight: root.leftoverBox.h
+                x: root.editorPlace.x
+                y: root.editorPlace.y
+                onDismissed: root.surfaces.closeCustomEditor()
+                onColourApplied: function (fieldName, hex) {
+                    root.settings.setOverride(fieldName, hex)
+                    if (popoverLoader.item) popoverLoader.item.adoptAppliedColour(fieldName, hex)
+                }
+            }
         }
     }
+    Item {
+        id: editorStandIn
+        visible: false
+    }
+    readonly property Item customColorEditor: editorLoader.item
+        ? editorLoader.item : editorStandIn
 
     // ---- OUT to the panel ----
     //
@@ -212,5 +230,7 @@ Item {
     function popoverInsertHexText(text) {
         if (popoverLoader.item) popoverLoader.item.insertHexText(text)
     }
-    function editorInsertHexText(text) { customColorEditor.insertHexText(text) }
+    function editorInsertHexText(text) {
+        if (editorLoader.item) editorLoader.item.insertHexText(text)
+    }
 }
