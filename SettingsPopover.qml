@@ -133,7 +133,7 @@ Rectangle {
     // reaches the focused TextInput's own handler first (it reverts the
     // draft and hands the focus policy back); only when the field's focus
     // has moved does this popover-level handler see anything.
-    Keys.onEscapePressed: popoverRoot.visible = false
+    Keys.onEscapePressed: popoverRoot.surfaces.closePopover()
 
     // Column geometry: rows are left-packed — every label stands in a
     // column sized to the WIDEST label, measured against the live theme

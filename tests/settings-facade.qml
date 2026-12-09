@@ -7,6 +7,7 @@
 import QtQuick
 import ".."
 import "../Config.js" as Config
+import "../OverlayState.js" as OverlayState
 import "harness.js" as T
 
 QtObject {
@@ -38,12 +39,17 @@ QtObject {
         onFocusParkRequested: function (inEditor) {
             suite.events.push(inEditor ? "park:editor" : "park:popover")
         }
-        onEmojiCloseRequested: suite.events.push("emoji:close")
+        onArmFocusPrimeRequested: suite.events.push("prime:arm")
+        onStopFocusPrimeRequested: suite.events.push("prime:stop")
+        onClearEmojiQueryRequested: suite.events.push("emoji:clear")
+        onDisarmResetAllRequested: suite.events.push("resetAll:disarm")
+        onCloseLanguageMenuRequested: suite.events.push("langMenu:close")
     }
 
     function reset(overrides, error) {
         commits = []
         events = []
+        surfaces.overlay = OverlayState.initial()
         facade.configurationError = error || ""
         facade.overrides = overrides || {}
         facade.apply()
@@ -177,16 +183,20 @@ QtObject {
 
         var u = suite.surfaces
 
-        T.test("surfaces: a hex entry disarms the search first, and parks focus where it was", function () {
+        T.test("surfaces: a hex entry disarms the search first, arms focus prime, and parks focus", function () {
             suite.reset({})
             u.beginHexEdit("textColor")
-            T.deepEqual(suite.events, ["disarm"])
+            T.deepEqual(suite.events, ["disarm", "prime:arm"])
             T.equal(u.hexEditing, true)
             T.equal(u.hexEditField, "textColor")
+            T.equal(u.focusMode, "exclusive")
+            u.focusPrimeFired()
+            T.equal(u.focusMode, "on-demand")
             u.endHexEdit()
             T.equal(u.hexEditing, false)
             T.equal(u.hexEditField, "")
-            T.deepEqual(suite.events, ["disarm", "park:popover"])
+            T.equal(u.focusMode, "none")
+            T.deepEqual(suite.events, ["disarm", "prime:arm", "park:popover", "prime:stop"])
         })
 
         T.test("surfaces: the custom editor snapshots the effective colour and closes through the hex release", function () {
@@ -198,9 +208,7 @@ QtObject {
             u.beginHexEdit("accentColor")
             suite.events = []
             u.openCustomEditor("textColor", "Text")
-            // Another field's square: the editor closes first (its entry is
-            // released inside the editor), then reopens for the new field.
-            T.deepEqual(suite.events, ["park:editor"])
+            T.deepEqual(suite.events, ["park:editor", "prime:stop"])
             T.equal(u.hexEditing, false)
             T.equal(u.customEditorField, "textColor")
             T.equal(Config.toHex(u.customEditorOldColor), "#ffffff")
@@ -216,12 +224,61 @@ QtObject {
             suite.reset({}, "")
         })
 
-        T.test("surfaces: closing the emoji page is a request, not a write", function () {
+        T.test("overlay coordination: mutual exclusion, solo emoji mask, Escape-twice, dismiss precedence, panel close", function () {
             suite.reset({})
-            u.emojiOpen = true
-            u.closeEmoji()
-            T.deepEqual(suite.events, ["emoji:close"])
+            // Opening emoji page gives solo non-modal mask and arms focus prime.
+            u.toggleEmoji()
             T.equal(u.emojiOpen, true)
+            T.equal(u.emojiSearchActive, true)
+            T.equal(u.overlayOpen, true)
+            T.equal(u.emojiPageSolo, true)
+            T.equal(u.focusMode, "exclusive")
+            u.focusPrimeFired()
+            T.equal(u.focusMode, "on-demand")
+
+            // First Escape disarms search & clears query (page stays open, focus None).
+            suite.events = []
+            u.escapeEmoji()
+            T.equal(u.emojiOpen, true)
+            T.equal(u.emojiSearchActive, false)
+            T.equal(u.focusMode, "none")
+            T.deepEqual(suite.events, ["emoji:clear", "prime:stop"])
+
+            // Second Escape closes the emoji page.
+            u.escapeEmoji()
+            T.equal(u.emojiOpen, false)
+            T.equal(u.overlayOpen, false)
+
+            // Gear opens popover and closes emoji + language menu; toggling emoji closes popover + editor.
+            u.toggleEmoji()
+            suite.events = []
+            u.toggleGear()
+            T.equal(u.emojiOpen, false)
+            T.equal(u.popoverOpen, true)
+            T.equal(u.emojiPageSolo, false)
+            T.equal(suite.events.indexOf("langMenu:close") >= 0, true)
+
+            // Outside click with custom editor open closes ONLY the editor, keeping popover.
+            u.openCustomEditor("accentColor", "Accent")
+            u.dismissOutside()
+            T.equal(u.customEditorField, "")
+            T.equal(u.popoverOpen, true)
+            // Next outside click closes popover.
+            u.dismissOutside()
+            T.equal(u.popoverOpen, false)
+            T.equal(u.overlayOpen, false)
+
+            // Panel close tears down every open surface and disarms reset-all + language menu.
+            u.toggleGear()
+            u.openCustomEditor("textColor", "Text")
+            u.beginHexEdit("textColor")
+            suite.events = []
+            u.panelClosed()
+            T.equal(u.overlayOpen, false)
+            T.equal(u.hexEditing, false)
+            T.equal(u.focusMode, "none")
+            T.equal(suite.events.indexOf("resetAll:disarm") >= 0, true)
+            T.equal(suite.events.indexOf("langMenu:close") >= 0, true)
         })
 
         Qt.exit(T.report("settings-facade"))

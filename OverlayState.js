@@ -1,0 +1,258 @@
+.pragma library
+.import "Config.js" as ConfigFile
+
+// Overlay surface coordination and unified 75 ms Wayland focus-prime state
+// (decisions §29, §52). Pure: every intent takes the current state and returns
+// `{ state, actions }`, owning mutual exclusion across the settings popover,
+// custom colour editor, emoji page, and language chooser, Escape-twice
+// disarm→close, and the single sanctioned focus-prime timer.
+//
+// State:
+//   popoverOpen:       bool
+//   emojiOpen:         bool
+//   emojiSearchArmed:  bool
+//   customEditorField: string
+//   customEditorLabel: string
+//   hexEditing:        bool
+//   hexEditField:      string
+//   focusOwner:        "none" | "hex" | "emoji"
+//   focusPrimed:       bool
+
+function initial() {
+    return {
+        popoverOpen: false,
+        emojiOpen: false,
+        emojiSearchArmed: true,
+        customEditorField: "",
+        customEditorLabel: "",
+        hexEditing: false,
+        hexEditField: "",
+        focusOwner: "none",
+        focusPrimed: false
+    }
+}
+
+function emojiSearchActive(state) {
+    return !!(state && state.emojiOpen && state.emojiSearchArmed)
+}
+
+function overlayOpen(state) {
+    return !!(state && (state.popoverOpen || state.customEditorField !== "" || state.emojiOpen))
+}
+
+function emojiPageSolo(state) {
+    return !!(state && state.emojiOpen && !state.popoverOpen && state.customEditorField === "")
+}
+
+/// Desired `WlrKeyboardFocus` mode for the settings overlay window:
+/// "none" | "exclusive" | "on-demand".
+function focusMode(state) {
+    if (!state || state.focusOwner === "none") return "none"
+    return state.focusPrimed ? "on-demand" : "exclusive"
+}
+
+function computeFocusOwner(s) {
+    if (s.hexEditing) return "hex"
+    if (s.emojiOpen && s.emojiSearchArmed) return "emoji"
+    return "none"
+}
+
+function finalize(prev, next, actions) {
+    var owner = computeFocusOwner(next)
+    var primed = next.focusPrimed
+    if (owner === "none") {
+        primed = false
+        if (prev.focusOwner !== "none")
+            actions.push({ op: "stopFocusPrime" })
+    } else if (owner !== prev.focusOwner) {
+        primed = false
+        actions.push({ op: "armFocusPrime" })
+    }
+    return {
+        state: {
+            popoverOpen: next.popoverOpen,
+            emojiOpen: next.emojiOpen,
+            emojiSearchArmed: next.emojiSearchArmed,
+            customEditorField: next.customEditorField,
+            customEditorLabel: next.customEditorLabel,
+            hexEditing: next.hexEditing,
+            hexEditField: next.hexEditField,
+            focusOwner: owner,
+            focusPrimed: primed
+        },
+        actions: actions
+    }
+}
+
+function clone(state) {
+    return {
+        popoverOpen: state.popoverOpen,
+        emojiOpen: state.emojiOpen,
+        emojiSearchArmed: state.emojiSearchArmed,
+        customEditorField: state.customEditorField,
+        customEditorLabel: state.customEditorLabel,
+        hexEditing: state.hexEditing,
+        hexEditField: state.hexEditField,
+        focusOwner: state.focusOwner,
+        focusPrimed: state.focusPrimed
+    }
+}
+
+function applyEndHexEdit(next, actions) {
+    var released = ConfigFile.hexEditRelease()
+    next.hexEditing = released.hexEditing
+    next.hexEditField = released.hexEditField
+    if (released.dropItemFocus)
+        actions.push({ op: "parkFocus", inEditor: next.customEditorField !== "" })
+}
+
+function beginHexEdit(state, field) {
+    var next = clone(state)
+    var actions = [{ op: "hexEditBeginning" }]
+    next.emojiSearchArmed = false
+    next.hexEditing = true
+    next.hexEditField = String(field || "")
+    return finalize(state, next, actions)
+}
+
+function endHexEdit(state) {
+    var next = clone(state)
+    var actions = []
+    applyEndHexEdit(next, actions)
+    return finalize(state, next, actions)
+}
+
+function openCustomEditor(state, field, label, healthy) {
+    if (!healthy) return { state: state, actions: [] }
+    var next = clone(state)
+    var actions = []
+    if (ConfigFile.customEditorClosesFirst(next.customEditorField, field)) {
+        applyEndHexEdit(next, actions)
+        next.customEditorField = ""
+        next.customEditorLabel = ""
+    }
+    next.customEditorField = String(field || "")
+    next.customEditorLabel = String(label || "")
+    actions.push({ op: "snapshotEditorColor", field: next.customEditorField })
+    return finalize(state, next, actions)
+}
+
+function closeCustomEditor(state) {
+    var next = clone(state)
+    var actions = []
+    applyEndHexEdit(next, actions)
+    next.customEditorField = ""
+    next.customEditorLabel = ""
+    return finalize(state, next, actions)
+}
+
+function closePopover(state) {
+    var next = clone(state)
+    var actions = []
+    if (next.hexEditing && next.customEditorField === "")
+        applyEndHexEdit(next, actions)
+    next.popoverOpen = false
+    return finalize(state, next, actions)
+}
+
+function toggleGear(state) {
+    var next = clone(state)
+    var actions = [{ op: "closeLanguageMenu" }]
+    next.emojiOpen = false
+    if (next.popoverOpen || next.customEditorField !== "") {
+        applyEndHexEdit(next, actions)
+        next.customEditorField = ""
+        next.customEditorLabel = ""
+        next.popoverOpen = false
+    } else {
+        next.popoverOpen = true
+    }
+    return finalize(state, next, actions)
+}
+
+function toggleEmoji(state) {
+    var next = clone(state)
+    var actions = []
+    if (!next.emojiOpen) {
+        if (next.customEditorField !== "" || next.hexEditing) {
+            applyEndHexEdit(next, actions)
+            next.customEditorField = ""
+            next.customEditorLabel = ""
+        }
+        next.popoverOpen = false
+        next.emojiOpen = true
+        next.emojiSearchArmed = true
+    } else {
+        next.emojiOpen = false
+    }
+    return finalize(state, next, actions)
+}
+
+function closeEmoji(state) {
+    var next = clone(state)
+    var actions = []
+    next.emojiOpen = false
+    return finalize(state, next, actions)
+}
+
+function armEmojiSearch(state) {
+    if (!state.emojiOpen || state.emojiSearchArmed)
+        return { state: state, actions: [] }
+    var next = clone(state)
+    next.emojiSearchArmed = true
+    return finalize(state, next, [])
+}
+
+function disarmEmojiSearch(state, clearQuery) {
+    var next = clone(state)
+    var actions = []
+    next.emojiSearchArmed = false
+    if (clearQuery) actions.push({ op: "clearEmojiQuery" })
+    return finalize(state, next, actions)
+}
+
+/// Escape on the emoji page: first press disarms and clears query, second closes.
+function escapeEmoji(state) {
+    if (state.emojiSearchArmed)
+        return disarmEmojiSearch(state, true)
+    return closeEmoji(state)
+}
+
+/// Click outside all overlay cards: end hex edit; if custom editor stands close
+/// only the editor; otherwise close popover and emoji page.
+function dismissOutside(state) {
+    var next = clone(state)
+    var actions = []
+    applyEndHexEdit(next, actions)
+    if (next.customEditorField !== "") {
+        next.customEditorField = ""
+        next.customEditorLabel = ""
+        return finalize(state, next, actions)
+    }
+    next.popoverOpen = false
+    next.emojiOpen = false
+    return finalize(state, next, actions)
+}
+
+/// Panel hidden: close every surface, end hex edit, disarm reset-all and language menu.
+function panelClosed(state) {
+    var next = clone(state)
+    var actions = []
+    applyEndHexEdit(next, actions)
+    next.customEditorField = ""
+    next.customEditorLabel = ""
+    next.popoverOpen = false
+    next.emojiOpen = false
+    actions.push({ op: "disarmResetAll" })
+    actions.push({ op: "closeLanguageMenu" })
+    return finalize(state, next, actions)
+}
+
+/// The single 75 ms focus-prime timer elapsed: settle Exclusive → OnDemand.
+function focusPrimeFired(state) {
+    if (state.focusOwner === "none" || state.focusPrimed)
+        return { state: state, actions: [] }
+    var next = clone(state)
+    next.focusPrimed = true
+    return { state: next, actions: [] }
+}

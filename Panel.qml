@@ -174,39 +174,14 @@ Item {
         console.log("[oskar] input profile: touch events observed "
             + "(auto resolves to touch until the panel hides)")
     }
-    // Colour-field entry and the armed emoji search are the panel's only
-    // TWO sanctioned keyboard-focus exceptions, both on the settings
-    // overlay, never at once. False
-    // except while a hex/RGB/HSV field is the active entry: the popover
-    // or editor window that holds that field then asks for Exclusive
-    // then OnDemand so the main OSK types into it.
-    // The keyboard panel itself stays None. One exception at a time,
-    // panel-owned; opening a colour field disarms the search.
-    property alias hexEditing: settingsSurfaces.hexEditing
-    property alias hexEditField: settingsSurfaces.hexEditField
-
-    function colourSurfaceKeyboardFocus(ownsField) {
-        if (!root.hexEditing || !ownsField)
-            return WlrKeyboardFocus.None
-        return root.hexFocusPrimed ? WlrKeyboardFocus.OnDemand
-                                   : WlrKeyboardFocus.Exclusive
-    }
-
-    // The custom colour editor's field, empty when closed (SettingsSurfaces).
-    property alias customEditorField: settingsSurfaces.customEditorField
-
-    // The panel's own emoji page: the ☺ cap toggles it, the settings layer
-    // hosts it at leftover centre, and it never covers the keys — its
-    // search types from those very keys. Panel-local state; nothing
-    // persists.
-    property bool emojiOpen: false
-    // The page's search is the keys' target only while armed — one flag
-    // drives the caps' routing, the paste chip's target rule, the field's
-    // visible state, and whether the settings overlay holds keyboard focus
-    // and its key scope routes physical typing, so what the user sees is
-    // what decides.
-    readonly property bool emojiSearchActive: root.emojiOpen
-        && emojiPage.searchArmed
+    // Colour-field entry and the armed emoji search are the panel's only TWO
+    // sanctioned keyboard-focus exceptions, coordinated by `OverlayState.js`
+    // through `settingsSurfaces`.
+    readonly property bool hexEditing: settingsSurfaces.hexEditing
+    readonly property string hexEditField: settingsSurfaces.hexEditField
+    readonly property string customEditorField: settingsSurfaces.customEditorField
+    readonly property bool emojiOpen: settingsSurfaces.emojiOpen
+    readonly property bool emojiSearchActive: settingsSurfaces.emojiSearchActive
     readonly property var emojiUsage: geometryState.emojiUsage || []
     readonly property string emojiSkinTone: geometryState.emojiSkinTone || ""
     // The emoji page's remembered centre: persisted UI state beside the
@@ -224,16 +199,7 @@ Item {
         typeof geometryState.layoutDevice === "string"
             ? geometryState.layoutDevice : ""
 
-    function toggleEmojiPage() {
-        var next = !root.emojiOpen
-        if (next) {
-            // One surface at a time in the leftover centre: the page
-            // replaces the settings card, it does not stack on it.
-            settingsLayerHost.closePopover()
-            settingsSurfaces.closeCustomEditor()
-        }
-        root.emojiOpen = next
-    }
+    function toggleEmojiPage() { settingsSurfaces.toggleEmoji() }
 
     // A focus change while the page stands disarms the search — the
     // client the owner clicked becomes the keys' target until the search
@@ -261,8 +227,8 @@ Item {
             // with a SIGSEGV, and there is no reason for it to run inside
             // one.
             Qt.callLater(function () {
-                if (root.emojiOpen && emojiPage.searchArmed) {
-                    emojiPage.searchArmed = false
+                if (root.emojiSearchActive) {
+                    settingsSurfaces.disarmEmojiSearch(false)
                     console.log("[oskar] emoji search disarmed: focus moved to",
                         root.focusedClientClass() || "an unnamed client")
                 }
@@ -270,32 +236,15 @@ Item {
         }
     }
 
-    // A delivered pick: the keys go back to the chat the emoji landed in
-    // — disarmed, and the standing query retires so the next field click
-    // starts a fresh search instead of appending to the old one.
     function emojiPickSettled() {
-        emojiPage.searchArmed = false
-        emojiPage.query = ""
+        settingsSurfaces.disarmEmojiSearch(true)
     }
 
-    // One applied search input, whatever hand named it: the OSK caps
-    // arrive as Keyboard.searchInput, physical typing as the page's
-    // physicalSearchInput — both carry the same action vocabulary, so both
-    // run this rule. Escape disarms once and closes only on the next
-    // press; every other action is the pure seam's query update.
     function applyEmojiSearchInput(action, text) {
         if (action === "escape") {
-            // Esc is the natural "leave the search" gesture the platform
-            // cannot give a click: the first press hands the keys back to
-            // the focused chat and releases the layer's hold with it, the
-            // second closes the page as before.
-            if (emojiPage.searchArmed) {
-                emojiPage.searchArmed = false
-                emojiPage.query = ""
+            if (root.emojiSearchActive)
                 console.log("[oskar] emoji search disarmed by Esc")
-                return
-            }
-            root.emojiOpen = false
+            settingsSurfaces.escapeEmoji()
             return
         }
         emojiPage.applySearchKey(action, text)
@@ -359,55 +308,13 @@ Item {
         root.saveState()
     }
 
-    // The focus prime (Omarchy's own KeyboardPanel pattern, Ui/
-    // KeyboardPanel.qml): Hyprland focuses an OnDemand layer surface when it
-    // MAPS, but not when an already-mapped surface flips None -> OnDemand —
-    // which is exactly what beginHexEdit does to the popover or editor
-    // window that holds the field. A brief Exclusive prime acquires the
-    // compositor's keyboard focus; OnDemand then settles in for the rest of
-    // the entry, releasing compositor-wide pointer hit-testing while keeping
-    // the focus the prime acquired. 75 ms — several commit cycles,
-    // imperceptible.
-    property bool hexFocusPrimed: false
+    // Unified 75 ms focus-prime timer for both sanctioned keyboard-focus
+    // exceptions (colour-field entry and armed emoji search — decisions §29, §52).
     Timer {
-        id: hexFocusPrimeTimer
+        id: focusPrimeTimer
         interval: 75
-        onTriggered: if (root.hexEditing) root.hexFocusPrimed = true
-    }
-    onHexEditingChanged: {
-        if (root.hexEditing) {
-            root.hexFocusPrimed = false
-            hexFocusPrimeTimer.restart()
-        } else {
-            root.hexFocusPrimed = false
-        }
-    }
-
-    // The focus prime: the same machinery, keyed on the armed emoji search
-    // instead of hex editing. Arming (a field click, or the page opening
-    // armed) may happen with the pointer parked on the keyboard band — a
-    // surface whose interactivity is None — so OnDemand alone would wait
-    // for a hover that may never come; the 75 ms Exclusive prime acquires
-    // focus deterministically at commit, and OnDemand settles in for the
-    // rest of the arm. The settle is the clean world this needs:
-    // Hyprland's refocusLastWindow skips OnDemand layer surfaces, so a
-    // click into any client takes keyboard focus back, the activewindow
-    // watcher disarms, and the binding below returns the surface to None —
-    // which the compositor answers by refocusing the last window (the
-    // colour-field release's proven path).
-    property bool emojiFocusPrimed: false
-    Timer {
-        id: emojiFocusPrimeTimer
-        interval: 75
-        onTriggered: if (root.emojiSearchActive) root.emojiFocusPrimed = true
-    }
-    onEmojiSearchActiveChanged: {
-        if (root.emojiSearchActive) {
-            root.emojiFocusPrimed = false
-            emojiFocusPrimeTimer.restart()
-        } else {
-            root.emojiFocusPrimed = false
-        }
+        repeat: false
+        onTriggered: settingsSurfaces.focusPrimeFired()
     }
 
     // The resize anchors. Docked is a bottom-anchored full-width strip, so
@@ -495,20 +402,18 @@ Item {
     SettingsSurfaces {
         id: settingsSurfaces
         settings: settingsFacade
-        emojiOpen: root.emojiOpen
         inputAfford: root.inputAfford
         touchObserved: root.touchObserved
         colorSwatches: root.colorSwatches
-        // Hex wins the keyboard: an armed emoji search would both eat the
-        // caps' input in the query and hold the layer focus this entry
-        // needs. Disarm first — the keyboardFocus binding then hands the
-        // surface to the hex prime untouched.
-        onHexEditBeginning: if (emojiPage.searchArmed) emojiPage.searchArmed = false
         onFocusParkRequested: function (inEditor) {
             if (inEditor) editorFocusSink.forceActiveFocus()
             else popoverFocusSink.forceActiveFocus()
         }
-        onEmojiCloseRequested: root.emojiOpen = false
+        onArmFocusPrimeRequested: focusPrimeTimer.restart()
+        onStopFocusPrimeRequested: focusPrimeTimer.stop()
+        onClearEmojiQueryRequested: emojiPage.query = ""
+        onDisarmResetAllRequested: settingsLayerHost.disarmResetAll()
+        onCloseLanguageMenuRequested: languageMenu.close()
         onPasteRequested: root.pasteCurrentContent()
     }
 
@@ -1114,17 +1019,7 @@ Item {
         }
         root.placed = false
         placementFallback.stop()
-        // A popover left open should not straddle the close: the next open
-        // starts clean, and the reset-all confirmation is the popover's own
-        // state, so it dies with it. The hex entry and the custom editor's
-        // uncommitted draft die with it too — the focus exception and the
-        // draft must never outlive the surface that sanctioned them.
-        settingsSurfaces.endHexEdit()
-        settingsSurfaces.closeCustomEditor()
-        settingsLayerHost.closePopover()
-        settingsLayerHost.disarmResetAll()
-        root.emojiOpen = false
-        languageMenu.close()
+        settingsSurfaces.panelClosed()
         // No clipboard text outlives the panel being open.
         root.endClipboardPeek()
         // Locked Shift is genuinely held down at the device, so closing the
@@ -1153,7 +1048,7 @@ Item {
         onPickSettled: function (emoji) {
             root.recordEmojiSuccess(emoji)
             root.emojiPickSettled()
-            if (root.emojiCloseAfterPick) root.emojiOpen = false
+            if (root.emojiCloseAfterPick) settingsSurfaces.closeEmoji()
         }
     }
 
@@ -1819,17 +1714,7 @@ Item {
                         hoverShows: root.inputAfford.tooltipHoverShows
                         onActivated: function (source) {
                             root.observePointerSource(source)
-                            // The page and the card are mutually exclusive
-                            // leftover-centre surfaces (toggleEmojiPage's
-                            // rule); the gear restores the card.
-                            root.emojiOpen = false
-                            languageMenu.close()
-                            if (settingsLayerHost.popoverVisible || root.customEditorField !== "") {
-                                settingsSurfaces.closeCustomEditor()
-                                settingsLayerHost.closePopover()
-                            } else {
-                                settingsLayerHost.openPopover()
-                            }
+                            settingsSurfaces.toggleGear()
                         }
                     }
                 }
@@ -1909,9 +1794,7 @@ Item {
                             // chip that draws enabled and clicks dead is
                             // the silence class — the wait is SAID, on the hint
                             // line.
-                            if (settingsLayerHost.popoverVisible
-                                || root.customEditorField !== ""
-                                || root.emojiOpen) {
+                            if (settingsSurfaces.overlayOpen) {
                                 root.flashRefused(UiStrings.tr(
                                     "hint.langMenuBlocked", root.uiLang))
                                 return
@@ -2452,12 +2335,10 @@ Item {
         // Esc caps, physical Escape, page close) restores the
         // never-takes-focus contract by binding, not by bookkeeping.
         // Hex editing wins the tie: opening it disarms the search.
-        WlrLayershell.keyboardFocus: root.hexEditing
-            ? (root.hexFocusPrimed ? WlrKeyboardFocus.OnDemand
-                                   : WlrKeyboardFocus.Exclusive)
-            : root.emojiSearchActive
-                ? (root.emojiFocusPrimed ? WlrKeyboardFocus.OnDemand
-                                         : WlrKeyboardFocus.Exclusive)
+        WlrLayershell.keyboardFocus: settingsSurfaces.focusMode === "on-demand"
+            ? WlrKeyboardFocus.OnDemand
+            : settingsSurfaces.focusMode === "exclusive"
+                ? WlrKeyboardFocus.Exclusive
                 : WlrKeyboardFocus.None
 
         // A resize of the overlay (a screen change) is one of the facts
@@ -2535,43 +2416,22 @@ Item {
             onHeightChanged: root.applyEmojiPosition()
             z: 1
             visible: root.emojiOpen
+            searchArmed: settingsSurfaces.emojiSearchArmed
+            onSearchArmRequested: settingsSurfaces.armEmojiSearch()
             // The page's presses join the input-profile
             // observation, the caps' and the header chips' own rule.
             onPointerSourceObserved: function (source) {
                 root.observePointerSource(source)
             }
-            // One click is one send to the focused client. The page closes
-            // only after helper success when the preference asks it to;
-            // usage likewise records acknowledged delivery, never a click
-            // an unready or refusing helper did not deliver.
             onEmojiChosen: function (entry, applyTone) {
                 var delivered = applyTone
                     ? EmojiGrid.entryForTone(entry, root.emojiSkinTone,
                         EmojiGrid.allEntries()) : entry
-                // While the search is armed the overlay holds
-                // keyboard focus, and a delivery must land in the client
-                // that focus returns to — so the arm drops BEFORE the
-                // helper or the clipboard chord is asked for anything.
-                // The binding's None makes the compositor refocus the
-                // last window ahead of the first keystroke. On a refused
-                // send the search stays disarmed; a field click re-arms it.
-                if (emojiPage.searchArmed) emojiPage.searchArmed = false
-                // ONE route — the clipboard transaction. The typed
-                // delivery routes (keysym taps, Unicode composition) are
-                // gone from the protocol and the panel alike; the
-                // byte-exact channel is used for every pick, and the
-                // transaction's own queue serializes them (three wait,
-                // the fourth refuses out loud).
-                // The class is derived ONCE, here at the
-                // click — request() takes it as a fact of the pick and
-                // never re-derives: the derivation runs ahead of
-                // the delivery's own gate, so it stays an idempotent
-                // refresh of the same memory the event
-                // stream keeps.
+                if (root.emojiSearchActive) settingsSurfaces.disarmEmojiSearch(false)
                 clipboardHost.requestEmojiPick(delivered.emoji, root.focusedClientClass())
             }
             onSkinToneChosen: function (tone) { root.chooseEmojiSkinTone(tone) }
-            onDismissed: root.emojiOpen = false
+            onDismissed: settingsSurfaces.closeEmoji()
             // Physical typing while the search is armed. The
             // page routed the raw event through EmojiGrid.searchKeyAction;
             // what lands here is the same action the caps would have sent.

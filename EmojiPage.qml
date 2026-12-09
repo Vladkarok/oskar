@@ -114,6 +114,7 @@ Rectangle {
     signal emojiChosen(var entry, bool applyTone)
     signal skinToneChosen(string tone)
     signal dismissed()
+    signal searchArmRequested()
     // One routed PHYSICAL key event, in the same action
     // vocabulary Keyboard.searchInput speaks ("char" with event.text,
     // "backspace", "escape"). The panel applies it with the very rule the
@@ -147,7 +148,6 @@ Rectangle {
             forceActiveFocus()
             emojiRoot.query = ""
             emojiRoot.tonePickerOpen = false
-            emojiRoot.searchArmed = true
             emojiRoot.activeGroup = emojiRoot.usageRecords.length > 0
                 ? "__usage__" : EmojiGrid.allGroups()[0]
             emojiRoot.usageSnapshotRecords = EmojiGrid.usageViewOnOpen(
@@ -437,7 +437,7 @@ Rectangle {
                     onClicked: function (mouse) {
                         emojiRoot.pointerSourceObserved(mouse.source)
                         if (emojiRoot.searchArmed) return
-                        emojiRoot.searchArmed = true
+                        emojiRoot.searchArmRequested()
                         console.log("[oskar] emoji search armed by field click")
                     }
                 }

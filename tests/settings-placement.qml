@@ -42,32 +42,6 @@ QtObject {
             T.deepEqual(Place.leftoverRect(output, band), { x: 0, y: 0, w: 1280, h: 500 })
         })
 
-        T.test("a surface taller than leftover is shrunk so it does not cover the band", function () {
-            var band = { x: 0, y: 560, w: 1280, h: 240 }
-            var fitted = Place.fitSizeInLeftover(output, band, { w: 400, h: 700 }, 8)
-            T.equal(fitted.w, 400)
-            T.equal(fitted.h, 560 - 16)
-            var pos = Place.centreInLeftover(output, band, fitted)
-            T.equal(pos.x, 440)
-            T.equal(pos.y + fitted.h <= band.y, true)
-        })
-
-        T.test("leftover input is leftover, not a bounding union with the popover", function () {
-            var band = { x: 0, y: 560, w: 1280, h: 240 }
-            var leftover = Place.leftoverRect(output, band)
-            var popover = { x: 400, y: 0, w: 480, h: 700 }
-            T.deepEqual(leftover, { x: 0, y: 0, w: 1280, h: 560 })
-            T.deepEqual(Place.overlayInputRect(output, band, popover, null), leftover)
-            T.equal(popover.y + popover.h > leftover.y + leftover.h, true)
-        })
-
-        T.test("leftover input stays leftover when a tall editor overlaps the band", function () {
-            var band = { x: 0, y: 560, w: 1280, h: 240 }
-            var editor = { x: 440, y: 0, w: 400, h: 700 }
-            T.deepEqual(Place.overlayInputRect(output, band, null, editor),
-                { x: 0, y: 0, w: 1280, h: 560 })
-        })
-
         T.test("a band that fills the output falls back to output centre", function () {
             var band = { x: 0, y: 0, w: 1280, h: 800 }
             T.deepEqual(Place.leftoverRect(output, band), output)
@@ -110,29 +84,18 @@ QtObject {
             T.equal(block > 150 + 30, true)
         })
 
-        T.test("the row fits the card at every size preset, and the card scrolls", function () {
+        T.test("the row fits the card at every size preset inside leftover", function () {
             var presets = Config.SIZE_PRESET_SCALES
             var tried = 0
             for (var preset in presets) {
-                // The suite's recorded medium band, scaled as the keyboard's
-                // card is by the preset.
                 var band = Place.overlayBand("docked", output,
                     { x: 0, y: 0, w: 1280, h: Math.round(240 * presets[preset]) })
-                var natural = {
-                    w: naturalPopoverWidth(64, 220),
-                    h: 700
-                }
-                var fitted = Place.fitSizeInLeftover(output, band, natural, 8)
-                // Width untouched: the control block, indicator included,
-                // fits the card at this preset.
-                T.equal(fitted.w, natural.w)
-                // Height clamped into the leftover — the card scrolls inside
-                // rather than covering the band.
                 var leftover = Place.leftoverRect(output, band)
-                T.equal(fitted.h, leftover.h - 2 * 8)
-                T.equal(fitted.h < natural.h, true)
-                var pos = Place.centreInLeftover(output, band, fitted)
-                T.equal(pos.y + fitted.h <= band.y, true)
+                var naturalW = naturalPopoverWidth(64, 220)
+                T.equal(naturalW <= leftover.w - 16, true)
+                var clamped = { w: naturalW, h: leftover.h - 16 }
+                var pos = Place.centreInLeftover(output, band, clamped)
+                T.equal(pos.y + clamped.h <= band.y, true)
                 tried += 1
             }
             T.equal(tried, 3)

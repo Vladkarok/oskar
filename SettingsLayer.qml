@@ -44,27 +44,15 @@ Item {
     // a sibling of this component inside the settings window.
     property var emojiPage: null
 
-    // Any leftover-centre surface: the settings card, the custom
-    // colour editor, or the emoji page. The mask and the dismiss area
-    // arm on this, and never on the keyboard band.
-    readonly property bool overlayOpen: settingsPopover.visible
-        || root.surfaces.customEditorField !== ""
-        || root.surfaces.emojiOpen
-    // The page alone is non-modal — the card and the editor keep the
-    // modal leftover (an outside click dismisses them), but with only
-    // the page standing the input region is the page's own rectangle,
-    // so a press on the client behind it reaches that client: focus
-    // moves, the rawEvent disarm routes the keys there, and the page
-    // stays up for the next pick.
-    readonly property bool emojiPageSolo: root.surfaces.emojiOpen
-        && !settingsPopover.visible && root.surfaces.customEditorField === ""
+    readonly property bool overlayOpen: root.surfaces.overlayOpen
+    readonly property bool emojiPageSolo: root.surfaces.emojiPageSolo
     readonly property var overlayBox: ({
         x: 0, y: 0, w: root.width, h: root.height
     })
     readonly property var bandBox: SettingsPlacement.overlayBand(
         root.settings.mode, overlayBox,
         { x: root.card.x, y: root.card.y, w: root.card.width, h: root.card.height })
-    readonly property var leftoverBox: SettingsPlacement.overlayInputRect(
+    readonly property var leftoverBox: SettingsPlacement.leftoverRect(
         overlayBox, bandBox)
     readonly property var popoverPlace: SettingsPlacement.centreInLeftover(
         overlayBox, bandBox,
@@ -143,20 +131,20 @@ Item {
                 && mouse.y + y >= root.emojiPage.y
                 && mouse.y + y <= root.emojiPage.y + root.emojiPage.height)
                 return
-            root.surfaces.endHexEdit()
-            if (root.surfaces.customEditorField !== "") {
-                root.surfaces.closeCustomEditor()
-                return
-            }
-            settingsPopover.visible = false
-            root.surfaces.closeEmoji()
+            root.surfaces.dismissOutside()
         }
     }
 
-    // The card is built on its first open, then kept: the panel loads (and
-    // reloads) far more often than settings open, and the card with its
-    // button groups is most of this layer's construction. Until then the
-    // stand-in answers its geometry and visibility reads as a closed card.
+    // The card is built on its first open, then kept (loop/perf): activating
+    // the Loader once on the first `popoverOpen` keeps panel startup fast and
+    // re-opens instant.
+    Connections {
+        target: root.surfaces
+        function onPopoverOpenChanged() {
+            if (root.surfaces && root.surfaces.popoverOpen)
+                popoverLoader.active = true
+        }
+    }
     Loader {
         id: popoverLoader
         active: false
@@ -167,6 +155,7 @@ Item {
                 surfaces: root.surfaces
                 tokens: root.chrome
                 keyTokens: root.tokens
+                visible: root.surfaces.popoverOpen
                 hostWidth: root.leftoverBox.w
                 hostHeight: root.leftoverBox.h
                 x: root.popoverPlace.x
@@ -211,12 +200,7 @@ Item {
     // the popover standing), and the panel's open/close calls — one
     // function per intent instead of a writable alias. resetAllArmed
     // only ever clears, so it clears through its own name.
-    readonly property bool popoverVisible: settingsPopover.visible
-    function openPopover() {
-        popoverLoader.active = true
-        if (popoverLoader.item) popoverLoader.item.visible = true
-    }
-    function closePopover() { settingsPopover.visible = false }
+    readonly property bool popoverVisible: root.surfaces.popoverOpen
     function disarmResetAll() {
         if (popoverLoader.item) popoverLoader.item.resetAllArmed = false
     }
