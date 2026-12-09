@@ -8,17 +8,14 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use wayland_client::Connection;
-
-use crate::apply::{apply, expire_stuck_keys, hold_deadline, release_all};
-use crate::events::{Outbox, SUBSCRIBERS};
-use crate::protocol::{negotiate, parse, parse_hello, parse_seat, SeatCommand, SEAT_VERSION};
+use crate::apply::TypingCore;
 use crate::custody::Custody;
 use crate::deadlines::{wait_until, Deadlines, Site, Verdict, WRITE_BOUND};
+use crate::events::{Outbox, SUBSCRIBERS};
+use crate::protocol::{negotiate, parse, parse_hello, parse_seat, SeatCommand, SEAT_VERSION};
 use crate::seat::{
     seat_reply, share_reply, startup_keyboard_reply, switch_reply, SeatBackend, SeatError,
 };
-use crate::state::SharedRef;
 
 /// The compositor seat backend, if this session has one. Shared by every
 /// connection; its calls never take the typing lock.
@@ -26,9 +23,8 @@ pub(crate) type Seat = Option<Arc<dyn SeatBackend>>;
 
 pub(crate) fn serve(
     listener: UnixListener,
-    shared: SharedRef,
+    typing: Arc<TypingCore>,
     custody: Arc<Custody>,
-    connection: Connection,
     seat: Seat,
 ) {
     const MAX_CLIENTS: usize = 4;
@@ -42,8 +38,7 @@ pub(crate) fn serve(
             let _ = writeln!(&mut { stream }, "err too many clients");
             continue;
         }
-        let shared = Arc::clone(&shared);
-        let connection = connection.clone();
+        let typing = Arc::clone(&typing);
         let seat = seat.clone();
         let custody = Arc::clone(&custody);
         let spawned = {
@@ -51,7 +46,7 @@ pub(crate) fn serve(
             thread::Builder::new()
                 .name("osk-client".into())
                 .spawn(move || {
-                    handle_client(stream, shared, custody, connection, seat);
+                    handle_client(stream, typing, custody, seat);
                     clients.fetch_sub(1, Ordering::AcqRel);
                 })
                 .is_err()
@@ -68,9 +63,8 @@ pub(crate) fn serve(
 
 fn handle_client(
     stream: UnixStream,
-    shared: SharedRef,
+    typing: Arc<TypingCore>,
     custody: Arc<Custody>,
-    connection: Connection,
     seat: Seat,
 ) {
     // A client that stops reading while its pipe is full would park a
@@ -100,8 +94,8 @@ fn handle_client(
     // The handshake window, the idle limit and every reply bound are
     // measured from here; `negotiated` and `traffic` keep it current.
     let mut deadlines = Deadlines::new(Instant::now());
-    let hold = || hold_deadline(&shared, conn_id);
-    let expire = || expire_stuck_keys(&shared, &connection, conn_id);
+    let hold = || typing.hold_deadline(conn_id);
+    let expire = || typing.expire_stuck_keys(conn_id);
     loop {
         // The only thing this connection ever waits on is its own next line.
         // Arming that wait with the cap's deadline is what enforces the cap
@@ -204,7 +198,7 @@ fn handle_client(
             // version gate, not a default, so an old or broken client fails
             // closed instead of negotiating the current version by omission.
             if let Some(hello) = parse_hello(line) {
-                let ready = shared.lock().unwrap().is_ready();
+                let ready = typing.is_ready();
                 // Set once, never cleared: a later hello naming another
                 // version is a protocol confusion, not a re-negotiation.
                 let (reply, negotiated) = negotiate(version, hello, ready);
@@ -259,7 +253,7 @@ fn handle_client(
                 // Once shutdown has begun the seat verbs are refused, so
                 // nothing a connection asks can interleave with the restore
                 // the shutdown makes.
-                Some(_) if shared.lock().unwrap().shutting_down => {
+                Some(_) if typing.is_shutting_down() => {
                     SeatError::ShuttingDown.reply()
                 }
                 Some(SeatCommand::Events(on)) => {
@@ -280,7 +274,7 @@ fn handle_client(
                     let work = seat_work(
                         command,
                         seat.clone(),
-                        Arc::clone(&shared),
+                        Arc::clone(&typing),
                         Arc::clone(&custody),
                     );
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -297,7 +291,7 @@ fn handle_client(
                     }
                 }
                 None => match parse(line) {
-                    Some(command) => apply(&shared, &custody, &connection, command, conn_id),
+                    Some(command) => typing.apply(&custody, command, conn_id),
                     None => "err unknown command".to_string(),
                 },
             };
@@ -324,7 +318,7 @@ fn handle_client(
     // restarts mid-chord the compositor would otherwise keep Ctrl logically
     // down for the rest of the session, which looks like a broken machine
     // rather than a broken plugin.
-    release_all(&shared, &connection, conn_id);
+    typing.release_all(conn_id);
 }
 
 /// A seat verb as work a worker thread can run: everything it needs is
@@ -332,11 +326,11 @@ fn handle_client(
 fn seat_work(
     command: SeatCommand,
     seat: Seat,
-    shared: SharedRef,
+    typing: Arc<TypingCore>,
     custody: Arc<Custody>,
 ) -> impl FnOnce() -> String + Send + 'static {
     move || {
-        let stopping = || shared.lock().unwrap().shutting_down;
+        let stopping = || typing.is_shutting_down();
         match command {
             // What the compositor's kb_file was seen to be goes to custody,
             // for the configure's record decision.

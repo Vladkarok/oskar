@@ -1,11 +1,6 @@
 //! Keymap compilation: the configured XKB source, the reserved symbol block
 //! carried above it, and the facts read back out of the compiled text.
 
-use std::io::Write;
-use std::os::fd::AsFd;
-
-use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
-
 use crate::protocol::{CAPS_FIELD_SEP, CAPS_RECORD_SEP};
 
 /// Until the panel reports the real list. Any layout compiles; this one just
@@ -322,18 +317,6 @@ fn with_reserved_symbols(
             Some((keymap, compiled))
         }
     }
-}
-
-/// Hands a compiled keymap to the virtual keyboard through a file descriptor,
-/// which is how the protocol expects to receive one.
-pub(crate) fn upload_keymap(keyboard: &ZwpVirtualKeyboardV1, text: &str) -> std::io::Result<()> {
-    use std::io::{Seek, SeekFrom};
-    let mut file = tempfile::tempfile()?;
-    file.write_all(text.as_bytes())?;
-    file.write_all(&[0])?;
-    file.seek(SeekFrom::Start(0))?;
-    keyboard.keymap(1, file.as_fd(), text.len() as u32 + 1);
-    Ok(())
 }
 
 /// The symbols the panel may offer whatever language is configured.
@@ -2054,49 +2037,26 @@ mod tests {
         assert_eq!(keymap.groups, 1);
     }
 
-    /// decisions §3: a configure for the keymap already installed compiles
-    /// nothing and keeps the generation; it only moves the group. A changed
-    /// one with nothing to upload to leaves the installed value whole.
+    /// `InstalledKeymap::is_same` ignores group differences and checks the
+    /// `kb_file_mark` hash whenever a custom file is configured.
     #[test]
-    fn an_identical_configure_compiles_nothing_and_keeps_the_generation() {
+    fn installed_keymap_identity_ignores_group_and_checks_file_mark() {
         let config = XkbConfig {
             layouts: "us,ua".into(),
             ..XkbConfig::default()
         };
-        let mut shared = crate::state::Shared {
-            installed: InstalledKeymap::compile(&config, None),
-            caps_gen: 1,
-            ..Default::default()
-        };
-        let scratch = std::env::temp_dir().join(format!("osk-keymap-ident-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
-        std::fs::create_dir_all(&scratch).unwrap();
-        let custody = crate::custody::Custody::new(crate::custody::OwnFiles::in_dir(&scratch));
-        let before = xkb_compiles();
+        let installed = InstalledKeymap::compile(&config, None).expect("us,ua compiles");
         let regrouped = XkbConfig {
             group: 1,
             ..config.clone()
         };
-        assert!(shared.keeps_keymap(&regrouped, None));
-        assert!(shared.install_config(&regrouped, None, &custody));
-        assert_eq!(xkb_compiles(), before, "an identical configure compiles nothing");
-        assert_eq!(shared.caps_gen, 1, "and keeps the generation");
-        assert_eq!(shared.group, 1);
-        assert_eq!(shared.groups(), 2);
-
-        // A different kb_file mark is a different keymap, even with equal fields.
-        assert!(!shared.keeps_keymap(&regrouped, Some(7)));
-        // A changed configure compiles; with no device to upload to it
-        // installs nothing and the old value stays whole.
+        assert!(installed.is_same(&regrouped, None));
+        assert!(!installed.is_same(&regrouped, Some(7)));
         let changed = XkbConfig {
             layouts: "us".into(),
             ..XkbConfig::default()
         };
-        assert!(!shared.install_config(&changed, None, &custody));
-        let _ = std::fs::remove_dir_all(scratch);
-        assert!(xkb_compiles() > before);
-        assert_eq!(shared.caps_gen, 1);
-        assert_eq!(shared.groups(), 2, "the installed value is untouched");
+        assert!(!installed.is_same(&changed, None));
     }
 
     // ---- keycap facts ----

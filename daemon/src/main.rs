@@ -80,16 +80,16 @@ mod server;
 mod state;
 
 use std::os::unix::net::UnixListener;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use wayland_client::{Connection, EventQueue};
 
-use crate::apply::release_everything;
+use crate::apply::TypingCore;
+use crate::custody::{Advice, Custody, OwnFiles, ShutdownRestore};
 use crate::events::SUBSCRIBERS;
 use crate::hyprland::Hyprland;
-use crate::custody::{Advice, Custody, OwnFiles, ShutdownRestore};
 use crate::seat::{EventSink, SeatBackend};
 
 /// How long the shutdown may take before the process leaves anyway: the
@@ -97,7 +97,7 @@ use crate::seat::{EventSink, SeatBackend};
 /// most, see custody.rs), inside systemd's 90 s default stop timeout.
 pub(crate) const EXIT_WATCHDOG: Duration = Duration::from_secs(20);
 use crate::server::{serve, Seat};
-use crate::state::{Shared, SharedRef, State};
+use crate::state::State;
 
 /// The signals a shutdown arrives as. SIGTERM is `systemctl stop` and the
 /// `PartOf=` teardown; SIGINT is a foreground run; SIGHUP is the session going
@@ -148,25 +148,24 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
     let qh = queue.handle();
     connection.display().get_registry(&qh, ());
 
-    let shared: SharedRef = Arc::new(Mutex::new(Shared::default()));
-    let mut state = State {
-        seat: None,
-        manager: None,
-        shared: Arc::clone(&shared),
-        custody: Arc::clone(&custody),
-    };
+    let typing = Arc::new(TypingCore::new());
+    let mut state = State::new(
+        connection.clone(),
+        Arc::clone(&typing),
+        Arc::clone(&custody),
+    );
 
     // Globals and seat capabilities are causally ordered but need not arrive
     // within one sync boundary, so bound the wait rather than assuming a
     // particular batching.
     for _ in 0..8 {
         queue.roundtrip(&mut state)?;
-        if shared.lock().unwrap().is_ready() {
+        if typing.is_ready() {
             break;
         }
     }
 
-    if !shared.lock().unwrap().is_ready() {
+    if !typing.is_ready() {
         let reason = if state.manager.is_none() {
             "compositor does not offer zwp_virtual_keyboard_manager_v1"
         } else if state.seat.is_none() {
@@ -224,8 +223,7 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let signal_shared = Arc::clone(&shared);
-    let signal_connection = connection.clone();
+    let signal_typing = Arc::clone(&typing);
     let signal_seat = seat.clone();
     let signal_custody = Arc::clone(&custody);
     thread::spawn(move || {
@@ -259,7 +257,7 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
         // The keys first: the restore below waits on the compositor, and
         // nothing may hold up the release. `release_everything` also closes
         // the command gate, which refuses the seat verbs from here on.
-        let lifted = release_everything(&signal_shared, &signal_connection);
+        let lifted = signal_typing.release_everything();
         if lifted.is_empty() {
             eprintln!("signal {received}; nothing was held");
         } else {
@@ -287,9 +285,8 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(0);
     });
 
-    let socket_shared = Arc::clone(&shared);
-    let socket_connection = connection.clone();
-    thread::spawn(move || serve(listener, socket_shared, custody, socket_connection, seat));
+    let socket_typing = Arc::clone(&typing);
+    thread::spawn(move || serve(listener, socket_typing, custody, seat));
     run(queue, state)
 }
 

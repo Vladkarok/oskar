@@ -1,8 +1,9 @@
-//! The state shared between the Wayland queue and the socket threads.
+//! The Wayland adapter: binds the seat and virtual-keyboard manager globals
+//! and implements `VirtualKeyboard` over `zwp_virtual_keyboard_v1`.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::io::{Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
+use std::sync::Arc;
 
 use wayland_client::protocol::{wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -11,198 +12,87 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
 };
 
-use crate::claims::Claims;
+use crate::apply::{TypingCore, VirtualKeyboard};
 use crate::custody::Custody;
-use crate::keymap::{hash_bytes, upload_keymap, InstalledKeymap, XkbConfig};
 
-pub(crate) fn stamp() -> u32 {
-    static COUNTER: AtomicU32 = AtomicU32::new(1);
-    COUNTER.fetch_add(1, Ordering::Relaxed)
+/// Production `VirtualKeyboard` adapter wrapping one Wayland proxy and the
+/// connection that flushes and round-trips its requests.
+pub(crate) struct WaylandKeyboard {
+    proxy: ZwpVirtualKeyboardV1,
+    connection: Connection,
 }
 
-/// What the socket threads need. Wayland proxies are Send + Sync and the
-/// connection serialises requests internally, so client threads drive the
-/// keyboard directly. That leaves the main thread free to sit in poll.
-#[derive(Default)]
-pub(crate) struct Shared {
-    pub(crate) keyboard: Option<ZwpVirtualKeyboardV1>,
-    /// Set before shutdown releases the device. Socket threads may still have
-    /// buffered commands, but none may mutate the keyboard after this point.
-    pub(crate) shutting_down: bool,
-    /// The keymap the device was last given, with every fact read off it.
-    /// A virtual keyboard drops key events until it has been given one, so
-    /// `None` is a device that cannot type yet. Replaced whole by `install`,
-    /// so its text, codes, masks and caps records always describe one keymap.
-    pub(crate) installed: Option<InstalledKeymap>,
-    /// The generation stamped on every keycap-facts reply: the number of
-    /// keymap installs this process has performed. A same-keymap reconfigure
-    /// keeps it (the installed keymap did not change), a changed one bumps it
-    /// together with `installed`.
-    pub(crate) caps_gen: u64,
-    /// Which compiled layout is active.
-    pub(crate) group: u32,
-    /// Evdev codes held at the device, with the connections claiming each.
-    pub(crate) claims: Claims,
-    pub(crate) uploads: std::collections::VecDeque<Instant>,
-}
-
-impl Shared {
-    /// Everything that must be true before a key can actually land.
-    pub(crate) fn is_ready(&self) -> bool {
-        self.keyboard.is_some() && self.has_keymap()
-    }
-
-    /// Whether a key command may reach the device: the gate every `down`,
-    /// `up` and `mods` passes before it is applied.
-    pub(crate) fn accepts_keys(&self) -> bool {
-        !self.shutting_down && self.is_ready()
-    }
-
-    /// Whether the device holds a keymap with keys in it.
-    pub(crate) fn has_keymap(&self) -> bool {
-        self.installed.as_ref().is_some_and(|keymap| !keymap.codes.is_empty())
-    }
-
-    /// The installed keymap's group count; zero with nothing installed.
-    pub(crate) fn groups(&self) -> usize {
-        self.installed.as_ref().map_or(0, |keymap| keymap.groups)
-    }
-
-    /// Whether `code` is a position the installed keymap calls a modifier.
-    pub(crate) fn is_modifier(&self, code: u32) -> bool {
-        self.installed
-            .as_ref()
-            .is_some_and(|keymap| keymap.modifier_masks.contains_key(&code))
-    }
-
-    /// Whether a configure asks for the keymap already installed: the
-    /// same fields and, for a kb_file, the same bytes behind them.
-    pub(crate) fn keeps_keymap(&self, config: &XkbConfig, kb_file_mark: Option<u64>) -> bool {
-        self.installed
-            .as_ref()
-            .is_some_and(|keymap| keymap.is_same(config, kb_file_mark))
-    }
-
-    /// The modifier mask the device should be reporting: every bit carried by
-    /// a code some connection currently holds, read at the group the device is
-    /// typing in (`Claims::modifier_mask`).
-    pub(crate) fn modifier_mask(&self) -> u32 {
-        self.installed.as_ref().map_or(0, |keymap| {
-            self.claims.modifier_mask(&keymap.modifier_masks, self.group)
-        })
-    }
-
-    /// Compiles a configure and installs the result, unless it asks for the
-    /// keymap already installed. Held by the caller's lock so a keystroke can
-    /// never observe a half-swapped keymap.
-    pub(crate) fn install_config(
-        &mut self,
-        config: &XkbConfig,
-        kb_file_bytes: Option<&[u8]>,
-        custody: &Custody,
-    ) -> bool {
-        // Same fields and, for a kb_file, the same bytes behind them. The
-        // bytes arrive from the caller so one read both validates the group
-        // ceiling and installs the map; two reads would let a swap between
-        // them validate one file and install another.
-        // The `group` command reaches none of this and never reads the file.
-        if self.keeps_keymap(config, kb_file_bytes.map(hash_bytes)) {
-            self.regroup(config);
-            return true;
-        }
-        match InstalledKeymap::compile(config, kb_file_bytes) {
-            Some(keymap) => self.install(keymap, custody),
-            None => {
-                eprintln!("cannot compile requested XKB configuration");
-                false
-            }
-        }
-    }
-
-    /// The same-keymap reconfigure: nothing is compiled and the generation
-    /// is kept (decisions §3).
-    pub(crate) fn regroup(&mut self, config: &XkbConfig) {
-        // A same-keymap reconfigure is only ever a group change: the
-        // device state was never reset, so whatever a client's chord
-        // holds must survive the swap. The group rides on the same
-        // request as the mask, so the mask goes back out with it.
-        if self.group != config.group {
-            self.group = config.group;
-            if let Some(keyboard) = self.keyboard.as_ref() {
-                keyboard.modifiers(self.modifier_mask(), 0, 0, self.group);
-            }
-            // Logged because the failure this catches is invisible from
-            // both ends: the panel believes it asked, the compositor
-            // believes it was told, and the user is the only one who
-            // finds out — by typing the previous alphabet.
-            eprintln!("group -> {}", self.group);
-        }
-        if let Some(installed) = self.installed.as_mut() {
-            installed.config = config.clone();
-        }
-    }
-
-    /// Uploads a compiled keymap and makes it the installed one.
-    pub(crate) fn install(&mut self, keymap: InstalledKeymap, custody: &Custody) -> bool {
-        // The churn budget is paid by apply's configure gate, before any
-        // compile attempt — counting it here again would double-bill every
-        // changed configure.
-        let Some(keyboard) = self.keyboard.as_ref() else {
-            return false;
-        };
-        if self.has_keymap() {
-            for code in self.claims.drain() {
-                keyboard.key(stamp(), code, 0);
-            }
-            keyboard.modifiers(0, 0, 0, self.group);
-        }
-        if let Err(error) = upload_keymap(keyboard, &keymap.text) {
-            eprintln!("cannot upload requested keymap: {error}");
-            return false;
-        }
-
-        // A new keymap resets the device's group, so re-assert it.
-        self.group = keymap.config.group;
-        keyboard.modifiers(0, 0, 0, self.group);
-        // The keycap facts are the same install's answer about itself: read
-        // off the compile of the exact text that was just uploaded, so the
-        // panel's caps and the compositor's typing can never disagree about
-        // the keymap.
-        self.caps_gen += 1;
-        // Published after the upload, never before: the file is an offer to
-        // the compositor to share this exact keymap, and offering one that
-        // was not installed would invite the divergence it exists to end.
-        custody.publish_keymap(&keymap.text);
-        eprintln!(
-            "keymap compiled for '{}' ({} bytes)",
-            keymap.config.layouts,
-            keymap.text.len()
-        );
-        self.installed = Some(keymap);
-        self.has_keymap()
+impl WaylandKeyboard {
+    fn new(proxy: ZwpVirtualKeyboardV1, connection: Connection) -> Self {
+        Self { proxy, connection }
     }
 }
 
-pub(crate) type SharedRef = Arc<Mutex<Shared>>;
+impl VirtualKeyboard for WaylandKeyboard {
+    fn key(&self, time: u32, code: u32, state: u32) {
+        self.proxy.key(time, code, state);
+    }
+
+    fn modifiers(&self, depressed: u32, latched: u32, locked: u32, group: u32) {
+        self.proxy.modifiers(depressed, latched, locked, group);
+    }
+
+    /// Hands a compiled keymap to the virtual keyboard through a file
+    /// descriptor, which is how the protocol expects to receive one.
+    fn upload_keymap(&self, text: &str) -> std::io::Result<()> {
+        let mut file = tempfile::tempfile()?;
+        file.write_all(text.as_bytes())?;
+        file.write_all(&[0])?;
+        file.seek(SeekFrom::Start(0))?;
+        self.proxy.keymap(1, file.as_fd(), text.len() as u32 + 1);
+        Ok(())
+    }
+
+    fn flush(&self) {
+        let _ = self.connection.flush();
+    }
+
+    fn roundtrip(&self) {
+        let _ = self.connection.roundtrip();
+    }
+}
 
 pub(crate) struct State {
     pub(crate) seat: Option<wl_seat::WlSeat>,
     pub(crate) manager: Option<ZwpVirtualKeyboardManagerV1>,
-    pub(crate) shared: SharedRef,
+    pub(crate) connection: Connection,
+    pub(crate) typing: Arc<TypingCore>,
     pub(crate) custody: Arc<Custody>,
+    created: bool,
 }
 
 impl State {
+    pub(crate) fn new(
+        connection: Connection,
+        typing: Arc<TypingCore>,
+        custody: Arc<Custody>,
+    ) -> Self {
+        Self {
+            seat: None,
+            manager: None,
+            connection,
+            typing,
+            custody,
+            created: false,
+        }
+    }
+
     fn ensure_keyboard(&mut self, qh: &QueueHandle<Self>) {
+        if self.created {
+            return;
+        }
         let (Some(manager), Some(seat)) = (self.manager.as_ref(), self.seat.as_ref()) else {
             return;
         };
-        let mut shared = self.shared.lock().unwrap();
-        if shared.keyboard.is_some() {
-            return;
-        }
-        shared.keyboard = Some(manager.create_virtual_keyboard(seat, qh, ()));
-        shared.install_config(&XkbConfig::default(), None, &self.custody);
+        let proxy = manager.create_virtual_keyboard(seat, qh, ());
+        self.created = true;
+        let keyboard = Arc::new(WaylandKeyboard::new(proxy, self.connection.clone()));
+        self.typing.attach_keyboard(keyboard, &self.custody);
     }
 }
 
@@ -244,7 +134,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         // The seat keyboard is deliberately not bound: reading its keymap
-        // couples this helper to the seat (see the module header).
+        // couples this helper to the seat (decisions §3).
     }
 }
 
