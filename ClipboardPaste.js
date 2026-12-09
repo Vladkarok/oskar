@@ -552,38 +552,3 @@ function chipPeekEnd(state) {
     return { state: chipWith(state, { peek: "", peeking: false, peekSeq: state.peekSeq + 1 }),
         action: "none" }
 }
-
-// What an interrupted paced chord owes the device: an "up" for every
-// "down" the abort's prefix pressed without pairing, in reverse press
-// order. A prefix "up" whose restoring "down" never went out is owed
-// NOTHING here — an aborted transaction converges by lifting (the caller
-// follows with a releaseAll), never by re-pressing a lock whose state the
-// abort is about to reset anyway.
-function compensatingReleases(lines, sentCount) {
-    var chord = Array.isArray(lines) ? lines : []
-    var sent = chord.slice(0, Math.max(0, Math.min(sentCount, chord.length)))
-    var open = []
-    // A leading "up" the chord itself plans to restore: its pairing
-    // "down" is a restore, not a new press, so it must not read as owed.
-    var lifted = []
-    for (var i = 0; i < sent.length; i++) {
-        var line = String(sent[i])
-        if (line.indexOf("down ") === 0) {
-            var pressed = line.slice(5)
-            if (lifted.indexOf(pressed) !== -1)
-                lifted.splice(lifted.indexOf(pressed), 1)
-            else
-                open.push(pressed)
-        } else if (line.indexOf("up ") === 0) {
-            var rising = line.slice(3)
-            if (open.indexOf(rising) !== -1)
-                open.splice(open.indexOf(rising), 1)
-            else
-                lifted.push(rising)
-        }
-    }
-    var releases = []
-    for (var r = open.length - 1; r >= 0; r--)
-        releases.push("up " + open[r])
-    return releases
-}

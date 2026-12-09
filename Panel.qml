@@ -7,7 +7,6 @@ import qs.Commons
 import qs.Ui
 import "ClipboardPaste.js" as ClipboardPaste
 import "GapsNudge.js" as GapsNudge
-import "PasteFlow.js" as PasteFlow
 import "Config.js" as ConfigFile
 import "EmojiPage.js" as EmojiGrid
 import "InputProfile.js" as InputProfile

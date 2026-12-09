@@ -354,43 +354,6 @@ QtObject {
             T.equal(lateDone.emoji, undefined)
         })
 
-        T.test("compensations: nothing owed when everything or nothing was sent", function () {
-            var wine = ["down LCTL", "down AB04", "up AB04", "up LCTL"]
-            T.deepEqual(ClipboardPaste.compensatingReleases(wine, wine.length), [])
-            T.deepEqual(ClipboardPaste.compensatingReleases(wine, 0), [])
-            // A prefix that fully closed what it opened owes nothing
-            // beyond its still-held modifiers.
-            var balanced = ["down LCTL", "down AB04", "up AB04"]
-            T.deepEqual(ClipboardPaste.compensatingReleases(
-                ["down LCTL", "down AB04", "up AB04", "up LCTL"], 3), ["up LCTL"])
-        })
-
-        T.test("compensations lift an interrupted chord in reverse press order", function () {
-            var wine = ["down LCTL", "down AB04", "up AB04", "up LCTL"]
-            // The paste key went down but never came up, and Ctrl is held.
-            T.deepEqual(ClipboardPaste.compensatingReleases(wine, 2),
-                ["up AB04", "up LCTL"])
-            // Only Ctrl was pressed.
-            T.deepEqual(ClipboardPaste.compensatingReleases(wine, 1), ["up LCTL"])
-        })
-
-        T.test("compensations never re-press a lock lift the abort will converge", function () {
-            // A chord that lifted locked Shift around itself plans to
-            // re-press it at the end. An abort after the lift owes only
-            // the press-side lifts: re-pressing the lock is the surviving
-            // chord's job, and an aborted transaction converges by
-            // lifting, never by re-pressing.
-            var lifted = ["up LFSH", "down LCTL", "down AB04", "up AB04",
-                "up LCTL", "down LFSH"]
-            T.deepEqual(ClipboardPaste.compensatingReleases(lifted, 2),
-                ["up LCTL"])
-            // Only the lift itself went out: no press, nothing owed.
-            T.deepEqual(ClipboardPaste.compensatingReleases(lifted, 1), [])
-            T.deepEqual(ClipboardPaste.compensatingReleases(lifted, 0), [])
-            // Fully sent, the restore pairs with the lift: nothing owed.
-            T.deepEqual(ClipboardPaste.compensatingReleases(lifted, lifted.length), [])
-        })
-
         // The pick's target class is derived ONCE, at the click, and
         // travels with the payload through publish, verify and chord.
         // Re-deriving it at the chord's arrival risks disagreeing with
