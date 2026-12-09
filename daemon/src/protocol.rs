@@ -172,6 +172,51 @@ pub(crate) fn caps_reply(gen: u64, per_group: &[String], group: u32, positions: 
     Some(reply)
 }
 
+/// The complete classification of one wire line for a connection whose
+/// negotiated protocol version is `version`. Owns every framing/gating rule
+/// (empty line, `hello`, pre-handshake refusal, `ping`, `keyboards`, v6 vs v7
+/// seat-verb gating, typing commands, and unknown commands) in one place.
+#[derive(Debug)]
+pub(crate) enum WireLine {
+    Empty,
+    Hello(Result<u32, ()>),
+    NeedsHello,
+    Ping,
+    Keyboards,
+    Seat(SeatCommand),
+    Typing(Command),
+    Unknown,
+}
+
+/// Parses one complete line against this connection's negotiated `version`.
+pub(crate) fn parse_wire(raw: &str, version: Option<u32>) -> WireLine {
+    let line = raw.trim();
+    if line.is_empty() {
+        return WireLine::Empty;
+    }
+    if let Some(hello) = parse_hello(line) {
+        return WireLine::Hello(hello);
+    }
+    let Some(version) = version else {
+        return WireLine::NeedsHello;
+    };
+    if line == "ping" {
+        return WireLine::Ping;
+    }
+    if line == "keyboards" {
+        return WireLine::Keyboards;
+    }
+    if version >= SEAT_VERSION {
+        if let Some(seat) = parse_seat(line) {
+            return WireLine::Seat(seat);
+        }
+    }
+    match parse(line) {
+        Some(command) => WireLine::Typing(command),
+        None => WireLine::Unknown,
+    }
+}
+
 /// The hello handshake's exact grammar: precisely `hello <u32>`.
 /// `Some(Ok(v))` is a well-formed version request, `Some(Err(()))` is a
 /// hello-shaped line that is not (bare, trailing words, non-numeric

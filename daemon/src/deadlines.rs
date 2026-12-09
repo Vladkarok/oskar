@@ -36,18 +36,13 @@ pub(crate) struct Deadlines {
     negotiated: bool,
 }
 
-/// What is due at one instant, in precedence order: an unnegotiated
-/// connection past its window is dropped whatever it holds; a due hold is
-/// lifted before silence is judged; silence drops only a negotiated
-/// connection that holds nothing capped.
+/// What is due at one instant for hold/idle checks (after the handshake window):
+/// a due hold is lifted before silence is judged; silence drops only a
+/// negotiated connection that holds nothing capped.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Due {
+enum Due {
     Nothing,
     LiftHolds,
-    /// Only `due`, the whole answer the suites read, reports it: `enforce`
-    /// judges the window on its own, before the hold is read.
-    #[cfg_attr(not(test), allow(dead_code))]
-    DropUnnegotiated,
     DropIdle,
 }
 
@@ -118,26 +113,6 @@ impl Deadlines {
         })
     }
 
-    /// The earliest instant the connection must wake for, or `None` to
-    /// block until the client speaks. A hold's deadline wins when it is
-    /// sooner; while a hold exists the idle limit is not armed.
-    #[cfg(test)]
-    pub(crate) fn next_wake(&self, now: Instant, hold: Option<Instant>) -> Option<Instant> {
-        [self.handshake_at(now), hold, self.idle_at(now, hold)]
-            .into_iter()
-            .flatten()
-            .min()
-    }
-
-    /// What is due at `now`, given this connection's earliest hold deadline.
-    #[cfg(test)]
-    pub(crate) fn due(&self, now: Instant, hold: Option<Instant>) -> Due {
-        if self.window_closed(now) {
-            return Due::DropUnnegotiated;
-        }
-        self.due_held(now, hold)
-    }
-
     /// Whether an unnegotiated connection has worn its window out.
     fn window_closed(&self, now: Instant) -> bool {
         !self.negotiated && now.saturating_duration_since(self.connected_at) >= HANDSHAKE_WINDOW
@@ -181,15 +156,19 @@ impl Deadlines {
             self.due_held(clock(), hold)
         };
         match site {
-            Site::Turn => {
-                if due() == Due::LiftHolds {
+            Site::Turn => match due() {
+                Due::LiftHolds => {
                     expire();
+                    // Re-check silence against the hold as it stands after the lift.
+                    if due() == Due::DropIdle {
+                        Verdict::Drop
+                    } else {
+                        Verdict::Keep
+                    }
                 }
-                if due() == Due::DropIdle {
-                    return Verdict::Drop;
-                }
-                Verdict::Keep
-            }
+                Due::DropIdle => Verdict::Drop,
+                Due::Nothing => Verdict::Keep,
+            },
             Site::Woken => match due() {
                 Due::DropIdle => Verdict::Drop,
                 _ => {
@@ -280,22 +259,37 @@ mod tests {
     fn an_unnegotiated_connection_wakes_at_the_window_unless_a_hold_is_sooner() {
         let base = Instant::now();
         let deadlines = Deadlines::new(base);
-        assert_eq!(deadlines.next_wake(base, None), Some(secs(base, 5)));
-        assert_eq!(deadlines.next_wake(base, Some(secs(base, 2))), Some(secs(base, 2)));
-        assert_eq!(deadlines.next_wake(base, Some(secs(base, 10))), Some(secs(base, 5)));
+        assert_eq!(deadlines.read_timeout(|| base, || None), Some(Duration::from_secs(5)));
+        assert_eq!(
+            deadlines.read_timeout(|| base, || Some(secs(base, 2))),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            deadlines.read_timeout(|| base, || Some(secs(base, 10))),
+            Some(Duration::from_secs(5))
+        );
     }
 
     #[test]
     fn a_negotiated_connection_wakes_at_its_idle_limit_or_its_hold() {
         let base = Instant::now();
         let mut deadlines = negotiated(base);
-        assert_eq!(deadlines.next_wake(base, None), Some(secs(base, 60)));
+        assert_eq!(deadlines.read_timeout(|| base, || None), Some(Duration::from_secs(60)));
         // While a hold exists the idle limit is not armed, even when the
         // hold falls later than the silence would.
-        assert_eq!(deadlines.next_wake(base, Some(secs(base, 90))), Some(secs(base, 90)));
-        assert_eq!(deadlines.next_wake(base, Some(secs(base, 15))), Some(secs(base, 15)));
+        assert_eq!(
+            deadlines.read_timeout(|| base, || Some(secs(base, 90))),
+            Some(Duration::from_secs(90))
+        );
+        assert_eq!(
+            deadlines.read_timeout(|| base, || Some(secs(base, 15))),
+            Some(Duration::from_secs(15))
+        );
         deadlines.traffic(secs(base, 30));
-        assert_eq!(deadlines.next_wake(secs(base, 30), None), Some(secs(base, 90)));
+        assert_eq!(
+            deadlines.read_timeout(|| secs(base, 30), || None),
+            Some(Duration::from_secs(60))
+        );
     }
 
     #[test]
@@ -305,37 +299,102 @@ mod tests {
         let base = Instant::now();
         let mut deadlines = Deadlines::new(base);
         deadlines.traffic(ms(base, 4_900));
-        assert_eq!(deadlines.next_wake(ms(base, 4_900), None), Some(secs(base, 5)));
-        assert_eq!(deadlines.due(ms(base, 4_999), None), Due::Nothing);
-        assert_eq!(deadlines.due(secs(base, 5), None), Due::DropUnnegotiated);
-        assert_eq!(deadlines.due(secs(base, 600), None), Due::DropUnnegotiated);
+        assert_eq!(
+            deadlines.read_timeout(|| ms(base, 4_900), || None),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, ms(base, 4_999), None, None),
+            (Verdict::Keep, 0)
+        );
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 5), None, None),
+            (Verdict::Drop, 0)
+        );
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 600), None, None),
+            (Verdict::Drop, 0)
+        );
         // The window outranks a due hold: the connection goes, and its
         // departure releases what it holds.
-        assert_eq!(deadlines.due(secs(base, 5), Some(secs(base, 1))), Due::DropUnnegotiated);
-        assert_eq!(negotiated(base).due(secs(base, 30), None), Due::Nothing);
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 5), Some(secs(base, 1)), None),
+            (Verdict::Drop, 0)
+        );
+        assert_eq!(
+            enforce(&negotiated(base), Site::Turn, secs(base, 30), None, None),
+            (Verdict::Keep, 0)
+        );
     }
 
     #[test]
     fn idle_is_measured_from_the_last_traffic() {
         let base = Instant::now();
         let mut deadlines = negotiated(base);
-        assert_eq!(deadlines.due(ms(base, 59_999), None), Due::Nothing);
-        assert_eq!(deadlines.due(secs(base, 60), None), Due::DropIdle);
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, ms(base, 59_999), None, None),
+            (Verdict::Keep, 0)
+        );
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 60), None, None),
+            (Verdict::Drop, 0)
+        );
         deadlines.traffic(secs(base, 30));
-        assert_eq!(deadlines.due(secs(base, 89), None), Due::Nothing);
-        assert_eq!(deadlines.due(secs(base, 90), None), Due::DropIdle);
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 89), None, None),
+            (Verdict::Keep, 0)
+        );
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 90), None, None),
+            (Verdict::Drop, 0)
+        );
     }
 
     #[test]
     fn a_due_hold_is_lifted_before_silence_is_judged() {
         let base = Instant::now();
         let deadlines = negotiated(base);
-        assert_eq!(deadlines.due(secs(base, 15), Some(secs(base, 15))), Due::LiftHolds);
-        assert_eq!(deadlines.due(secs(base, 14), Some(secs(base, 15))), Due::Nothing);
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 15), Some(secs(base, 15)), None),
+            (Verdict::Keep, 1)
+        );
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 14), Some(secs(base, 15)), None),
+            (Verdict::Keep, 0)
+        );
         // A hold not yet due keeps silence from counting.
-        assert_eq!(deadlines.due(secs(base, 600), Some(secs(base, 601))), Due::Nothing);
-        assert_eq!(deadlines.due(secs(base, 600), Some(secs(base, 15))), Due::LiftHolds);
-        assert_eq!(Deadlines::new(base).due(secs(base, 2), Some(secs(base, 1))), Due::LiftHolds);
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 600), Some(secs(base, 601)), None),
+            (Verdict::Keep, 0)
+        );
+        assert_eq!(
+            enforce(&deadlines, Site::Turn, secs(base, 600), Some(secs(base, 15)), Some(secs(base, 601))),
+            (Verdict::Keep, 1)
+        );
+        assert_eq!(
+            enforce(&Deadlines::new(base), Site::Turn, secs(base, 2), Some(secs(base, 1)), None),
+            (Verdict::Keep, 1)
+        );
+    }
+
+    #[test]
+    fn turn_reads_hold_once_when_nothing_needs_lifting() {
+        let base = Instant::now();
+        let deadlines = negotiated(base);
+        for (now, expected) in [(secs(base, 10), Verdict::Keep), (secs(base, 60), Verdict::Drop)] {
+            let reads = Cell::new(0);
+            let verdict = deadlines.enforce(
+                Site::Turn,
+                || now,
+                || {
+                    reads.set(reads.get() + 1);
+                    None
+                },
+                || {},
+            );
+            assert_eq!(verdict, expected);
+            assert_eq!(reads.get(), 1, "Site::Turn should only acquire the typing lock once");
+        }
     }
 
     #[test]

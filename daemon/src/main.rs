@@ -88,7 +88,7 @@ use wayland_client::{Connection, EventQueue};
 
 use crate::apply::TypingCore;
 use crate::custody::{Advice, Custody, OwnFiles, ShutdownRestore};
-use crate::events::SUBSCRIBERS;
+use crate::events::Subscribers;
 use crate::hyprland::Hyprland;
 use crate::seat::{EventSink, SeatBackend};
 
@@ -96,7 +96,7 @@ use crate::seat::{EventSink, SeatBackend};
 /// key release's round-trip plus the kb_file restore's own bounds (14 s at
 /// most, see custody.rs), inside systemd's 90 s default stop timeout.
 pub(crate) const EXIT_WATCHDOG: Duration = Duration::from_secs(20);
-use crate::server::{serve, Seat};
+use crate::server::{serve, Seat, ServerEnv};
 use crate::state::State;
 
 /// The signals a shutdown arrives as. SIGTERM is `systemctl stop` and the
@@ -208,12 +208,14 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
 
+    let subscribers = Arc::new(Subscribers::new(Duration::from_secs(5)));
+
     // The seat backend is optional by design: without one the seat verbs
     // answer `err no seat backend`, no events flow, and typing is untouched.
     let seat: Seat = match Hyprland::from_env() {
         Some(hyprland) => {
             let hyprland = Arc::new(hyprland);
-            let sink: Arc<dyn EventSink> = Arc::new(&SUBSCRIBERS);
+            let sink: Arc<dyn EventSink> = Arc::clone(&subscribers) as Arc<dyn EventSink>;
             Arc::clone(&hyprland).watch(sink);
             Some(hyprland as Arc<dyn SeatBackend>)
         }
@@ -285,8 +287,8 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(0);
     });
 
-    let socket_typing = Arc::clone(&typing);
-    thread::spawn(move || serve(listener, socket_typing, custody, seat));
+    let env = ServerEnv::production(Arc::clone(&typing), custody, seat, subscribers);
+    thread::spawn(move || serve(listener, env));
     run(queue, state)
 }
 

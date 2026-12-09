@@ -80,9 +80,6 @@ pub(crate) struct Subscribers {
     bound: Duration,
 }
 
-/// The helper's one registry: the seat backend's event threads send here.
-pub(crate) static SUBSCRIBERS: Subscribers = Subscribers::new(Duration::from_secs(5));
-
 impl Subscribers {
     pub(crate) const fn new(bound: Duration) -> Self {
         Subscribers {
@@ -124,16 +121,6 @@ impl EventSink for Subscribers {
 
     fn send(&self, event: SeatEvent) {
         self.broadcast(&event.line());
-    }
-}
-
-impl EventSink for &'static Subscribers {
-    fn listening(&self) -> bool {
-        (**self).listening()
-    }
-
-    fn send(&self, event: SeatEvent) {
-        (**self).send(event)
     }
 }
 
