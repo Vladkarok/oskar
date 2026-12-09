@@ -1773,18 +1773,15 @@ Item {
                         font.bold: true  // hint
                     }
 
-                    MouseArea {
+                    ChromeChip {
                         id: langHit
-                        anchors { fill: parent }
-                        // Invisible touch-target growth (zero
-                        // in mouse) and the press's source reported to the
-                        // auto profile.
-                        anchors.leftMargin: -root.chromeHitGrow30.left
-                        anchors.rightMargin: -root.chromeHitGrow30.right
-                        anchors.topMargin: -root.chromeHitGrow30.up
-                        anchors.bottomMargin: -root.chromeHitGrow30.down
-                        onClicked: function (mouse) {
-                            root.observePointerSource(mouse.source)
+                        text: keyboard.activeLayoutName
+                        tooltipText: ""
+                        grow: root.chromeHitGrow30
+                        hoverShows: false
+                        holdHelp: false
+                        onActivated: function (source) {
+                            root.observePointerSource(source)
                             if (langCtl.shape !== "menu") {
                                 keyboard.stepLayout()
                                 return
@@ -1842,38 +1839,21 @@ Item {
                         font.bold: true  // hint
                     }
 
-                    MouseArea {
+                    // Text chrome: tooltip is hidden under touch (hoverShows
+                    // gate) and has no hold arm (the label already states the
+                    // current mode).
+                    ChromeChip {
                         id: modeChipHit
-                        anchors { fill: parent }
-                        // Invisible touch-target growth (zero
-                        // in mouse) and the press's source reported.
-                        anchors.leftMargin: -root.chromeHitGrow30.left
-                        anchors.rightMargin: -root.chromeHitGrow30.right
-                        anchors.topMargin: -root.chromeHitGrow30.up
-                        anchors.bottomMargin: -root.chromeHitGrow30.down
-                        hoverEnabled: true
+                        text: UiStrings.tr("mode.chip.tooltip", root.uiLang)
+                        grow: root.chromeHitGrow30
+                        hoverShows: root.inputAfford.tooltipHoverShows
+                        holdHelp: false
                         cursorShape: Qt.PointingHandCursor
-                        Accessible.role: Accessible.Button
-                        Accessible.name: UiStrings.tr("mode.chip.tooltip", root.uiLang)
-                        onClicked: function (mouse) {
-                            root.observePointerSource(mouse.source)
+                        onActivated: function (source) {
+                            root.observePointerSource(source)
                             settingsFacade.setMode(
                                 root.mode === "docked" ? "floating" : "docked")
                         }
-                    }
-                    // The seam's pinned per-control decision for TEXT
-                    // chrome: the tooltip is hidden on touch — its label
-                    // already states the mode, and the hide is ENFORCED by
-                    // the tooltipHoverShows gate below: a
-                    // synthesized hover may follow a finger, so hiding must
-                    // not rely on the absence of a real hover. No hold arm: the hold
-                    // vocabulary belongs to input, not chrome help.
-                    HoverTooltip {
-                        text: UiStrings.tr("mode.chip.tooltip", root.uiLang)
-                        // Text chrome: hidden under touch, enforced by the
-                        // table's own tooltipTextChrome rule, not assumed.
-                        hovered: modeChipHit.containsMouse
-                            && root.inputAfford.tooltipHoverShows
                     }
                 }
 
@@ -2142,65 +2122,32 @@ Item {
                     }
                 }
 
-                MouseArea {
+                ChromeChip {
                     id: pasteArea
-                    anchors { fill: parent }
-                    // Growth (zero in mouse) + observation +
-                    // the glyph chrome's touch-and-hold tooltip.
-                    anchors.leftMargin: -root.chromeHitGrow30.left
-                    anchors.rightMargin: -root.chromeHitGrow30.right
-                    anchors.topMargin: -root.chromeHitGrow30.up
-                    anchors.bottomMargin: -root.chromeHitGrow30.down
-                    hoverEnabled: true
+                    text: UiStrings.tr("access.paste", root.uiLang)
+                    // The peek's text while it lasts, the chip's name before
+                    // the read lands (and for every other kind).
+                    tooltipText: root.chip.peek !== "" ? root.chip.peek
+                        : UiStrings.tr("tooltip.paste", root.uiLang)
+                    grow: root.chromeHitGrow30
                     enabled: root.pasteEnabled
-                    property bool touchHeld: false
-                    // The gear site's dedupe rule (Qt suppresses
-                    // clicked after an accepted hold): flag unconditional,
-                    // release-inside acts.
-                    // A touch cannot hover: in the touch profile a hold is
-                    // the peek, and releasing it pastes nothing — a tap
-                    // pastes. The mouse profile keeps release-inside acting
-                    // and peeks on hover instead.
+                    hoverShows: root.inputAfford.tooltipHoverShows
+                    // On touch a hold peeks and releasing it pastes nothing;
+                    // in mouse mode hover peeks and a long press still pastes.
                     readonly property bool holdPeeks: !root.inputAfford.tooltipHoverShows
-                    onPressAndHold: {
-                        touchHeld = true
-                        if (holdPeeks) root.startClipboardPeek()
-                    }
-                    onReleased: function (mouse) {
-                        if (touchHeld && !holdPeeks
-                                && mouse.x >= 0 && mouse.x <= width
-                                && mouse.y >= 0 && mouse.y <= height) {
-                            root.observePointerSource(mouse.source)
-                            root.pasteCurrentContent()
-                        }
-                        if (touchHeld && holdPeeks) root.endClipboardPeek()
-                        touchHeld = false
-                    }
-                    onCanceled: {
-                        if (touchHeld && holdPeeks) root.endClipboardPeek()
-                        touchHeld = false
-                    }
+                    holdActsOnRelease: !holdPeeks
+                    onHoldStarted: if (holdPeeks) root.startClipboardPeek()
+                    onHoldEnded: if (holdPeeks) root.endClipboardPeek()
                     // The mouse peek: while the pointer rests on the chip.
                     onContainsMouseChanged: {
                         if (!root.inputAfford.tooltipHoverShows) return
                         if (containsMouse) root.startClipboardPeek()
                         else root.endClipboardPeek()
                     }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: UiStrings.tr("access.paste", root.uiLang)
-                    onClicked: function (mouse) {
-                        root.observePointerSource(mouse.source)
+                    onActivated: function (source) {
+                        root.observePointerSource(source)
                         root.pasteCurrentContent()
                     }
-                }
-                HoverTooltip {
-                    // The peek's text while it lasts, the chip's name before
-                    // the read lands (and for every other kind).
-                    text: root.chip.peek !== "" ? root.chip.peek
-                        : UiStrings.tr("tooltip.paste", root.uiLang)
-                    hovered: pasteArea.containsMouse
-                        && root.inputAfford.tooltipHoverShows
-                    held: pasteArea.touchHeld
                 }
             }
 

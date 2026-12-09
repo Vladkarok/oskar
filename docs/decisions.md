@@ -368,9 +368,9 @@ lasting rules are §107.
   nothing waits on the custody lock across a filesystem call; a deadline is
   judged on a clock read taken after the lock wait; a press is refused only
   for a cap that produces input, so Caps, Fn, page and emoji stay live while
-  the helper is not ready. Left as they were in that pass: `CursorPolicy`'s
-  option read (since deepened into `CursorPolicy.js` in §122), and the
-  language, mode, paste and tone chips.
+  the helper is not ready. The remaining exceptions from that pass (peek and
+  snapshot reads, `CursorPolicy`'s option read, and the language, mode, paste
+  and tone chips) were folded into the shared modules in §122.
 - **§122 Second deepening pass (helper seams + panel coordinators).** Deepened
   both halves behind testable interfaces without changing user-facing
   behaviour, plus two seam bug fixes:

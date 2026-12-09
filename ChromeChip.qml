@@ -1,41 +1,42 @@
 import QtQuick
 
-// The hit and the help of a header glyph chip (the gear, the dismiss),
-// declared as the drawn chip's direct child. The caller keeps every pixel
-// of the chip and reads `containsMouse` and `pressed` for its fills.
+// Shared hit target, touch-growth, pointer-source observation, and hover/hold
+// tooltip behaviour for every header/chrome chip (gear, dismiss, language,
+// mode, paste, and emoji skin tone). Declared as the drawn chip's direct child
+// so the caller owns every pixel and reads `containsMouse` and `pressed`.
 //
-// The hit target grows invisibly in the touch profile (negative margins;
-// the drawn chip never moves), and every activation reports its pointer
-// source so auto can learn touch (decisions §57). In mouse the growth is
-// exactly zero. The root is the MouseArea itself, not a wrapper: Qt
-// delivers no press to a child outside a wrapper item's bounds once the
-// pointer has hovered, so a wrapped growth would be dead area.
+// The root is the MouseArea itself, not a wrapper: Qt delivers no press to a
+// child outside a wrapper item's bounds once the pointer has hovered, so a
+// wrapped growth would be dead area (decisions §57).
 //
-// A touch-and-hold names the glyph the hover otherwise would, and the
-// release still acts: help-then-action, one gesture, the click never
-// suppressed. The hold flag is UNCONDITIONAL and the action rides
-// release-or-click deduped: on Qt 6.11.2 clicked is suppressed after an
-// accepted pressAndHold, so a hold's release must act itself, inside the
-// grown target; and the flag may not depend on the profile, or a long
-// MOUSE press would lose the click to the same suppression.
-//
-// Hover names the glyph only where the profile lets hover show
-// (`hoverShows`): in touch the answer is the hold, and a possibly
-// synthesized hover never shows one.
+// On Qt 6.11+, `clicked` is suppressed after an accepted `pressAndHold`, so
+// `onReleased` dedupes the activation inside the grown target:
+// - glyph chips (`holdHelp: true, holdActsOnRelease: true`): hold shows the
+//   tooltip and releasing inside still activates (help-then-action);
+// - text chips (`holdHelp: false`): hold shows no tooltip and releasing inside
+//   still activates (a long press never loses the click);
+// - peek chips (`holdHelp: true, holdActsOnRelease: false`): hold shows the
+//   tooltip and emits `holdStarted`/`holdEnded`, while releasing does not
+//   activate (tap acts, hold peeks).
 MouseArea {
     id: chip
 
-    // The tooltip and the accessible name: one string, so the help a
-    // pointer sees is the name a screen reader hears.
+    // Accessible name, and default tooltip text when `tooltipText` is not set.
     property string text: ""
+    // Tooltip text shown on hover/hold; set to "" for chips with no tooltip.
+    property string tooltipText: chip.text
     // Per-side invisible growth of the hit target, InputProfile's
     // chromeHitGrowth shape.
     property var grow: ({ left: 0, right: 0, up: 0, down: 0 })
     property bool hoverShows: true
+    property bool holdHelp: true
+    property bool holdActsOnRelease: true
     // The help host, for the lab canary and the Quick Test to read.
     readonly property alias tooltip: help
 
     signal activated(int source)
+    signal holdStarted()
+    signal holdEnded()
 
     anchors { fill: parent }
     anchors.leftMargin: -chip.grow.left
@@ -44,15 +45,31 @@ MouseArea {
     anchors.bottomMargin: -chip.grow.down
     hoverEnabled: true
     property bool touchHeld: false
-    onPressAndHold: touchHeld = true
+    property bool _heldGesture: false
+    onPressAndHold: {
+        _heldGesture = true
+        if (chip.holdHelp) {
+            touchHeld = true
+            chip.holdStarted()
+        }
+    }
     onReleased: function (mouse) {
-        if (touchHeld
+        var wasHeld = _heldGesture
+        var showedHelp = touchHeld
+        _heldGesture = false
+        touchHeld = false
+        if (showedHelp) chip.holdEnded()
+        if (wasHeld && (!showedHelp || chip.holdActsOnRelease)
                 && mouse.x >= 0 && mouse.x <= width
                 && mouse.y >= 0 && mouse.y <= height)
             chip.activated(mouse.source)
-        touchHeld = false
     }
-    onCanceled: touchHeld = false
+    onCanceled: {
+        var showedHelp = touchHeld
+        _heldGesture = false
+        touchHeld = false
+        if (showedHelp) chip.holdEnded()
+    }
     onClicked: function (mouse) { chip.activated(mouse.source) }
     Accessible.role: Accessible.Button
     Accessible.name: chip.text
@@ -60,13 +77,13 @@ MouseArea {
     HoverTooltip {
         id: help
         // The drawn chip's own rectangle, not the grown target: the
-        // tooltip places itself against the glyph it names.
+        // tooltip places itself against the chip it names.
         anchors.leftMargin: chip.grow.left
         anchors.rightMargin: chip.grow.right
         anchors.topMargin: chip.grow.up
         anchors.bottomMargin: chip.grow.down
-        text: chip.text
-        hovered: chip.containsMouse && chip.hoverShows
-        held: chip.touchHeld
+        text: chip.tooltipText
+        hovered: chip.tooltipText !== "" && chip.containsMouse && chip.hoverShows
+        held: chip.tooltipText !== "" && chip.touchHeld
     }
 }

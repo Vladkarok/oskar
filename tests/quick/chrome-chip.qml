@@ -12,6 +12,7 @@ Item {
     id: root
     width: 300; height: 200
     property var sources: []
+    property var holdEvents: []
 
     Rectangle {
         id: box
@@ -21,6 +22,8 @@ Item {
             text: "Settings"
             hoverShows: true
             onActivated: function (source) { root.sources.push(source) }
+            onHoldStarted: root.holdEvents.push("start")
+            onHoldEnded: root.holdEvents.push("end")
         }
     }
 
@@ -30,8 +33,13 @@ Item {
 
         function init() {
             root.sources = []
+            root.holdEvents = []
+            chip.text = "Settings"
+            chip.tooltipText = Qt.binding(function () { return chip.text })
             chip.grow = { left: 0, right: 0, up: 0, down: 0 }
             chip.hoverShows = true
+            chip.holdHelp = true
+            chip.holdActsOnRelease = true
             mouseMove(root, 5, 5)
             wait(50)
         }
@@ -104,6 +112,38 @@ Item {
             tryVerify(function () { return chip.tooltip.popup.visible }, 2000)
             mouseRelease(chip, 15, 15)
             compare(root.sources.length, 1)
+        }
+
+        function test_text_chip_hold_acts_without_tooltip() {
+            chip.holdHelp = false
+            chip.hoverShows = false
+            mousePress(chip, 15, 15)
+            wait(1000)
+            verify(!chip.tooltip.held, "text chip hold must not arm tooltip")
+            verify(!chip.tooltip.popup.visible)
+            mouseRelease(chip, 15, 15)
+            compare(root.sources.length, 1, "long press inside a text chip still activates")
+            compare(root.holdEvents, [])
+        }
+
+        function test_peek_chip_hold_peeks_without_activating_on_release() {
+            chip.hoverShows = false
+            chip.holdActsOnRelease = false
+            mousePress(chip, 15, 15)
+            wait(1000)
+            verify(chip.tooltip.held, "peek hold arms the tooltip")
+            compare(root.holdEvents, ["start"])
+            mouseRelease(chip, 15, 15)
+            compare(root.holdEvents, ["start", "end"])
+            compare(root.sources.length, 0, "releasing a peek hold must not paste")
+            verify(!chip.tooltip.held)
+        }
+
+        function test_empty_tooltip_text_never_shows_popup() {
+            chip.tooltipText = ""
+            mouseMove(chip, 15, 15)
+            wait(700)
+            verify(!chip.tooltip.popup.visible, "empty tooltipText suppresses popup")
         }
     }
 }

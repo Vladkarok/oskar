@@ -508,31 +508,14 @@ Rectangle {
                     text: EmojiGrid.toneHand(emojiRoot.skinTone)
                     font.pixelSize: tokens.fontBody
                 }
-                MouseArea {
+                ChromeChip {
                     id: toneArea
-                    property bool touchHeld: false
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    Accessible.role: Accessible.Button
-                    Accessible.name: UiStrings.tr("emoji.chooseTone", emojiRoot.uiLang)
-                    onPressAndHold: touchHeld = true
-                    onReleased: function (mouse) {
-                        if (!(mouse.x >= 0 && mouse.x <= width
-                                && mouse.y >= 0 && mouse.y <= height))
-                            touchHeld = false
-                    }
-                    onCanceled: touchHeld = false
-                    onClicked: function (mouse) {
-                        var held = touchHeld
-                        touchHeld = false
-                        if (held) return
+                    text: UiStrings.tr("emoji.chooseTone", emojiRoot.uiLang)
+                    hoverShows: emojiRoot.tooltipHoverShows
+                    onActivated: function (source) {
+                        emojiRoot.pointerSourceObserved(source)
                         emojiRoot.tonePickerOpen = !emojiRoot.tonePickerOpen
                     }
-                }
-                HoverTooltip {
-                    text: UiStrings.tr("emoji.chooseTone", emojiRoot.uiLang)
-                    hovered: toneArea.containsMouse
-                        && (emojiRoot.tooltipHoverShows || toneArea.touchHeld)
                 }
             }
 
