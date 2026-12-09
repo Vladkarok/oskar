@@ -1513,6 +1513,182 @@ Item {
         return "idle"
     }
 
+    // Shared Super-mark and dwell-progress components, defined once at the
+    // keyboard root and instantiated lazily via Loader only on the cap(s)
+    // that actually use them (decisions §38, §54).
+    Component {
+        id: omarchyMarkComp
+        Text {
+            // The Omarchy arm: same request as the bar launcher, and the
+            // font-present gate stays attached to this arm alone —
+            // superMarkArm returns "omarchy" only when the packaged TTF is
+            // present, so Qt cannot substitute another family's U+E900 and an
+            // absent font lands on the word arm instead of a blank cap.
+            anchors { centerIn: parent }
+            text: root.omarchyFontPresent ? "\ue900" : ""
+            textFormat: Text.PlainText
+            renderType: Text.NativeRendering
+            color: parent ? parent.ink : root.inkMain
+            font.family: "omarchy"
+            font.pixelSize: root.superLogoSize
+            Accessible.name: "Super"
+        }
+    }
+
+    Component {
+        id: windowsMarkComp
+        Item {
+            anchors { fill: parent }
+            Accessible.name: "Super"
+
+            readonly property real pane: 0.45
+            readonly property real offset: 0.55
+            readonly property color ink: parent ? parent.ink : root.inkMain
+
+            Rectangle {
+                x: 0; y: 0
+                width: parent.pane * parent.width
+                height: parent.pane * parent.height
+                color: parent.ink
+            }
+            Rectangle {
+                x: parent.offset * parent.width; y: 0
+                width: parent.pane * parent.width
+                height: parent.pane * parent.height
+                color: parent.ink
+            }
+            Rectangle {
+                x: 0; y: parent.offset * parent.height
+                width: parent.pane * parent.width
+                height: parent.pane * parent.height
+                color: parent.ink
+            }
+            Rectangle {
+                x: parent.offset * parent.width
+                y: parent.offset * parent.height
+                width: parent.pane * parent.width
+                height: parent.pane * parent.height
+                color: parent.ink
+            }
+        }
+    }
+
+    Component {
+        id: macosMarkComp
+        Shape {
+            anchors { fill: parent }
+            Accessible.name: "Super"
+            // CurveRenderer antialiases stroked curves itself;
+            // GeometryRenderer aliases the loops at key size, and an MSAA
+            // layer breaks the mark entirely.
+            preferredRendererType: Shape.CurveRenderer
+
+            transform: Scale {
+                xScale: width / 100
+                yScale: height / 100
+            }
+
+            // The macOS command mark (⌘): the looped square as one stroked
+            // outline — four straight sides and four quarter-circle loops,
+            // RoundCap and RoundJoin so the corners read round, the fill
+            // transparent because the stroke IS the mark.
+            ShapePath {
+                strokeColor: parent ? parent.ink : root.inkMain
+                fillColor: "transparent"
+                strokeWidth: 8
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                startX: 62.5; startY: 25
+                PathLine { x: 62.5; y: 75 }
+                PathArc {
+                    x: 75; y: 62.5
+                    radiusX: 12.5; radiusY: 12.5
+                    useLargeArc: true
+                    direction: PathArc.Counterclockwise
+                }
+                PathLine { x: 25; y: 62.5 }
+                PathArc {
+                    x: 37.5; y: 75
+                    radiusX: 12.5; radiusY: 12.5
+                    useLargeArc: true
+                    direction: PathArc.Counterclockwise
+                }
+                PathLine { x: 37.5; y: 25 }
+                PathArc {
+                    x: 25; y: 37.5
+                    radiusX: 12.5; radiusY: 12.5
+                    useLargeArc: true
+                    direction: PathArc.Counterclockwise
+                }
+                PathLine { x: 75; y: 37.5 }
+                PathArc {
+                    x: 62.5; y: 25
+                    radiusX: 12.5; radiusY: 12.5
+                    useLargeArc: true
+                    direction: PathArc.Counterclockwise
+                }
+            }
+        }
+    }
+
+    Component {
+        id: penguinMarkComp
+        // Exact user-supplied monochrome Tux. Its SVG owns fixed black/white
+        // paint, including the white backing that makes the source path's
+        // transparent cutouts opaque and outlines it on dark caps.
+        Image {
+            anchors { fill: parent }
+            visible: status === Image.Ready
+            source: "assets/monochrome-tux.svg"
+            sourceSize: Qt.size(Math.max(1, Math.ceil(width)),
+                Math.max(1, Math.ceil(height)))
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
+            Accessible.name: "Super"
+        }
+    }
+
+    Component {
+        id: dwellUnderlineComp
+        Item {
+            id: dwellHost
+            anchors { fill: parent }
+            function startFill(delay) {
+                dwellUnderline.visible = true
+                dwellFillAnim.duration = Math.max(1, delay)
+                dwellFillAnim.restart()
+            }
+            function stopFill() {
+                dwellFillAnim.stop()
+                dwellUnderline.width = 0
+                dwellUnderline.visible = false
+            }
+            Rectangle {
+                id: dwellUnderline
+                visible: false
+                width: 0
+                height: Math.max(2, Math.round(root.cellGap * 0.45))
+                radius: height / 2
+                anchors {
+                    horizontalCenter: parent.horizontalCenter
+                    bottom: parent.bottom
+                    bottomMargin: Math.round(root.cellGap * 0.35)
+                }
+                color: root.textDim
+                opacity: 0.8
+            }
+            NumberAnimation {
+                id: dwellFillAnim
+                target: dwellUnderline
+                property: "width"
+                from: 0
+                to: dwellHost.width - root.cellGap
+                easing.type: Easing.Linear
+            }
+        }
+    }
+
     Column {
         id: grid
         anchors { bottom: parent.bottom }
@@ -1575,14 +1751,10 @@ Item {
                         // every arm and die instantly on every cancel — a
                         // binding could only ever drain.
                         function startDwellFill(delay) {
-                            dwellUnderline.visible = true
-                            dwellFillAnim.duration = Math.max(1, delay)
-                            dwellFillAnim.restart()
+                            if (dwellLoader.item) dwellLoader.item.startFill(delay)
                         }
                         function stopDwellFill() {
-                            dwellFillAnim.stop()
-                            dwellUnderline.width = 0
-                            dwellUnderline.visible = false
+                            if (dwellLoader.item) dwellLoader.item.stopFill()
                         }
 
                         Rectangle {
@@ -1609,7 +1781,6 @@ Item {
                             property bool toggleOn: modState === "on"
                             property bool stacked: root.isStackedPair(capData)
                             // Single-source cap classification from `CapPress.js`.
-                            property bool types: CapPress.liftsOnRelease(capData)
                             property bool producesInput: CapPress.producesInput(capData)
                             property bool unavailable: capData.unavailable === true
                             property bool inputGated: !root.inputReady
@@ -1641,190 +1812,31 @@ Item {
                             // the pure superMarkArm in KeyboardLayout.js; the
                             // cap's hit area, latch/chord behaviour and
                             // accessible name are the same whatever draws.
-                            // The word arm is the generic label below; these
-                            // three arms draw when their mark is picked. Each
-                            // is wrapped in a Loader that is active only on
-                            // the arm's own Super cap, so the other ~two dozen
-                            // delegates instantiate nothing for them.
-
-                            Text {
-                                id: superLogo
-                                // The Omarchy arm: same request as the bar
-                                // launcher, and the font-present gate stays
-                                // attached to this arm alone — superMarkArm returns
-                                // "omarchy" only when the packaged TTF is
-                                // present, so Qt cannot substitute another
-                                // family's U+E900 and an absent font lands on
-                                // the word arm instead of a blank cap.
-                                visible: !capRect.stacked && capRect.isSuper
-                                    && root.superMarkArm === "omarchy"
-                                anchors { centerIn: parent }
-                                text: root.omarchyFontPresent ? "\ue900" : ""
-                                textFormat: Text.PlainText
-                                renderType: Text.NativeRendering
-                                color: capRect.superInk
-                                font.family: "omarchy"
-                                font.pixelSize: root.superLogoSize
-                                Accessible.name: "Super"
-                            }
-
-                            // The Windows arm: the four-pane 2×2 mark —
-                            // square panes, one small gap — composed of
-                            // plain Rectangles, the one mark needing no
-                            // curves. Flat, monochrome, cap-state inked.
+                            // The word arm is the generic label below; the four
+                            // non-word arms share one Loader active only on the
+                            // Super cap so the other ~67 delegates instantiate
+                            // no mark items at all.
                             Loader {
+                                id: superMarkLoader
+                                readonly property color ink: capRect.superInk
+                                readonly property bool ready: active && item !== null
+                                    && (root.superMarkArm !== "penguin"
+                                        || item.status === Image.Ready)
                                 active: !capRect.stacked && capRect.isSuper
-                                    && root.superMarkArm === "windows"
+                                    && root.superMarkArm !== "word"
                                 anchors { centerIn: parent }
                                 width: root.superLogoSize
                                 height: root.superLogoSize
-                                sourceComponent: Component {
-                                    Item {
-                                        anchors { fill: parent }
-                                        Accessible.name: "Super"
-
-                                        readonly property real pane: 0.45
-                                        readonly property real offset: 0.55
-
-                                        Rectangle {
-                                            x: 0; y: 0
-                                            width: parent.pane * parent.width
-                                            height: parent.pane * parent.height
-                                            color: capRect.superInk
-                                        }
-                                        Rectangle {
-                                            x: parent.offset * parent.width; y: 0
-                                            width: parent.pane * parent.width
-                                            height: parent.pane * parent.height
-                                            color: capRect.superInk
-                                        }
-                                        Rectangle {
-                                            x: 0; y: parent.offset * parent.height
-                                            width: parent.pane * parent.width
-                                            height: parent.pane * parent.height
-                                            color: capRect.superInk
-                                        }
-                                        Rectangle {
-                                            x: parent.offset * parent.width
-                                            y: parent.offset * parent.height
-                                            width: parent.pane * parent.width
-                                            height: parent.pane * parent.height
-                                            color: capRect.superInk
-                                        }
-                                    }
-                                }
-                            }
-
-                            // The macOS and Penguin arms: inline vectors
-                            // drawn with QtQuick.Shapes — monochrome, no
-                            // vendored raster, no font, no network. Paths
-                            // are laid out in a fixed 100×100 box and
-                            // scaled to the cap, so the same coordinates
-                            // read the same at every preset. The module
-                            // import is proven loadable by the host Qt
-                            // 6 runtime offscreen (the run-tests.sh runtime
-                            // instantiates a Shape with ShapePath, PathCubic
-                            // and OddEvenFill cleanly); rendering shape and
-                            // proportion stays for the owner's eyes, since
-                            // the offscreen suites cannot judge a silhouette.
-                            Loader {
-                                id: commandMarkLoader
-                                active: !capRect.stacked && capRect.isSuper
-                                    && root.superMarkArm === "macos"
-                                anchors { centerIn: parent }
-                                width: root.superLogoSize
-                                height: root.superLogoSize
-                                sourceComponent: Component {
-                                    Shape {
-                                        anchors { fill: parent }
-                                        Accessible.name: "Super"
-                                        // CurveRenderer antialiases stroked
-                                        // curves itself; GeometryRenderer
-                                        // aliases the loops at key size, and
-                                        // an MSAA layer breaks the mark
-                                        // entirely.
-                                        preferredRendererType: Shape.CurveRenderer
-
-                                        transform: Scale {
-                                            xScale: commandMarkLoader.width / 100
-                                            yScale: commandMarkLoader.height / 100
-                                        }
-
-                                        // The macOS command mark (⌘): the
-                                        // looped square as one stroked
-                                        // outline — four straight sides and
-                                        // four quarter-circle loops, RoundCap
-                                        // and RoundJoin so the corners read
-                                        // round, the fill transparent because
-                                        // the stroke IS the mark.
-                                        ShapePath {
-                                            strokeColor: capRect.superInk
-                                            fillColor: "transparent"
-                                            strokeWidth: 8
-                                            capStyle: ShapePath.RoundCap
-                                            joinStyle: ShapePath.RoundJoin
-                                            startX: 62.5; startY: 25
-                                            PathLine { x: 62.5; y: 75 }
-                                            PathArc {
-                                                x: 75; y: 62.5
-                                                radiusX: 12.5; radiusY: 12.5
-                                                useLargeArc: true
-                                                direction: PathArc.Counterclockwise
-                                            }
-                                            PathLine { x: 25; y: 62.5 }
-                                            PathArc {
-                                                x: 37.5; y: 75
-                                                radiusX: 12.5; radiusY: 12.5
-                                                useLargeArc: true
-                                                direction: PathArc.Counterclockwise
-                                            }
-                                            PathLine { x: 37.5; y: 25 }
-                                            PathArc {
-                                                x: 25; y: 37.5
-                                                radiusX: 12.5; radiusY: 12.5
-                                                useLargeArc: true
-                                                direction: PathArc.Counterclockwise
-                                            }
-                                            PathLine { x: 75; y: 37.5 }
-                                            PathArc {
-                                                x: 62.5; y: 25
-                                                radiusX: 12.5; radiusY: 12.5
-                                                useLargeArc: true
-                                                direction: PathArc.Counterclockwise
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Exact user-supplied monochrome Tux. Its SVG owns
-                            // fixed black/white paint, including the white
-                            // backing that makes the source path's transparent
-                            // cutouts opaque and outlines it on dark caps.
-                            Image {
-                                id: penguinMark
-                                readonly property bool selected: !capRect.stacked
-                                    && capRect.isSuper
-                                    && root.superMarkArm === "penguin"
-                                visible: selected && status === Image.Ready
-                                anchors { centerIn: parent }
-                                width: root.superLogoSize
-                                height: root.superLogoSize
-                                source: selected ? "assets/monochrome-tux.svg" : ""
-                                sourceSize: Qt.size(Math.max(1, Math.ceil(width)),
-                                    Math.max(1, Math.ceil(height)))
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                                mipmap: true
-                                Accessible.name: "Super"
+                                sourceComponent: root.superMarkArm === "omarchy" ? omarchyMarkComp
+                                    : root.superMarkArm === "windows" ? windowsMarkComp
+                                    : root.superMarkArm === "macos" ? macosMarkComp
+                                    : root.superMarkArm === "penguin" ? penguinMarkComp
+                                    : null
                             }
 
                             Text {
                                 visible: !capRect.stacked
-                                    && (!capRect.isSuper
-                                        || root.superMarkArm === "word"
-                                        || (root.superMarkArm === "penguin"
-                                            && penguinMark.status !== Image.Ready))
+                                    && (!capRect.isSuper || !superMarkLoader.ready)
                                 anchors { centerIn: parent }
                                 text: capData.label
                                     ? capData.label
@@ -1897,40 +1909,13 @@ Item {
                                 opacity: capRect.disabled ? 0.3 : 0.8
                             }
 
-                            // The dwell progress affordance:
-                            // a thin underline growing along the cap's
-                            // foot while the rest counts toward the type.
-                            // The corner dot's own register —
-                            // textDim ink, a hint of opacity, never an
-                            // accent fill and never a dimmed glyph: this
-                            // is PROGRESS, not state, so it exists only
-                            // while a rest is live, grows linearly to the
-                            // deadline, and vanishes the moment the rest
-                            // ends by typing, cancelling or leaving. A
-                            // second "unavailable/dim" reading is exactly
-                            // what it must never become.
-                            Rectangle {
-                                id: dwellUnderline
-                                visible: false
-                                width: 0
-                                height: Math.max(2,
-                                    Math.round(root.cellGap * 0.45))
-                                radius: height / 2
-                                anchors {
-                                    horizontalCenter: parent.horizontalCenter
-                                    bottom: parent.bottom
-                                    bottomMargin: Math.round(root.cellGap * 0.35)
-                                }
-                                color: root.textDim
-                                opacity: 0.8
-                            }
-                            NumberAnimation {
-                                id: dwellFillAnim
-                                target: dwellUnderline
-                                property: "width"
-                                from: 0
-                                to: capRect.width - root.cellGap
-                                easing.type: Easing.Linear
+                            // The dwell progress affordance: instantiated only
+                            // while dwell-to-type is enabled (off by default).
+                            Loader {
+                                id: dwellLoader
+                                active: root.dwellEnabled
+                                anchors { fill: parent }
+                                sourceComponent: dwellUnderlineComp
                             }
 
                             MouseArea {
