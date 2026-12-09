@@ -37,9 +37,7 @@ for suite in "$root"/tests/*.qml; do
   "$qml" "$suite" || status=1
 done
 
-# The colour fields' typing on real Qt text items (decisions §120): the
-# suites drive a mock, this drives TextInput and TextField under Qt Quick
-# Test, offscreen. qmltestrunner ships with qt6-declarative.
+# Qt Quick Tests run offscreen via qmltestrunner (ships with qt6-declarative).
 qmltestrunner=""
 for candidate in /usr/lib/qt6/bin/qmltestrunner "$(command -v qmltestrunner || true)"; do
   [[ -n "$candidate" && -x "$candidate" ]] || continue
@@ -47,8 +45,6 @@ for candidate in /usr/lib/qt6/bin/qmltestrunner "$(command -v qmltestrunner || t
   break
 done
 if [[ -n "$qmltestrunner" ]]; then
-  echo "== colour-field typing (Qt Quick Test)"
-  "$qmltestrunner" -input "$root/tests/quick/colour-field-typing.qml" || status=1
   # The header glyph chips on a real MouseArea: one activation per
   # gesture, the hit growth, the tooltip's hover gate and hold arm. The
   # stubs stand in for the shell's PanelToolTip, which needs Quickshell.

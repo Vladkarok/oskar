@@ -14,20 +14,7 @@ lasting rules are §107.
 
 ## Open
 
-- **§120 sunset: keep waiting.** On 2026-11-12 the host had
-  qt6-declarative 6.12.0-4, and Arch's PKGBUILD at pkgrel 4 cherry-picks
-  8c23f65e, 7214a320 and 88a046d8 but not the QTBUG-149610 fix
-  (bcbfae6761). The workaround stays until the host has 6.12.1 or later,
-  or a 6.12.0 pkgrel whose PKGBUILD picks bcbfae6761. Check:
-
-  ```
-  pacman -Q qt6-declarative
-  curl -fsS https://gitlab.archlinux.org/archlinux/packaging/packages/qt6-declarative/-/raw/main/PKGBUILD \
-    | grep -nE '^_pkgver|^pkgrel|bcbfae6761'
-  ```
-
-  Before reverting, run the 200 MB clipboard measurement against a writable
-  `TextInput`.
+- None. (§120 sunset landed 2026-12-09 on qt6-declarative 6.12.1-1.)
 
 ## Known limitations
 
@@ -352,15 +339,19 @@ lasting rules are §107.
 - **§119 A colour field's paste chord is the paste chip.** Qt's own paste
   reads the whole offer before trimming it; the chip's read is bounded. This
   stays after the Qt fix.
-- **§120 Colour fields are read-only to Qt.** A writable `TextInput` read the
-  whole clipboard on every clipboard change and every focus-in (+193 MB for
-  a 200 MB offer; QTBUG-149610, Qt 6.10.3–6.12.0, fixed in 6.12.1). Typing
-  goes through `ConfigFile.fieldKeyEdit`, one text assignment per key; undo,
-  redo, dead keys and the IME are lost. Guarded by `tools/qml-check.sh` and
-  `tests/quick/colour-field-typing.qml`. Revert once Open says so: remove
-  `readOnly`, the cursor delegates, the `fieldKeyEdit` branch, the guard and
-  that test; keep §119's paste branch and restore its middle-click
-  MouseArea; re-check typing 2 over the selected 1 of "100" gives "200".
+- **§120 Colour fields are read-only to Qt (retired 2026-12-09).** A writable
+  `TextInput` read the whole clipboard on every clipboard change and every
+  focus-in (+193 MB for a 200 MB offer; QTBUG-149610, Qt 6.10.3–6.12.0, fixed
+  in 6.12.1). Retired on `qt6-declarative 6.12.1-1` after verifying
+  `QQuickTextInput::canPaste()` / `q_canPasteChanged()` in `libQt6Quick.so.6`
+  call `QMimeData::hasText()` instead of `QMimeData::text()`: removed
+  `readOnly`, custom cursor delegates, `ConfigFile.fieldKeyEdit`, and
+  `tests/quick/colour-field-typing.qml`; restored native Qt typing (undo,
+  redo, dead keys, IME) and `SettingsColorEditor.applyRgbChannels` now updates
+  only `hexInput` during channel typing so replacing a selection (e.g. `2`
+  over the selected `1` of `100` -> `200`) is never clobbered. Kept §119's
+  `StandardKey.Paste` routing and middle-click `MouseArea` guard in all five
+  fields, enforced by `tools/qml-check.sh`.
 - **§121 Deepen where the wiring was the bug.** Amends §105–§106: a decision
   that lived in a QML handler over several ledgers moves behind one pure
   module that returns actions (§110's shape), without a feature asking. Done
