@@ -146,6 +146,10 @@ fn encode_position_caps(out: &mut String, record: &PositionCaps) {
     for level in &record.levels {
         out.push(CAPS_FIELD_SEP);
         match level {
+            LevelFact::Char(c) => {
+                out.push('t');
+                out.push(*c);
+            }
             LevelFact::Text(text) => {
                 out.push('t');
                 out.push_str(text);
@@ -172,19 +176,28 @@ pub(crate) fn caps_reply(
     group: u32,
     positions: &[String],
 ) -> Option<String> {
+    use std::fmt::Write;
     let group_caps = per_group.get(group as usize)?;
     // The header fields are tabs, like every other protocol reply's; the
     // 0x1F fields begin inside the record section, where level text lives.
-    let mut reply = format!("caps\t{gen}\t{group}\t");
     if positions.is_empty() {
-        for (i, record) in group_caps.records.iter().enumerate() {
-            if i > 0 {
-                reply.push(CAPS_RECORD_SEP);
+        let body = group_caps.encoded_all_or_init(|records| {
+            let mut out = String::with_capacity(records.len() * 20);
+            for (i, record) in records.iter().enumerate() {
+                if i > 0 {
+                    out.push(CAPS_RECORD_SEP);
+                }
+                encode_position_caps(&mut out, record);
             }
-            encode_position_caps(&mut reply, record);
-        }
+            out
+        });
+        let mut reply = String::with_capacity(24 + body.len());
+        let _ = write!(reply, "caps\t{gen}\t{group}\t");
+        reply.push_str(body);
         return Some(reply);
     }
+    let mut reply = String::with_capacity(32 + positions.len() * 24);
+    let _ = write!(reply, "caps\t{gen}\t{group}\t");
     for (i, wanted) in positions.iter().enumerate() {
         if i > 0 {
             reply.push(CAPS_RECORD_SEP);

@@ -4,7 +4,9 @@
 /// One level of one keycap position, resolved from the compiled keymap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LevelFact {
-    /// Resolved drawable character text (control characters stripped).
+    /// Single resolved drawable character (avoids a heap String for 99.9% of levels).
+    Char(char),
+    /// Multi-character resolved drawable text (control characters stripped).
     Text(String),
     /// A symbol that produces no drawable character (dead key, modifier, etc.).
     Keysym(String),
@@ -20,22 +22,52 @@ pub(crate) struct PositionCaps {
 }
 
 /// All named positions' resolved keycap facts for one group, keeping keycode
-/// order for full-group replies and an index for O(1) per-position lookup.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// order for full-group replies and a sorted index for O(log n) lookup with
+/// zero per-position string clones or hashing.
+#[derive(Debug, Default)]
 pub(crate) struct GroupCaps {
     pub(crate) records: Vec<PositionCaps>,
-    index: std::collections::HashMap<String, usize>,
+    by_name: Vec<usize>,
+    /// Lazily cached wire encoding of all records, owned and populated by
+    /// `protocol::caps_reply` so `keymap.rs` stays wire-format-agnostic.
+    encoded_all: std::sync::OnceLock<String>,
 }
 
+impl PartialEq for GroupCaps {
+    fn eq(&self, other: &Self) -> bool {
+        self.records == other.records
+    }
+}
+
+impl Eq for GroupCaps {}
+
 impl GroupCaps {
-    pub(crate) fn get(&self, position: &str) -> Option<&PositionCaps> {
-        self.index.get(position).map(|&idx| &self.records[idx])
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            records: Vec::with_capacity(capacity),
+            by_name: Vec::new(),
+            encoded_all: std::sync::OnceLock::new(),
+        }
     }
 
-    fn push(&mut self, record: PositionCaps) {
-        let idx = self.records.len();
-        self.index.insert(record.position.clone(), idx);
-        self.records.push(record);
+    pub(crate) fn get(&self, position: &str) -> Option<&PositionCaps> {
+        self.by_name
+            .binary_search_by(|&idx| self.records[idx].position.as_str().cmp(position))
+            .ok()
+            .map(|pos| &self.records[self.by_name[pos]])
+    }
+
+    pub(crate) fn encoded_all_or_init(
+        &self,
+        encode: impl FnOnce(&[PositionCaps]) -> String,
+    ) -> &str {
+        self.encoded_all.get_or_init(|| encode(&self.records))
+    }
+
+    fn finish_index(&mut self) {
+        self.by_name = (0..self.records.len()).collect();
+        self.by_name
+            .sort_unstable_by(|&a, &b| self.records[a].position.cmp(&self.records[b].position));
     }
 }
 
@@ -968,7 +1000,7 @@ fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<GroupCaps> {
     use xkbcommon::xkb;
 
     let groups = compiled.num_layouts();
-    let mut per_group = vec![GroupCaps::default(); groups as usize];
+    let mut per_group: Vec<GroupCaps> = (0..groups).map(|_| GroupCaps::with_capacity(256)).collect();
 
     // The span walk is bounded only because the compile gates refuse any map
     // with max_keycode above MAX_SANE_KEYCODE. A text-level named-keys walk is
@@ -991,9 +1023,22 @@ fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<GroupCaps> {
                     levels.push(LevelFact::Empty);
                     continue;
                 }
+                if syms.len() == 1 {
+                    let ch = char::from_u32(xkb::keysym_to_utf32(syms[0]))
+                        .filter(|c| !c.is_control());
+                    match ch {
+                        Some(c) => levels.push(LevelFact::Char(c)),
+                        None => levels.push(LevelFact::Keysym(xkb::keysym_get_name(syms[0]))),
+                    }
+                    continue;
+                }
                 let mut text = String::new();
                 for sym in syms {
-                    text.extend(xkb::keysym_to_utf8(*sym).chars().filter(|c| !c.is_control()));
+                    if let Some(c) =
+                        char::from_u32(xkb::keysym_to_utf32(*sym)).filter(|c| !c.is_control())
+                    {
+                        text.push(c);
+                    }
                 }
                 if text.is_empty() {
                     levels.push(LevelFact::Keysym(xkb::keysym_get_name(syms[0])));
@@ -1001,11 +1046,14 @@ fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<GroupCaps> {
                     levels.push(LevelFact::Text(text));
                 }
             }
-            per_group[group as usize].push(PositionCaps {
+            per_group[group as usize].records.push(PositionCaps {
                 position: name.to_string(),
                 levels,
             });
         }
+    }
+    for group in &mut per_group {
+        group.finish_index();
     }
     per_group
 }
@@ -2121,6 +2169,7 @@ mod tests {
         let mut out = vec![rec.position.clone()];
         for level in &rec.levels {
             match level {
+                LevelFact::Char(c) => out.push(format!("t{c}")),
                 LevelFact::Text(t) => out.push(format!("t{t}")),
                 LevelFact::Keysym(k) => out.push(format!("x{k}")),
                 LevelFact::Empty => out.push("n".to_string()),
