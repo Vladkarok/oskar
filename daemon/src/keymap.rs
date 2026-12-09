@@ -1,7 +1,43 @@
 //! Keymap compilation: the configured XKB source, the reserved symbol block
 //! carried above it, and the facts read back out of the compiled text.
 
-use crate::protocol::{CAPS_FIELD_SEP, CAPS_RECORD_SEP};
+/// One level of one keycap position, resolved from the compiled keymap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LevelFact {
+    /// Resolved drawable character text (control characters stripped).
+    Text(String),
+    /// A symbol that produces no drawable character (dead key, modifier, etc.).
+    Keysym(String),
+    /// No symbol at this level.
+    Empty,
+}
+
+/// One named position's resolved levels inside a single group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PositionCaps {
+    pub(crate) position: String,
+    pub(crate) levels: Vec<LevelFact>,
+}
+
+/// All named positions' resolved keycap facts for one group, keeping keycode
+/// order for full-group replies and an index for O(1) per-position lookup.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct GroupCaps {
+    pub(crate) records: Vec<PositionCaps>,
+    index: std::collections::HashMap<String, usize>,
+}
+
+impl GroupCaps {
+    pub(crate) fn get(&self, position: &str) -> Option<&PositionCaps> {
+        self.index.get(position).map(|&idx| &self.records[idx])
+    }
+
+    fn push(&mut self, record: PositionCaps) {
+        let idx = self.records.len();
+        self.index.insert(record.position.clone(), idx);
+        self.records.push(record);
+    }
+}
 
 /// Until the panel reports the real list. Any layout compiles; this one just
 /// gives the helper a valid keymap to be ready with.
@@ -149,9 +185,9 @@ pub(crate) struct InstalledKeymap {
     /// RALT is Alt_R in us and ISO_Level3_Shift in ua — so the active group
     /// picks the entry (see `Shared::modifier_mask`).
     pub(crate) modifier_masks: std::collections::HashMap<u32, Vec<u32>>,
-    /// Pre-resolved keycap-facts records, one string per group (see
+    /// Pre-resolved keycap-facts records, one `GroupCaps` per group (see
     /// `keycap_facts`), so a `caps` request compiles nothing.
-    pub(crate) caps_per_group: Vec<String>,
+    pub(crate) caps_per_group: Vec<GroupCaps>,
 }
 
 impl InstalledKeymap {
@@ -222,7 +258,7 @@ fn compile_text(
 /// fact is then read from. A source compile, a compile of its serialization
 /// (what the block allocator probes) and, once a block is built, a compile of
 /// the extended text (which proves the block opens): at most three.
-pub(crate) fn compile_final_keymap(
+fn compile_final_keymap(
     config: &XkbConfig,
     kb_file_bytes: Option<&[u8]>,
 ) -> Option<(String, xkbcommon::xkb::Keymap)> {
@@ -487,16 +523,13 @@ fn section_bounds(keymap: &str, name: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Positions the keymap gives a keycode and no symbol, in keycode order.
-///
-/// Capped at 255 because XWayland's keymap is: a position above that reaches
-/// native Wayland clients and silently nothing else, and half the point of
-/// putting these in the keymap at all is that they work in X11 clients too.
-fn free_positions(keymap: &str) -> Vec<String> {
+/// Walks `<NAME> = <keycode>;` declarations inside the `xkb_keycodes` section,
+/// bounded by balanced braces (`section_bounds`) rather than string splits.
+fn keycodes_in_section(keymap: &str) -> Vec<(String, u32)> {
     let Some((lo, hi)) = section_bounds(keymap, "xkb_keycodes") else {
         return Vec::new();
     };
-    let mut declared: Vec<(u32, String)> = Vec::new();
+    let mut entries = Vec::new();
     for line in keymap[lo..hi].lines() {
         let line = line.trim();
         let Some(rest) = line.strip_prefix('<') else {
@@ -509,10 +542,25 @@ fn free_positions(keymap: &str) -> Vec<String> {
             continue;
         };
         if let Ok(code) = value.trim().trim_end_matches(';').trim().parse::<u32>() {
-            if code <= 255 {
-                declared.push((code, name.to_string()));
-            }
+            entries.push((name.to_string(), code));
         }
+    }
+    entries
+}
+
+/// Positions the keymap gives a keycode and no symbol, in keycode order.
+///
+/// Capped at 255 because XWayland's keymap is: a position above that reaches
+/// native Wayland clients and silently nothing else, and half the point of
+/// putting these in the keymap at all is that they work in X11 clients too.
+fn free_positions(keymap: &str) -> Vec<String> {
+    let mut declared: Vec<(u32, String)> = keycodes_in_section(keymap)
+        .into_iter()
+        .filter(|(_, code)| *code <= 255)
+        .map(|(name, code)| (code, name))
+        .collect();
+    if declared.is_empty() {
+        return Vec::new();
     }
     let Some((slo, shi)) = section_bounds(keymap, "xkb_symbols") else {
         return Vec::new();
@@ -834,29 +882,11 @@ fn extend_with_reserved(
     Some((out, built))
 }
 
-pub(crate) fn parse_keycodes(keymap: &str) -> std::collections::HashMap<String, u32> {
+fn parse_keycodes(keymap: &str) -> std::collections::HashMap<String, u32> {
     let mut codes = std::collections::HashMap::new();
-    let Some(section) = keymap.split("xkb_keycodes").nth(1) else {
-        return codes;
-    };
-    let section = section.split("};").next().unwrap_or(section);
-
-    for line in section.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix('<') else {
-            continue;
-        };
-        let Some((name, rest)) = rest.split_once('>') else {
-            continue;
-        };
-        let Some((_, value)) = rest.split_once('=') else {
-            continue;
-        };
-        let value = value.trim().trim_end_matches(';').trim();
-        if let Ok(code) = value.parse::<u32>() {
-            if let Some(evdev) = code.checked_sub(8) {
-                codes.insert(name.to_string(), evdev);
-            }
+    for (name, code) in keycodes_in_section(keymap) {
+        if let Some(evdev) = code.checked_sub(8) {
+            codes.insert(name, evdev);
         }
     }
     codes
@@ -892,7 +922,7 @@ pub(crate) fn parse_keycodes(keymap: &str) -> std::collections::HashMap<String, 
 /// the group it resolves in. Under `us,ua` without an `lv3:` option, RALT is
 /// Alt_R (Mod1) in us and ISO_Level3_Shift (Mod5) in ua. `Shared::modifier_mask`
 /// picks the entry for the group the device is typing in.
-pub(crate) fn modifier_masks(
+fn modifier_masks(
     compiled: &xkbcommon::xkb::Keymap,
     codes: &std::collections::HashMap<String, u32>,
 ) -> std::collections::HashMap<u32, Vec<u32>> {
@@ -924,24 +954,21 @@ pub(crate) fn modifier_masks(
     masks
 }
 
-/// Resolves every named key's levels to text through libxkbcommon, one
-/// record string per GROUP of the keymap, so a group switch answers from
+/// Resolves every named key's levels to structured facts through libxkbcommon,
+/// one `GroupCaps` per GROUP of the keymap, so a group switch answers from
 /// storage with no recompile and no upload. Built once per keymap install,
 /// from the compile of the very text that is uploaded, so the facts and the
 /// typing share one compiled keymap.
 ///
-/// Field grammar, one per level in level order: `t<text>` for a level whose
-/// symbols resolve to character text (concatenated when a level carries
-/// several symbols), `x<keysym>` for symbols that produce no character (a
-/// dead key, a media key), `n` for no symbol at all. Control characters are
-/// dropped from resolved text — they are not drawable, and a Linefeed keysym
-/// must not inject a newline into a one-line protocol — with a level left
-/// with nothing drawable reported as the textless kind it then is.
-pub(crate) fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<String> {
+/// Control characters (including C0 separators) are dropped from resolved
+/// text — they are not drawable, and a Linefeed keysym must not inject a
+/// newline into a one-line protocol — with a level left with nothing drawable
+/// reported as `LevelFact::Keysym`.
+fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<GroupCaps> {
     use xkbcommon::xkb;
 
     let groups = compiled.num_layouts();
-    let mut per_group = vec![String::new(); groups as usize];
+    let mut per_group = vec![GroupCaps::default(); groups as usize];
 
     // The span walk is bounded only because the compile gates refuse any map
     // with max_keycode above MAX_SANE_KEYCODE. A text-level named-keys walk is
@@ -953,36 +980,62 @@ pub(crate) fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<String> {
             continue;
         };
         for group in 0..groups {
-            let levels = compiled.num_levels_for_key(code, group);
-            let mut record = String::from(name);
-            for level in 0..levels {
+            let count = compiled.num_levels_for_key(code, group);
+            if count == 0 {
+                continue;
+            }
+            let mut levels = Vec::with_capacity(count as usize);
+            for level in 0..count {
                 let syms = compiled.key_get_syms_by_level(code, group, level);
-                record.push(CAPS_FIELD_SEP);
                 if syms.is_empty() {
-                    record.push('n');
+                    levels.push(LevelFact::Empty);
                     continue;
                 }
                 let mut text = String::new();
                 for sym in syms {
-                    text.extend(xkb::keysym_to_utf8(*sym).chars().filter(|c| {
-                        !c.is_control() && *c != CAPS_FIELD_SEP && *c != CAPS_RECORD_SEP
-                    }));
+                    text.extend(xkb::keysym_to_utf8(*sym).chars().filter(|c| !c.is_control()));
                 }
                 if text.is_empty() {
-                    record.push('x');
-                    record.push_str(&xkb::keysym_get_name(syms[0]));
+                    levels.push(LevelFact::Keysym(xkb::keysym_get_name(syms[0])));
                 } else {
-                    record.push('t');
-                    record.push_str(&text);
+                    levels.push(LevelFact::Text(text));
                 }
             }
-            if record.contains(CAPS_FIELD_SEP) {
-                per_group[group as usize].push_str(&record);
-                per_group[group as usize].push(CAPS_RECORD_SEP);
-            }
+            per_group[group as usize].push(PositionCaps {
+                position: name.to_string(),
+                levels,
+            });
         }
     }
     per_group
+}
+
+/// Internal stage hooks exposed only for `bench.rs` micro-benchmarks.
+#[cfg(test)]
+pub(crate) mod bench_hooks {
+    use super::*;
+
+    pub(crate) fn compile_final_keymap(
+        config: &XkbConfig,
+        kb_file_bytes: Option<&[u8]>,
+    ) -> Option<(String, xkbcommon::xkb::Keymap)> {
+        super::compile_final_keymap(config, kb_file_bytes)
+    }
+
+    pub(crate) fn parse_keycodes(keymap: &str) -> std::collections::HashMap<String, u32> {
+        super::parse_keycodes(keymap)
+    }
+
+    pub(crate) fn modifier_masks(
+        compiled: &xkbcommon::xkb::Keymap,
+        codes: &std::collections::HashMap<String, u32>,
+    ) -> std::collections::HashMap<u32, Vec<u32>> {
+        super::modifier_masks(compiled, codes)
+    }
+
+    pub(crate) fn keycap_facts(compiled: &xkbcommon::xkb::Keymap) -> Vec<GroupCaps> {
+        super::keycap_facts(compiled)
+    }
 }
 
 #[cfg(test)]
@@ -2061,15 +2114,19 @@ mod tests {
 
     // ---- keycap facts ----
 
-    /// Pulls one position's tab-style fields (`CAPS_FIELD_SEP`-separated) out
-    /// of a per-group facts string, so the tag assertions below read like the
-    /// protocol they pin.
-    fn record_fields<'a>(facts: &'a [String], group: usize, name: &str) -> Vec<&'a str> {
-        facts[group]
-            .split(CAPS_RECORD_SEP)
-            .find(|record| record.split(CAPS_FIELD_SEP).next() == Some(name))
-            .map(|record| record.split(CAPS_FIELD_SEP).collect())
-            .unwrap_or_default()
+    fn level_tags(facts: &[GroupCaps], group: usize, name: &str) -> Vec<String> {
+        let Some(rec) = facts[group].get(name) else {
+            return Vec::new();
+        };
+        let mut out = vec![rec.position.clone()];
+        for level in &rec.levels {
+            match level {
+                LevelFact::Text(t) => out.push(format!("t{t}")),
+                LevelFact::Keysym(k) => out.push(format!("x{k}")),
+                LevelFact::Empty => out.push("n".to_string()),
+            }
+        }
+        out
     }
 
     #[test]
@@ -2085,24 +2142,24 @@ mod tests {
         .caps_per_group;
         assert_eq!(facts.len(), 2);
 
-        assert_eq!(record_fields(&facts, 0, "AD01"), ["AD01", "tq", "tQ"]);
+        assert_eq!(level_tags(&facts, 0, "AD01"), ["AD01", "tq", "tQ"]);
         // Group 1 is four-level: ua carries the Serbian ј/Ј on the AltGr
         // levels of the same position, and the facts answer every level the
         // keymap defines, not just the two the main page draws.
         assert_eq!(
-            record_fields(&facts, 1, "AD01"),
+            level_tags(&facts, 1, "AD01"),
             ["AD01", "tй", "tЙ", "tј", "tЈ"]
         );
         // The number row: shifted and unshifted, same across these groups,
         // plus four levels carrying the reserved block's first catalogue
         // slot. Levels one to four are `us`'s own; five to eight the helper's.
         assert_eq!(
-            record_fields(&facts, 0, "AE01"),
+            level_tags(&facts, 0, "AE01"),
             ["AE01", "t1", "t!", "t1", "t!", "t!", "t1", "t@", "t2"]
         );
         // A modifier position answers too — its keysyms are real, they just
         // produce no character (the `x` kind).
-        let shift = record_fields(&facts, 0, "LFSH");
+        let shift = level_tags(&facts, 0, "LFSH");
         assert_eq!(shift[0], "LFSH");
         assert!(shift[1..].iter().all(|f| f.starts_with('x')), "{shift:?}");
     }
@@ -2127,11 +2184,11 @@ mod tests {
         let context = xkbcommon::xkb::Context::new(xkbcommon::xkb::CONTEXT_NO_FLAGS);
         let facts = keycap_facts(&compile_text(&context, keymap.to_string()).expect("fixture compiles"));
         assert_eq!(
-            record_fields(&facts, 0, "AD01"),
+            level_tags(&facts, 0, "AD01"),
             ["AD01", "ta", "tA", "xdead_acute", "n"]
         );
         assert_eq!(
-            record_fields(&facts, 0, "AC01"),
+            level_tags(&facts, 0, "AC01"),
             ["AC01", "tz", "tZ", "xLinefeed", "n"]
         );
     }

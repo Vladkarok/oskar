@@ -6,9 +6,10 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use crate::keymap::{
-    compile_final_keymap, keycap_facts, modifier_masks, parse_keycodes, InstalledKeymap, XkbConfig,
+use crate::keymap::bench_hooks::{
+    compile_final_keymap, keycap_facts, modifier_masks, parse_keycodes,
 };
+use crate::keymap::{InstalledKeymap, XkbConfig};
 use crate::protocol;
 
 const SAMPLES: usize = 40;

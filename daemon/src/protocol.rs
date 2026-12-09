@@ -17,7 +17,7 @@
 //! verbs (`seat`, `switch`, `share`, `events`) answer `err unknown
 //! command`. That lets a v7 helper be installed under a v6 panel.
 
-use crate::keymap::XkbConfig;
+use crate::keymap::{GroupCaps, LevelFact, PositionCaps, XkbConfig};
 
 /// The newest protocol this helper speaks. Bumped whenever the command set
 /// or a reply shape changes, so a plugin updated without reinstalling the
@@ -138,37 +138,62 @@ pub(crate) enum Command {
 /// keysym can resolve to — `xkb_keysym_to_utf8` never emits a C0 control other
 /// than the handful (Tab, Return, Escape) that no layout puts on a keycap —
 /// so the panel can split records and fields without an escape grammar.
-pub(crate) const CAPS_RECORD_SEP: char = '\u{001e}';
-pub(crate) const CAPS_FIELD_SEP: char = '\u{001f}';
+const CAPS_RECORD_SEP: char = '\u{001e}';
+const CAPS_FIELD_SEP: char = '\u{001f}';
+
+fn encode_position_caps(out: &mut String, record: &PositionCaps) {
+    out.push_str(&record.position);
+    for level in &record.levels {
+        out.push(CAPS_FIELD_SEP);
+        match level {
+            LevelFact::Text(text) => {
+                out.push('t');
+                out.push_str(text);
+            }
+            LevelFact::Keysym(name) => {
+                out.push('x');
+                out.push_str(name);
+            }
+            LevelFact::Empty => out.push('n'),
+        }
+    }
+}
 
 /// Builds one `caps` reply line: the generation the facts were computed from,
 /// the group they describe, and the requested positions' records in the order
 /// they were asked. A position the keymap does not carry answers as a bare
 /// record with no level fields — the panel's "no keymap entry", distinct from
-/// a carried key whose level is empty. `None`
-/// says the group is past the keymap's own count, which no panel should ask
-/// for: xkb would silently wrap it to another group's facts.
-pub(crate) fn caps_reply(gen: u64, per_group: &[String], group: u32, positions: &[String]) -> Option<String> {
-    let records = per_group.get(group as usize)?;
+/// a carried key whose level is empty. `None` says the group is past the
+/// keymap's own count, which no panel should ask for: xkb would silently wrap
+/// it to another group's facts.
+pub(crate) fn caps_reply(
+    gen: u64,
+    per_group: &[GroupCaps],
+    group: u32,
+    positions: &[String],
+) -> Option<String> {
+    let group_caps = per_group.get(group as usize)?;
     // The header fields are tabs, like every other protocol reply's; the
     // 0x1F fields begin inside the record section, where level text lives.
     let mut reply = format!("caps\t{gen}\t{group}\t");
     if positions.is_empty() {
-        reply.push_str(records.trim_end_matches(CAPS_RECORD_SEP));
+        for (i, record) in group_caps.records.iter().enumerate() {
+            if i > 0 {
+                reply.push(CAPS_RECORD_SEP);
+            }
+            encode_position_caps(&mut reply, record);
+        }
         return Some(reply);
     }
-    for wanted in positions {
-        let found = records
-            .split(CAPS_RECORD_SEP)
-            .find(|record| record.split(CAPS_FIELD_SEP).next() == Some(wanted.as_str()))
-            .filter(|record| !record.is_empty());
-        match found {
-            Some(record) => reply.push_str(record),
+    for (i, wanted) in positions.iter().enumerate() {
+        if i > 0 {
+            reply.push(CAPS_RECORD_SEP);
+        }
+        match group_caps.get(wanted) {
+            Some(record) => encode_position_caps(&mut reply, record),
             None => reply.push_str(wanted),
         }
-        reply.push(CAPS_RECORD_SEP);
     }
-    reply.pop();
     Some(reply)
 }
 
