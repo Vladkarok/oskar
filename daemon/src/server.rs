@@ -130,14 +130,16 @@ fn handle_client(stream: UnixStream, env: ServerEnv) {
         // is due to be lifted.
         // The pre-handshake window is absolute: 5 s from connect to a
         // completed `hello`, never renewed per read, so idle connections
-        // cannot hold the four slots forever. A hold's deadline still wins when it is sooner.
-        let timeout = deadlines.read_timeout(Instant::now, || {
+        // cannot hold the four slots forever. Before `hello` a connection can
+        // hold no keys, so we skip the typing-lock hold lookup entirely.
+        let hold_now = || {
             if version.is_some() {
                 hold()
             } else {
                 None
             }
-        });
+        };
+        let timeout = deadlines.read_timeout(Instant::now, hold_now);
         if stream.set_read_timeout(timeout).is_err() {
             break;
         }
@@ -145,7 +147,7 @@ fn handle_client(stream: UnixStream, env: ServerEnv) {
         // a client that streams frames keeps the read succeeding forever,
         // so the deadlines are evaluated here every turn, not only in the
         // timeout arm.
-        if deadlines.enforce(Site::Turn, Instant::now, hold, expire) == Verdict::Drop {
+        if deadlines.enforce(Site::Turn, Instant::now, hold_now, expire) == Verdict::Drop {
             break;
         }
         // The frame cap, enforced per chunk: a newline-free stream must not
@@ -165,7 +167,7 @@ fn handle_client(stream: UnixStream, env: ServerEnv) {
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                if deadlines.enforce(Site::Woken, Instant::now, hold, expire) == Verdict::Drop {
+                if deadlines.enforce(Site::Woken, Instant::now, hold_now, expire) == Verdict::Drop {
                     break;
                 }
                 continue;
@@ -188,7 +190,16 @@ fn handle_client(stream: UnixStream, env: ServerEnv) {
             // Deadlines between commands, not only between reads: one chunk
             // can carry a whole burst, paced slow enough to cross the window,
             // and its late hello must not complete.
-            if deadlines.enforce(Site::BetweenLines, Instant::now, hold, expire) == Verdict::Drop {
+            let line_hold = || {
+                if version.is_some() {
+                    hold()
+                } else {
+                    None
+                }
+            };
+            if deadlines.enforce(Site::BetweenLines, Instant::now, line_hold, expire)
+                == Verdict::Drop
+            {
                 break;
             }
             let mut line_bytes = pending.drain(..=nl).collect::<Vec<u8>>();

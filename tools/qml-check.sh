@@ -42,7 +42,7 @@ for f in SettingsColorRow.qml SettingsColorEditor.qml; do
   paste_guard=$(grep -cF 'StandardKey.Paste' "$root/$f" || true)
   middle_guard=$(grep -cF 'Qt.MiddleButton' "$root/$f" || true)
   textfields=$(grep -cE '^\s*TextField \{' "$root/$f" || true)
-  menu_null=$(grep -cF 'ContextMenu.menu: null' "$root/$f" || true)
+  menu_null=$(grep -cE '^\s*ContextMenu\.menu:\s*null\s*$' "$root/$f" || true)
   if (( declared == 0 || declared != paste_guard || declared != middle_guard )); then
     echo "qml check failed — $f declares $declared Qt text item(s) but has $paste_guard paste and $middle_guard middle-click guards (decisions §119)" >&2
     exit 1

@@ -317,11 +317,13 @@ QtObject {
             T.equal(u.popoverOpen, true)
 
             // Opening emoji while editing a colour field clears hexEditing
-            // without emitting parkFocus (which would steal focus from emoji search).
+            // without emitting parkFocus — even when the hiding editor/popover
+            // visibility handlers subsequently call endHexEdit().
             u.openCustomEditor("keyBackground", "Key")
             u.beginHexEdit("keyBackground")
             suite.events = []
             u.toggleEmoji()
+            u.endHexEdit()
             T.equal(u.emojiOpen, true)
             T.equal(u.emojiSearchActive, true)
             T.equal(u.hexEditing, false)

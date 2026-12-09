@@ -55,6 +55,13 @@ record() { bash "$here/bin/oskar" record "$@"; }
 ours() { record matches "$1" >/dev/null 2>&1; }
 
 # ---- 0. the record must be writable before anything is decided by it ----
+# Warn if qt6-declarative predates the QTBUG-149610 fix (decisions §120).
+if command -v pacman >/dev/null 2>&1 && command -v vercmp >/dev/null 2>&1; then
+  qt_ver="$(pacman -Q qt6-declarative 2>/dev/null | awk '{print $2}' || true)"
+  if [[ -n "$qt_ver" && "$(vercmp "$qt_ver" 6.12.1)" -lt 0 ]]; then
+    echo "install.sh: warning: qt6-declarative $qt_ver is older than 6.12.1; update Qt to avoid unbounded clipboard reads in colour fields (QTBUG-149610)" >&2
+  fi
+fi
 if ! record usable; then
   echo "install.sh: the install record cannot be kept (reason above); nothing was changed" >&2
   exit 1

@@ -16,7 +16,8 @@ from the Omarchy theme.
 
 ## Install
 
-OSKar needs Omarchy (its shell hosts the panel) and, for the helper,
+OSKar needs Omarchy (its shell hosts the panel, with `qt6-declarative`
+6.12.1 or newer) and, for the helper,
 either a Rust toolchain to build it once (`omarchy pkg add rust`) or the
 prebuilt helper from the release page (see
 [Without a Rust toolchain](#without-a-rust-toolchain)).

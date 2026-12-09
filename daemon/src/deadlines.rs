@@ -556,8 +556,8 @@ mod tests {
             },
         );
         assert_eq!(hs_timeout, Some(Duration::from_secs(1)));
-        // The handshake window is judged before the wait, as it always was:
-        // only the hold's judgements depend on the lock.
+        // In enforce(), the handshake window is judged on the clock read taken
+        // before hold() (the real server skips hold() before negotiation).
         let clock = Cell::new(ms(base, 4_999));
         let verdict = fresh.enforce(
             Site::BetweenLines,

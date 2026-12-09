@@ -99,10 +99,11 @@ function clone(state) {
 }
 
 function applyEndHexEdit(next, actions) {
+    var wasEditing = next.hexEditing
     var released = ConfigFile.hexEditRelease()
     next.hexEditing = released.hexEditing
     next.hexEditField = released.hexEditField
-    if (released.dropItemFocus)
+    if (released.dropItemFocus && wasEditing && !emojiSearchActive(next))
         actions.push({ op: "parkFocus", inEditor: next.customEditorField !== "" })
 }
 
