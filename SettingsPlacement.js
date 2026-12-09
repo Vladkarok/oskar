@@ -44,6 +44,21 @@ function leftoverRect(output, band) {
     return { x: output.x, y: band.y + band.h, w: output.w, h: belowH }
 }
 
+// Cap a surface to leftover (minus gap). Scroll lives inside the card;
+// the card itself must not cover the keyboard band.
+function fitSizeInLeftover(output, band, size, gap) {
+    var leftover = leftoverRect(output, band)
+    var g = Number(gap)
+    if (!isFinite(g) || g < 0) g = 0
+    var maxW = Math.max(0, leftover.w - 2 * g)
+    var maxH = Math.max(0, leftover.h - 2 * g)
+    var w = size && isFinite(size.w) ? size.w : 0
+    var h = size && isFinite(size.h) ? size.h : 0
+    if (w > maxW) w = maxW
+    if (h > maxH) h = maxH
+    return { w: w, h: h }
+}
+
 function centreInLeftover(output, band, size) {
     var leftover = leftoverRect(output, band)
     var w = size && isFinite(size.w) ? size.w : 0
