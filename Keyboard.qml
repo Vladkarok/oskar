@@ -275,12 +275,18 @@ Item {
     // and Caps' dedicated boolean state, owned by the reducer. The panel
     // draws it; transitions and lines are the module's.
     property var modifierState: Modifiers.initialState()
-    // The two facts every cap's drawing reads, apart from the state they
-    // come from. The state is a new object on every press and release (its
-    // `pending` key moves), so a cap binding that read it directly
-    // re-evaluated on every key typed; a bool only notifies when it flips.
+    // The scalar modifier projections caps read, apart from `modifierState`
+    // itself. `modifierState` is a new object on every press and release (its
+    // `pending` key moves), so reading it directly re-evaluated modifier-cap
+    // bindings twice per typed key; scalar properties notify only on change.
     readonly property bool capsOn: !!modifierState.caps
-    readonly property bool shiftOn: Modifiers.isActive(modifierState, "shift")
+    readonly property bool fnOn: !!modifierState.fn
+    readonly property string shiftMod: modifierState.shift
+    readonly property string ctrlMod: modifierState.ctrl
+    readonly property string altMod: modifierState.alt
+    readonly property string altgrMod: modifierState.altgr
+    readonly property string logoMod: modifierState.logo
+    readonly property bool shiftOn: shiftMod === "latched" || shiftMod === "locked"
     property string activeLayoutCode: "us"
     property var layoutCodes: ["us"]
     // The seat as the panel sees it (SeatFollow.js): the settle guard, who
@@ -1490,13 +1496,21 @@ Item {
         }))
     }
 
-    /// Caps has exactly "off" and "on"; the real modifiers have "idle",
-    /// "latched" and "locked" so all of their states remain distinguishable.
+    /// Caps and Fn have "off"/"on"; the real modifiers have "idle", "latched"
+    /// and "locked". Reads only the per-modifier scalar properties above so an
+    /// ordinary key press/release (`modifierState.pending` moving) does not
+    /// re-evaluate any modifier cap's bindings.
     function keyModifierState(capData) {
-        if (capData.key === "caps") return modifierState.caps ? "on" : "off"
-        if (capData.key === "fn") return modifierState.fn ? "on" : "off"
-        if (!Modifiers.isModifier(capData.key)) return "idle"
-        return modifierState[capData.key]
+        var key = capData.key
+        if (!key) return "idle"
+        if (key === "caps") return capsOn ? "on" : "off"
+        if (key === "fn") return fnOn ? "on" : "off"
+        if (key === "shift") return shiftMod
+        if (key === "ctrl") return ctrlMod
+        if (key === "alt") return altMod
+        if (key === "altgr") return altgrMod
+        if (key === "logo") return logoMod
+        return "idle"
     }
 
     Column {

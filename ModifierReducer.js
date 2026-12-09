@@ -48,25 +48,30 @@ var POSITIONS = {
 }
 
 function initialState() {
-    var state = {}
-    for (var i = 0; i < ORDER.length; i++) {
-        state[ORDER[i]] = "idle"
+    // Fixed object literal so QV4 keeps one hidden class across every
+    // state copy on the typing hot path.
+    return {
+        ctrl: "idle",
+        alt: "idle",
+        logo: "idle",
+        level5: "idle",
+        altgr: "idle",
+        shift: "idle",
+        caps: false,
+        // A local display mode, not an XKB modifier. It belongs here so switching
+        // the function row cannot accidentally consume or release a real modifier.
+        fn: false,
+        // The key the mouse button is currently down on, and the modifiers wrapped
+        // around it, so the release can lift them in the right order. Null between
+        // presses; see `press` for why a press is not self-contained any more.
+        pending: null,
+        // The two most recent Shift clicks, newest in `lastClick`, each
+        // `{ modifier, before }`. A double click arrives after its own two clicks
+        // have already been applied, so `doubleClick` needs to know where the
+        // gesture started rather than where those clicks left it — see there.
+        lastClick: null,
+        prevClick: null
     }
-    state.caps = false
-    // A local display mode, not an XKB modifier. It belongs here so switching
-    // the function row cannot accidentally consume or release a real modifier.
-    state.fn = false
-    // The key the mouse button is currently down on, and the modifiers wrapped
-    // around it, so the release can lift them in the right order. Null between
-    // presses; see `press` for why a press is not self-contained any more.
-    state.pending = null
-    // The two most recent Shift clicks, newest in `lastClick`, each
-    // `{ modifier, before }`. A double click arrives after its own two clicks
-    // have already been applied, so `doubleClick` needs to know where the
-    // gesture started rather than where those clicks left it — see there.
-    state.lastClick = null
-    state.prevClick = null
-    return state
 }
 
 /// Whether a cap key names a modifier the user can click.
@@ -91,9 +96,19 @@ function positionFor(modifier) {
 }
 
 function copy(state) {
-    var out = {}
-    for (var name in state) out[name] = state[name]
-    return out
+    return {
+        ctrl: state.ctrl,
+        alt: state.alt,
+        logo: state.logo,
+        level5: state.level5,
+        altgr: state.altgr,
+        shift: state.shift,
+        caps: state.caps,
+        fn: state.fn,
+        pending: state.pending,
+        lastClick: state.lastClick,
+        prevClick: state.prevClick
+    }
 }
 
 function unchanged(state) {

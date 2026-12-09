@@ -116,9 +116,53 @@ function isEvent(line) {
 }
 
 function shallow(state) {
-    var out = {}
-    for (var name in state) out[name] = state[name]
-    return out
+    return {
+        chordAcks: state.chordAcks,
+        session: state.session,
+        modifierState: state.modifierState,
+        inputReady: state.inputReady,
+        serviceIncompatible: state.serviceIncompatible,
+        capsFactsFailed: state.capsFactsFailed,
+        socketReconnected: state.socketReconnected,
+        follow: state.follow
+    }
+}
+
+function applyInPlace(next, action) {
+    switch (action.op) {
+    case "set":
+        next[action.key] = action.value
+        break
+    case "session":
+        next.session = Session.reduce(next.session, action.event)
+        break
+    case "modifiers":
+        next.modifierState = Modifiers.reduce(next.modifierState,
+            action.event).state
+        break
+    case "follow":
+        next.follow = SeatFollow.put(next.follow, action.key, action.value)
+        break
+    case "followConnected":
+        next.follow = SeatFollow.connected(next.follow)
+        break
+    case "seatUnavailable":
+        next.follow = SeatFollow.unavailable(next.follow)
+        break
+    case "gateFromSession":
+        next.inputReady = Session.typingReady(next.session)
+        break
+    case "gateOpenIfReady":
+        if (Session.typingReady(next.session)) next.inputReady = true
+        break
+    case "send":
+        next.chordAcks = ChordAcks.sent(next.chordAcks, action.line)
+        break
+    case "chordTimedOut":
+        next.chordAcks = ChordAcks.chordSettled(next.chordAcks)
+        break
+    }
+    return next
 }
 
 /// One action's effect on the reply state. Actions that are the panel's
@@ -126,41 +170,7 @@ function shallow(state) {
 /// A `send` assumes the write succeeds; the executor's choke point pushes
 /// the slot only when it does.
 function apply(state, action) {
-    var next = shallow(state)
-    switch (action.op) {
-    case "set":
-        next[action.key] = action.value
-        break
-    case "session":
-        next.session = Session.reduce(state.session, action.event)
-        break
-    case "modifiers":
-        next.modifierState = Modifiers.reduce(state.modifierState,
-            action.event).state
-        break
-    case "follow":
-        next.follow = SeatFollow.put(state.follow, action.key, action.value)
-        break
-    case "followConnected":
-        next.follow = SeatFollow.connected(state.follow)
-        break
-    case "seatUnavailable":
-        next.follow = SeatFollow.unavailable(state.follow)
-        break
-    case "gateFromSession":
-        next.inputReady = Session.typingReady(state.session)
-        break
-    case "gateOpenIfReady":
-        if (Session.typingReady(state.session)) next.inputReady = true
-        break
-    case "send":
-        next.chordAcks = ChordAcks.sent(state.chordAcks, action.line)
-        break
-    case "chordTimedOut":
-        next.chordAcks = ChordAcks.chordSettled(state.chordAcks)
-        break
-    }
-    return next
+    return applyInPlace(shallow(state), action)
 }
 
 function program(state) {
@@ -168,7 +178,7 @@ function program(state) {
 }
 
 function emit(p, action) {
-    p.state = apply(p.state, action)
+    applyInPlace(p.state, action)
     p.actions.push(action)
 }
 

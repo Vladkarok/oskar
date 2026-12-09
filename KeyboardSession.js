@@ -77,23 +77,32 @@ function initial() {
 }
 
 function copy(state) {
-    var out = {}
-    for (var name in state) out[name] = state[name]
     // The queue is the one mutable structure: a shallow copy would share it
     // between the old and the new state, so a push or shift on the returned
     // state would rewrite history the caller still holds. Entries are copied
     // too — the rebase writes `changed` in place, and an entry shared with a
     // predecessor would silently revise it.
-    out.queue = state.queue.map(function (entry) {
-        return {
+    var src = state.queue
+    var queue = new Array(src.length)
+    for (var i = 0; i < src.length; i++) {
+        var entry = src[i]
+        queue[i] = {
             payload: entry.payload,
             identity: entry.identity,
             changed: entry.changed,
             seq: entry.seq,
             group: entry.group
         }
-    })
-    return out
+    }
+    return {
+        queue: queue,
+        acked: state.acked,
+        ackedGen: state.ackedGen,
+        group: state.group,
+        sends: state.sends,
+        helloOk: state.helloOk,
+        caps: state.caps
+    }
 }
 
 /// The configure line's keymap identity: every field the helper's

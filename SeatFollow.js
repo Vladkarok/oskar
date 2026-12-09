@@ -78,9 +78,17 @@ function initial() {
 
 function copy(state) {
     var s = state || initial()
-    var out = {}
-    for (var i = 0; i < FIELDS.length; i++) out[FIELDS[i]] = s[FIELDS[i]]
-    return out
+    return {
+        settle: s.settle,
+        motion: s.motion,
+        ask: s.ask,
+        keyboards: s.keyboards,
+        inventorySeen: s.inventorySeen,
+        firstKeyboard: s.firstKeyboard,
+        anchor: s.anchor,
+        switchSet: s.switchSet,
+        group: s.group
+    }
 }
 
 /// One field written; everything else as it was.
