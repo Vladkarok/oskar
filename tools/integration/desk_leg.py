@@ -148,7 +148,8 @@ Item {
     function cap(name) {
         return first(function (o) {
             return o.capData !== undefined && o.capData
-                && (o.capData.xkb === name || o.capData.key === name)
+                && (o.capData.xkb === name || o.capData.key === name
+                    || o.capData.glyph === name)
         })
     }
 
@@ -953,6 +954,22 @@ def body():
             raise Failure(f"BackSpace kept repeating after its release: "
                           f"{held} -> {after}")
         ok(f"BackSpace held 1.5 s repeated {held} times and stopped on release")
+        before_syms = typed()
+        click(point_of("cap:page", pid))
+        wait_for(lambda: state()["page"] == "symbols", 6, "the symbols page")
+        click(point_of("cap:×", pid))
+        click(point_of("cap:shift", pid))
+        click(point_of("cap:×", pid))
+        click(point_of("cap:÷", pid))
+        click(point_of("cap:shift", pid))
+        click(point_of("cap:÷", pid))
+        click(point_of("cap:£", pid))
+        expected_syms = "×≈÷≠£".encode("utf-8")
+        wait_typed(lambda b: b == before_syms + expected_syms, 8,
+                   "reserved symbols ×≈÷≠£ to reach kitty")
+        click(point_of("cap:page", pid))
+        wait_for(lambda: state()["page"] == "main", 6, "back to the main page")
+        ok("symbols page typed ×≈÷≠£ into kitty")
 
     # ---- 2. the paste chip pastes ----
     if wanted("paste"):

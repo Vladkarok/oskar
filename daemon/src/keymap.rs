@@ -816,21 +816,17 @@ fn extend_with_reserved(
     let groups = compiled.num_layouts() as usize;
     let probe = LevelProbe::new(compiled)?;
 
-    // Which of the free positions this keymap actually leaves free, counted
-    // before the ordinary ones are taken, so slots are held back only for
-    // positions that exist: `jp` defines both of them and `br` defines `AB11`.
-    let free = free_positions(keymap);
-    let available: Vec<&str> = CATALOGUE_FREE
-        .into_iter()
-        .filter(|position| free.iter().any(|name| name == position))
-        .collect();
-
-    // Levels one to four per group for a position the block extends; nothing
-    // for a free position, which has none to keep.
+    // Ordinary positions (`CATALOGUE_ROW`, then `CATALOGUE_SPARE`) come first:
+    // they carry a real base symbol on level 1, whereas empty free positions
+    // (`AB11`, `AE13`) have `NoSymbol` on levels 1–4 and kitty's GLFW/XKB
+    // handler drops events with `num_clean_syms == 0`. Free positions fill
+    // only whatever slots ordinary positions cannot cover (dense layouts like
+    // `de(neo)`, or keymaps where a physical key already carries Level5).
+    let wanted = RESERVED_SYMBOLS.len() / 4;
     let mut slots: Vec<(&str, Option<Vec<[String; 4]>>)> = Vec::new();
     if !a_physical_key_carries_level_five(compiled, &codes, &probe) {
         for position in CATALOGUE_ROW.iter().chain(CATALOGUE_SPARE.iter()) {
-            if slots.len() == RESERVED_SYMBOLS.len() / 4 - available.len() {
+            if slots.len() == wanted {
                 break;
             }
             let Some(code) = codes.get(*position) else {
@@ -841,10 +837,18 @@ fn extend_with_reserved(
             }
         }
     }
-    for position in available {
-        slots.push((position, None));
+    if slots.len() < wanted {
+        let free = free_positions(keymap);
+        for position in CATALOGUE_FREE {
+            if slots.len() == wanted {
+                break;
+            }
+            if free.iter().any(|name| name == position) {
+                slots.push((position, None));
+            }
+        }
     }
-    let usable = slots.len().min(RESERVED_SYMBOLS.len() / 4);
+    let usable = slots.len().min(wanted);
     if usable == 0 {
         return None;
     }
@@ -1188,9 +1192,13 @@ mod tests {
                 "the block changed the existing key <{name}>"
             );
         }
+        let added_free = hosts
+            .iter()
+            .filter(|name| !before.contains_key(name.as_str()))
+            .count();
         assert_eq!(
             after.len(),
-            before.len() + CATALOGUE_FREE.len(),
+            before.len() + added_free,
             "the block should add only the free positions it fills"
         );
         // `key_definitions` is a map, so a hosted position left in the text
@@ -1559,6 +1567,36 @@ mod tests {
                 CATALOGUE_FREE.contains(&host.as_str()),
                 "with a physical level-five switch only free positions may host, got {hosts:?}"
             );
+        }
+    }
+
+    #[test]
+    fn ordinary_spare_positions_precede_free_positions() {
+        // Kitty's GLFW/XKB handler drops key events whose unshifted level 1
+        // is NoSymbol (`num_clean_syms: 0 ignoring event`). Hosting the
+        // catalogue on ordinary spare keys before falling back to empty free
+        // positions (`AB11`, `AE13`) keeps every symbol reachable in kitty on
+        // layouts that have 14 ordinary hostable keys.
+        for (layouts, options) in [
+            ("us", ""),
+            ("us,ua", ""),
+            ("us,ua", "grp:caps_toggle"),
+            ("ua,ru", ""),
+        ] {
+            let keymap = fixture_keymap(layouts, options);
+            let extended = extended(&keymap).expect("block composes");
+            let hosts = catalogue_hosts(&extended);
+            assert_eq!(
+                hosts.len(),
+                RESERVED_SYMBOLS.len() / 4,
+                "{layouts} ({options}): expected full catalogue, got {hosts:?}"
+            );
+            for host in &hosts {
+                assert!(
+                    !CATALOGUE_FREE.contains(&host.as_str()),
+                    "{layouts} ({options}): free position <{host}> was used despite spare ordinary keys, hosts {hosts:?}"
+                );
+            }
         }
     }
 
