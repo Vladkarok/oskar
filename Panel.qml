@@ -28,6 +28,12 @@ Item {
     // Reset on every close, so the next summon starts unmapped too; the
     // fallback timer below keeps a failed probe from hiding the panel.
     property bool placed: false
+    // The settings overlay maps after the keyboard panel swaps its first
+    // visible frame so the two PanelWindows do not serialize their initial
+    // scenegraph syncs on the GUI thread while opening. Reset on close,
+    // bypassed immediately if an overlay is already requested, and guarded
+    // by overlayDeferFallback if a compositor never emits frameSwapped.
+    property bool panelPainted: false
     property bool depsOk: true
 
     // ---- configuration ----
@@ -688,6 +694,13 @@ Item {
         placementFallback.stop()
         if (!root.opened || root.placed) return
         root.placed = true
+        if (!root.panelPainted) overlayDeferFallback.restart()
+    }
+    Timer {
+        id: overlayDeferFallback
+        interval: 200
+        repeat: false
+        onTriggered: if (root.opened && root.placed) root.panelPainted = true
     }
     // A probe that never answers (hyprctl missing, a parse failure) must
     // not leave the panel summoned and unmapped: after this window the
@@ -1010,6 +1023,8 @@ Item {
             root.syncThemeHold(false)
             root.readHyprBorder()
             root.refreshClipboardPreview()
+            root.panelPainted = false
+            overlayDeferFallback.stop()
             root.placed = false
             placementFallback.restart()
             root.moveToPointerScreen(function (pointer, pointerScreen) {
@@ -1019,6 +1034,8 @@ Item {
             })
             return
         }
+        root.panelPainted = false
+        overlayDeferFallback.stop()
         root.placed = false
         placementFallback.stop()
         settingsSurfaces.panelClosed()
@@ -1425,6 +1442,20 @@ Item {
         // therefore never sit under the visible panel; whether a client
         // keeps its internal bottom scroll on resize is its own policy.
         exclusionMode: root.mode === "docked" ? ExclusionMode.Auto : ExclusionMode.Ignore
+
+        // Signals when the keyboard panel has swapped its first visible frame
+        // so settingsLayer can map immediately afterwards without blocking the
+        // keyboard's first frame on the GUI thread.
+        Connections {
+            target: card.Window.window
+            enabled: root.opened && root.placed && !root.panelPainted
+            function onFrameSwapped() {
+                overlayDeferFallback.stop()
+                Qt.callLater(function () {
+                    if (root.opened && root.placed) root.panelPainted = true
+                })
+            }
+        }
 
         // Mirrors the reference `.keyboard-container`: solid panel
         // background, subtle border, and padding equal to the key gap.
@@ -2268,7 +2299,8 @@ Item {
     // the band still receives clicks without a bounding-box over keys.
     PanelWindow {
         id: settingsLayer
-        visible: root.opened && root.placed  // overlay window rides the same gate
+        visible: root.opened && root.placed
+            && (root.panelPainted || settingsSurfaces.overlayOpen)
         screen: panel.screen
         color: "#00000000"
         anchors { top: true; bottom: true; left: true; right: true }
