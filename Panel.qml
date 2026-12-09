@@ -34,6 +34,11 @@ Item {
     // bypassed immediately if an overlay is already requested, and guarded
     // by overlayDeferFallback if a compositor never emits frameSwapped.
     property bool panelPainted: false
+    onPanelPaintedChanged: {
+        if (!root.panelPainted || !root.opened) return
+        root.readHyprBorder()
+        root.refreshClipboardPreview()
+    }
     property bool depsOk: true
 
     // ---- configuration ----
@@ -602,7 +607,7 @@ Item {
     // `opened` — the bar toggle, close(), or the shell itself.
     CursorPolicy {
         id: cursorPolicy
-        targetOpened: root.opened
+        targetOpened: root.opened && root.panelPainted
     }
 
     function open(payloadJson) {  // Omarchy shell-IPC: summon calls this
@@ -1021,19 +1026,29 @@ Item {
             // been taken yet (syncThemeHold; Theme.qml owns the why of
             // here-not-at-load).
             root.syncThemeHold(false)
-            root.readHyprBorder()
-            root.refreshClipboardPreview()
             root.panelPainted = false
             overlayDeferFallback.stop()
             root.placed = false
-            placementFallback.restart()
-            root.moveToPointerScreen(function (pointer, pointerScreen) {
-                if (pointerScreen) panel.screen = pointerScreen
+            // With one output there is nothing to choose between, so skip the
+            // hyprctl cursorpos round-trip; multi-monitor still probes the
+            // pointer's output before mapping (decisions §111).
+            if (Quickshell.screens.length <= 1) {
+                root.pendingScreenAction = null
+                placementFallback.stop()
+                if (Quickshell.screens.length === 1) panel.screen = Quickshell.screens[0]
                 root.applyFloatingPosition()
                 root.showPlaced()
-            })
+            } else {
+                placementFallback.restart()
+                root.moveToPointerScreen(function (pointer, pointerScreen) {
+                    if (pointerScreen) panel.screen = pointerScreen
+                    root.applyFloatingPosition()
+                    root.showPlaced()
+                })
+            }
             return
         }
+        root.pendingScreenAction = null
         root.panelPainted = false
         overlayDeferFallback.stop()
         root.placed = false
@@ -1053,7 +1068,7 @@ Item {
 
     ClipboardHost {
         id: clipboardHost
-        opened: root.opened
+        opened: root.opened && root.panelPainted
         uiLang: root.uiLang
         pasteEnabled: root.pasteEnabled
         pastePacing: keyboard.pastePacing
