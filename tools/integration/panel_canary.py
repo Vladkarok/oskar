@@ -52,7 +52,7 @@ OURS = re.compile(
     r"|Settings\w*|EmojiPage|EmojiCatalog|LanguageControl|HoldColumn"
     r"|LayoutDevices|ModifierReducer|KeyboardSession|ClipboardPaste|Config|HelperReplies"
     r"|TextGlyphs|UiStrings|ShareQueue|SocketWatch|SettleGuard|SeatMotion|Dwell|GapsNudge"
-    r"|InputProfile|SettingsPlacement|Placement|ReadLane|BoundedRead|ChromeChip)\.(qml|js)")
+    r"|InputProfile|SettingsPlacement|Placement|ReadLane|BoundedRead|ChromeChip|OverlayState|CapPress)\.(qml|js)")
 OURS_LINE = re.compile(r"oskar")
 GRANDFATHERED = "Cannot anchor to an item that isn't a parent or sibling"
 FALLBACK = "keycap fallback"
@@ -387,7 +387,7 @@ Item {
                 // hold the settings layer in its overlay-open state from
                 // outside — the same property the custom colour cap sets.
                 panel.openCustomEditor("custom", "")
-                log("overlay-forced")
+                log(panel.customEditorField === "custom" ? "overlay-forced" : "overlay-not-opened")
                 break
             case "clearoverlay":
                 panel.closeCustomEditor()

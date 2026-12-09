@@ -89,7 +89,7 @@ Item {
                 optionRead.running = true
                 if (!optionRead.running && !optionRead.didStart) {
                     drive({ type: "readSpawnFailed", kind: a.kind, seq: a.seq })
-                    return
+                    continue
                 }
             } else if (a.op === "stopRead") {
                 optionRead.running = false
@@ -101,7 +101,7 @@ Item {
                 optionWrite.running = true
                 if (!optionWrite.running && !optionWrite.didStart) {
                     drive({ type: "writeSpawnFailed", seq: a.seq })
-                    return
+                    continue
                 }
             } else if (a.op === "stopWrite") {
                 optionWrite.running = false

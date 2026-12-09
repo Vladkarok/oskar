@@ -395,7 +395,8 @@ lasting rules are §107.
     special dispatch from `Keyboard.qml`; `CursorPolicy.js` absorbs physical
     process-slot queuing and the 10 s watchdog; `PrivateSaves.js` absorbs
     write coalescing, retry-once-unless-newer, stand-off filtering, and the
-    0600 writer script. Colour math in `Config.js` stays put until §120 reverts.
+    0600 writer script. The remaining §121 chip exceptions (language, mode,
+    paste, tone) moved onto `ChromeChip.qml`.
 
 ## Dead ends — do not retry
 

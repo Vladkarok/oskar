@@ -10,7 +10,7 @@ pkgbase = oskar
 	depends = omarchy
 	depends = hyprland
 	depends = quickshell
-	depends = qt6-declarative
+	depends = qt6-declarative>=6.12.1
 	depends = jq
 	depends = wl-clipboard
 	depends = util-linux

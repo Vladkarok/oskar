@@ -380,16 +380,10 @@ Rectangle {
                     border.width: hexInput.activeFocus || editor.invalid
                         ? tokens.focusBorderWidth : tokens.normalBorderWidth
 
-                    TextField {
+                    TextInput {
                         id: hexInput
                         anchors.fill: parent
                         anchors.margins: tokens.space(5)
-                        background: Item {}
-                        padding: 0
-                        leftPadding: 0
-                        rightPadding: 0
-                        topPadding: 0
-                        bottomPadding: 0
                         verticalAlignment: TextInput.AlignVCenter
                         maximumLength: 9
                         color: editor.invalid ? tokens.urgent : tokens.foreground

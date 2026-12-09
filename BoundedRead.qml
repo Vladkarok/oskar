@@ -65,6 +65,7 @@ Item {
                 }
                 proc.running = true
                 if (!proc.running) {
+                    proc.running = false
                     watchdog.stop()
                     var failedRun = action.run
                     Qt.callLater(function () {

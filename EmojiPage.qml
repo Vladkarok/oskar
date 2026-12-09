@@ -512,6 +512,7 @@ Rectangle {
                     id: toneArea
                     text: UiStrings.tr("emoji.chooseTone", emojiRoot.uiLang)
                     hoverShows: emojiRoot.tooltipHoverShows
+                    holdActsOnRelease: false
                     onActivated: function (source) {
                         emojiRoot.pointerSourceObserved(source)
                         emojiRoot.tonePickerOpen = !emojiRoot.tonePickerOpen

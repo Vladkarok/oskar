@@ -38,7 +38,7 @@ license=(MIT)
 # compositor it reads layouts from are hard requirements, as are the
 # clipboard tools the paste chip and every emoji pick's transaction
 # execute, and the library the helper links.
-depends=(omarchy hyprland quickshell qt6-declarative jq wl-clipboard util-linux
+depends=(omarchy hyprland quickshell 'qt6-declarative>=6.12.1' jq wl-clipboard util-linux
   libxkbcommon gcc-libs glibc)
 makedepends=(cargo)
 optdepends=(

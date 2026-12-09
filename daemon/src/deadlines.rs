@@ -186,19 +186,17 @@ impl Deadlines {
     }
 
     /// The read timeout for the next turn: until the earliest wake, or
-    /// `None` to block until the client speaks. The window's wait is
-    /// measured from before the hold is read; the hold's and the idle
-    /// limit's from a `clock` read after it, so a wait for the typing lock
-    /// never extends them.
+    /// `None` to block until the client speaks. Every deadline (handshake,
+    /// hold, idle) is measured from a `clock` read taken after `hold()`, so a
+    /// wait on the typing lock never extends the handshake window or a hold.
     pub(crate) fn read_timeout(
         &self,
         clock: impl Fn() -> Instant,
         hold: impl FnOnce() -> Option<Instant>,
     ) -> Option<Duration> {
-        let before = clock();
-        let handshake = self.handshake_at(before).map(|at| wait_until(at, before));
         let hold = hold();
         let now = clock();
+        let handshake = self.handshake_at(now).map(|at| wait_until(at, now));
         let held = hold.map(|at| wait_until(at, now));
         let idle = self.idle_at(now, hold).map(|at| wait_until(at, now));
         [handshake, held, idle].into_iter().flatten().min()
@@ -546,9 +544,20 @@ mod tests {
             },
         );
         assert_eq!(timeout, Some(Duration::from_secs(5)));
+        // A lock wait during an unnegotiated read_timeout must not extend the
+        // 5 s handshake window past connect + 5 s.
+        let fresh = Deadlines::new(base);
+        let clock = Cell::new(base);
+        let hs_timeout = fresh.read_timeout(
+            || clock.get(),
+            || {
+                clock.set(secs(base, 4));
+                None
+            },
+        );
+        assert_eq!(hs_timeout, Some(Duration::from_secs(1)));
         // The handshake window is judged before the wait, as it always was:
         // only the hold's judgements depend on the lock.
-        let fresh = Deadlines::new(base);
         let clock = Cell::new(ms(base, 4_999));
         let verdict = fresh.enforce(
             Site::BetweenLines,

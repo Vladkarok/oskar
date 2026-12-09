@@ -186,7 +186,11 @@ function toggleEmoji(state) {
     var actions = []
     if (!next.emojiOpen) {
         if (next.customEditorField !== "" || next.hexEditing) {
-            applyEndHexEdit(next, actions)
+            // Do not emit `parkFocus` here: opening the emoji page makes its
+            // search scope the new focus owner on `visible = true`, and a
+            // trailing `parkFocus` would pull focus back onto a settings sink.
+            next.hexEditing = false
+            next.hexEditField = ""
             next.customEditorField = ""
             next.customEditorLabel = ""
         }

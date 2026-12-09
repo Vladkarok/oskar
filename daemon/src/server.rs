@@ -131,7 +131,13 @@ fn handle_client(stream: UnixStream, env: ServerEnv) {
         // The pre-handshake window is absolute: 5 s from connect to a
         // completed `hello`, never renewed per read, so idle connections
         // cannot hold the four slots forever. A hold's deadline still wins when it is sooner.
-        let timeout = deadlines.read_timeout(Instant::now, hold);
+        let timeout = deadlines.read_timeout(Instant::now, || {
+            if version.is_some() {
+                hold()
+            } else {
+                None
+            }
+        });
         if stream.set_read_timeout(timeout).is_err() {
             break;
         }

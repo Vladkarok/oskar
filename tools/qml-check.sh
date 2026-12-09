@@ -35,13 +35,20 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 # Every colour-field text item must keep the §119 bounded-paste guards:
-# StandardKey.Paste routed to the paste chip and middle-click swallowed.
+# StandardKey.Paste routed to the paste chip, middle-click swallowed, and no
+# QtQuick.Controls TextField with an enabled right-click ContextMenu Paste.
 for f in SettingsColorRow.qml SettingsColorEditor.qml; do
   declared=$(grep -cE '^\s*(TextInput|TextField) \{' "$root/$f" || true)
   paste_guard=$(grep -cF 'StandardKey.Paste' "$root/$f" || true)
   middle_guard=$(grep -cF 'Qt.MiddleButton' "$root/$f" || true)
+  textfields=$(grep -cE '^\s*TextField \{' "$root/$f" || true)
+  menu_null=$(grep -cF 'ContextMenu.menu: null' "$root/$f" || true)
   if (( declared == 0 || declared != paste_guard || declared != middle_guard )); then
     echo "qml check failed — $f declares $declared Qt text item(s) but has $paste_guard paste and $middle_guard middle-click guards (decisions §119)" >&2
+    exit 1
+  fi
+  if (( textfields > menu_null )); then
+    echo "qml check failed — $f declares $textfields TextField(s) without 'ContextMenu.menu: null' (decisions §119)" >&2
     exit 1
   fi
 done
