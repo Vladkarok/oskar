@@ -61,6 +61,38 @@ Rectangle {
     // page's centre.
     signal dragSettled()
 
+    // The resolved entries for the grid. Kept outside GridView.model behind a
+    // count-only ListModel below so typing search letters updates visible
+    // delegates in place instead of destroying and recreating every tile.
+    readonly property var gridEntries: emojiRoot.searching
+        ? EmojiGrid.visibleEntries(
+            EmojiGrid.searchEverything(emojiRoot.query,
+                emojiRoot.searchLimit),
+            EmojiGrid.allEntries(), 0)
+        : emojiRoot.activeGroup === "__usage__"
+            ? emojiRoot.usageSections.recent
+            : EmojiGrid.groupEntries(EmojiGrid.allEntries(), emojiRoot.activeGroup)
+    onGridEntriesChanged: syncGridModel()
+
+    ListModel { id: gridModel }
+
+    function syncGridModel() {
+        var target = emojiRoot.gridEntries ? emojiRoot.gridEntries.length : 0
+        var cur = gridModel.count
+        if (cur > target) {
+            gridModel.remove(target, cur - target)
+        } else if (cur < target) {
+            for (var i = cur; i < target; i++) gridModel.append({})
+        }
+        // `positionViewAtBeginning()` scrolls to `originY` (above the
+        // usage header when present); setting `contentY = 0` skips past
+        // the negative-Y header and hides "Most frequent" off-top.
+        grid.positionViewAtBeginning()
+        Qt.callLater(grid.positionViewAtBeginning)
+    }
+
+    Component.onCompleted: syncGridModel()
+
     // The search text the on-screen keys build (Keyboard.searchMode routes
     // them here). Cleared on a fresh open — a stale filter must not greet
     // the next open the way a stale hex draft must not (the card's own
@@ -613,32 +645,16 @@ Rectangle {
             GridView {
                 id: grid
                 anchors.fill: parent
-                // No query: the active group's slice, catalogue order kept.
-                // A query: the catalogue's ranked search across every
-                // group — the tabs name a group, the search names an emoji —
-                // capped at 3x searchLimit raw on the catalogue side, glyphs whole, so
-                // a broad term still fills the viewport with distinct tiles.
-                model: emojiRoot.searching
-                    ? EmojiGrid.visibleEntries(
-                        EmojiGrid.searchEverything(emojiRoot.query,
-                            emojiRoot.searchLimit),
-                        EmojiGrid.allEntries(), 0)
-                    : emojiRoot.activeGroup === "__usage__"
-                        ? emojiRoot.usageSections.recent
-                        : EmojiGrid.groupEntries(EmojiGrid.allEntries(), emojiRoot.activeGroup)
+                // Driven by the count-only ListModel synced to `gridEntries`,
+                // so changing the search query reuses existing tile delegates
+                // in place instead of tearing down and rebuilding the viewport.
+                model: gridModel
                 // The gap lives inside the cell pitch; each delegate gives
                 // the trailing gap back as its own margin.
                 cellWidth: emojiRoot.cellSize + emojiRoot.gridGap
                 cellHeight: emojiRoot.cellSize + emojiRoot.gridGap
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                // `positionViewAtBeginning()` scrolls to `originY` (above the
-                // usage header when present); setting `contentY = 0` skips past
-                // the negative-Y header and hides "Most frequent" off-top.
-                onModelChanged: {
-                    grid.positionViewAtBeginning()
-                    Qt.callLater(grid.positionViewAtBeginning)
-                }
                 ScrollBar.vertical: ScrollBar {
                     policy: grid.contentHeight > grid.height
                         ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
@@ -725,6 +741,7 @@ Rectangle {
                 }
 
                 delegate: Rectangle {
+                    readonly property var entry: emojiRoot.gridEntries[index] || null
                     width: grid.cellWidth - emojiRoot.gridGap
                     height: grid.cellHeight - emojiRoot.gridGap
                     radius: tokens.cornerRadius
@@ -736,7 +753,7 @@ Rectangle {
 
                     Text {
                         anchors.centerIn: parent
-                        text: modelData.emoji
+                        text: entry ? entry.emoji : ""
                         font.pixelSize: Math.max(1, Math.round(emojiRoot.cellSize * 0.55))
                     }
 
@@ -745,15 +762,16 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         Accessible.role: Accessible.Button
-                        Accessible.name: UiStrings.tr("access.insert",
-                            emojiRoot.uiLang, [modelData.name])
+                        Accessible.name: entry ? UiStrings.tr("access.insert",
+                            emojiRoot.uiLang, [entry.name]) : ""
                         // The tile's origin — catalogue tile or usage
                         // history — decides the tone flag, with exactly the
                         // two facts that chose this grid's model:
                         // history repeats its exact stored sequence.
                         onClicked: function (mouse) {
+                            if (!entry) return
                             emojiRoot.pointerSourceObserved(mouse.source)
-                            emojiRoot.emojiChosen(modelData,
+                            emojiRoot.emojiChosen(entry,
                                 EmojiGrid.appliesTone(emojiRoot.searching,
                                     emojiRoot.activeGroup))
                         }
@@ -763,9 +781,9 @@ Rectangle {
                     // is most of what a tile costs.
                     Loader {
                         anchors.fill: parent
-                        active: cellArea.containsMouse
+                        active: cellArea.containsMouse && !!entry
                         sourceComponent: HoverTooltip {
-                            text: modelData.name
+                            text: entry ? entry.name : ""
                             hovered: cellArea.containsMouse
                                 && emojiRoot.tooltipHoverShows
                         }

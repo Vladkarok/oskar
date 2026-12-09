@@ -111,9 +111,10 @@ function buildFamilyBases(entries) {
         // the emoji. First (catalogue) write wins; glyphs pass through
         // unmatched in both directions.
         if (String(entries[i].group) === "Text") continue
-        if (!hasTone(entries[i].emoji)
-                && bases[toneFamilyKey(entries[i].emoji)] === undefined)
-            bases[toneFamilyKey(entries[i].emoji)] = entries[i]
+        if (!hasTone(entries[i].emoji)) {
+            var key = toneFamilyKey(entries[i].emoji)
+            if (bases[key] === undefined) bases[key] = entries[i]
+        }
     }
     return bases
 }
@@ -395,9 +396,21 @@ function usageSections(records, columns) {
     return { frequent: frequent, recent: recent }
 }
 
-function recordsToEntries(records, entries) {
+var emojiIndexFor = null
+var emojiIndexCache = null
+
+function entriesByEmoji(entries) {
+    if (entries === emojiIndexFor) return emojiIndexCache
     var byEmoji = {}
     for (var i = 0; i < entries.length; i++) byEmoji[entries[i].emoji] = entries[i]
+    emojiIndexFor = entries
+    emojiIndexCache = byEmoji
+    return byEmoji
+}
+
+function recordsToEntries(records, entries) {
+    if (!records || records.length === 0) return []
+    var byEmoji = entriesByEmoji(entries)
     var out = []
     for (var j = 0; j < records.length; j++) {
         var entry = byEmoji[records[j].emoji]
