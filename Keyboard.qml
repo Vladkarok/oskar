@@ -875,36 +875,14 @@ Item {
     /// disconnect release has already lifted every claim the connection
     /// held.
     function applyModifierEvent(event, lineSink) {
-        var alwaysLive = event && (event.type === "capsClick"
-            || event.type === "fnClick"
-            || event.type === "release"
-            || event.type === "releaseAll")
-        if (!inputReady && !alwaysLive) return
-        // A paced paste owns the device while it drains: a key
-        // dispatched under its held Ctrl is a
-        // shortcut out the door — Ctrl+Q — and the pacer's own
-        // assumptions check could only see the conflict at its NEXT
-        // tick, after the damage. Any other event aborts the paste
-        // SYNCHRONOUSLY first, so the user's key lands on a
-        // compensated, released world. The abort's own compensating
-        // releaseAll is always-live and cannot re-enter this gate; a
-        // bare release is harmless to let through (the next tick's
-        // lock-set comparison already covers drift).
-        if (pasteChords.pastePacing && !alwaysLive) {
-            pasteChords.abortPacedPaste()
-        }
-        var dropRestore = event.type === "release" && Session.hasDrainAhead(session)
-        // No speculative settle here, deliberately: a release that runs
-        // before the outstanding configure's reply must leave the reducer
-        // state as the release made it, because the reply decides what the
-        // device world became. A `configured` settles the drain (the
-        // changed configure really lifted the holds); a refusal lands in
-        // the err branch, which reads the still-live locked modifiers and
-        // lifts them for real. Settling speculatively here would erase
-        // the lock before the refusal could name it, and the helper's held
-        // set would re-assert the modifier after `mods 0`.
-        var outcome = Modifiers.reduce(modifierState, dropRestore
-            ? { type: "release", dropRestore: true } : event)
+        var plan = CapPress.planModifierEvent(event, {
+            inputReady: root.inputReady,
+            pastePacing: pasteChords.pastePacing,
+            hasDrainAhead: Session.hasDrainAhead(session)
+        })
+        if (plan.skip) return
+        if (plan.abortPaced) pasteChords.abortPacedPaste()
+        var outcome = Modifiers.reduce(modifierState, plan.event)
         modifierState = outcome.state
         for (var i = 0; i < outcome.lines.length; i++) {
             if (lineSink)
@@ -1462,124 +1440,40 @@ Item {
         holdMenu.close()
     }
 
-    /// One menu entry, typed through the same exact-level chord the &123
-    /// glyph caps send (typeCap's exact arm): the position plus
-    /// levelChord's modifiers around it, one press and one release as a
-    /// single click. `exact` spends latched Shift/AltGr without
-    /// letting them choose the level, the configure stamp is taken at the
-    /// pick, and the release lifts everything the press wrapped — the
-    /// reducer owns the whole shape, nothing here re-derives it.
+    function runCapDispatch(actions) {
+        for (var i = 0; i < actions.length; i++) {
+            var a = actions[i]
+            if (a.op === "sound") root.keyPressed()
+            else if (a.op === "searchChar")
+                root.modifierState = Modifiers.reduce(root.modifierState, { type: "searchChar" }).state
+            else if (a.op === "searchInput") root.searchInput(a.action, a.text)
+            else if (a.op === "modifierEvent") applyModifierEvent(a.event)
+            else if (a.op === "dismiss") dismissalAsked()
+            else if (a.op === "toggleEmoji") root.emojiCapActivated()
+            else if (a.op === "togglePage") togglePage()
+            else if (a.op === "rebuildRows") rebuildRowModel()
+        }
+    }
+
     function pickHoldEntry(entry) {
         var cap = holdMenu.cap
         closeHoldMenu()
-        if (!cap || !entry) return
-        // The deep defence is applyModifierEvent's own gate; this guard
-        // keeps the click sound from a pick that could not type, the same
-        // rule the caps' press path keeps.
-        if (!inputReady || searchMode) return
-        root.keyPressed()
-        applyModifierEvent({
-            type: "press",
-            position: cap.xkb,
-            letter: isAlphabeticCap(cap),
-            shift: Layout.levelChord(entry.level).shift,
-            altgr: Layout.levelChord(entry.level).level3,
-            // Levels 3-4 only, so never asked for; carried for parity
-            // with the glyph caps' event shape.
-            level5: Layout.levelChord(entry.level).level5,
-            // <LVL3>, not RALT — the glyph caps' own rule (typeCap): RALT
-            // is ISO_Level3_Shift only on some layouts; <LVL3> is it in
-            // every group of every compiled keymap.
-            level3Position: Layout.levelChord(entry.level).level3 ? "LVL3" : "",
-            exact: true,
+        runCapDispatch(CapPress.resolveHoldEntry(cap, entry, {
+            inputReady: root.inputReady,
+            searchMode: root.searchMode,
+            isAlphabetic: cap ? isAlphabeticCap(cap) : false,
             configureStamp: session.sends
-        })
-        applyModifierEvent({ type: "release" })
+        }))
     }
 
-    // Shift is applied as a real Shift press rather than by picking the shifted
-    // character, because the compositor resolves the position through its own
-    // layout. Which of Caps or Shift is doing the work follows the same rule
-    // the key caps are drawn with, so what is shown is what is typed — the
-    // reducer decides both, from the same `letter` and `caps` facts.
     function typeCap(capData) {
-        // searchMode intercepts before anything the press would dispatch:
-        // the character the cap draws — the same charUnderModifiers the label
-        // pipeline uses — is the query's next character, and the helper
-        // receives nothing (no tap, no down/up, no mods). Space rides this
-        // arm too: its drawn character IS the separator. An empty resolution
-        // (a cap that draws nothing) stays silent.
-        if (root.searchMode) {
-            var searchChar = root.charUnderModifiers(capData)
-            // Truthiness, not !== "": a partially resolved dual cap can hand
-            // back undefined, which a string signal coerces to "" and which
-            // must stay silent like any other cap that draws nothing.
-            if (searchChar) {
-                root.keyPressed()
-                // The query took a key, so its latches are spent exactly
-                // as a typed cap spends them; the reducer emits no line
-                // for this, so the helper still hears nothing.
-                root.modifierState = Modifiers.reduce(root.modifierState,
-                    { type: "searchChar" }).state
-                root.searchInput("char", searchChar)
-            }
-            return
-        }
-        // The ten symbol/digit caps use Shift to pick the digit chord. The
-        // latch already selected the layer, so the reducer receives an exact
-        // chord and temporarily lifts Shift to type the digit's level 1.
-        // `sk` alone: a cap either carries a resolved Shift half or it does
-        // not. The old `|| capData.shiftToken` arm outlived the token caps
-        // that used it, and its guard below could only ever have swallowed a
-        // press in silence.
-        var wantShiftLayer = !!capData.chrShift && shiftActive() && !!capData.xkbShift
-        var position = wantShiftLayer ? capData.xkbShift : capData.xkb
-        if (!position) return
-        var level = wantShiftLayer
-            ? (capData.slvl || 1)
-            : (capData.baseLvl !== undefined ? capData.baseLvl : 1)
-        root.keyPressed()
-        applyModifierEvent({
-            type: "press",
-            position: position,
-            letter: isAlphabeticCap(capData),
-            // A level cap draws one level and has to type that level. Same
-            // treatment as Caps Lock: real modifier presses around the key,
-            // never a character the panel picked for itself — Shift for
-            // level 2, AltGr (with Shift) for the curated page's levels 3
-            // and 4. The reducer decides how those presses
-            // wrap around the key and what a lock does to them. Curated
-            // caps are `exact`: a latched Shift or AltGr is never APPLIED
-            // by one — the chord is the level's, not the latch's — but it
-            // is always CONSUMED by one — any non-modifier key spends
-            // its latches. Pair caps wrap AltGr intrinsically and apply
-            // a latched or locked Shift; they are not exact. The symbol/digit
-            // caps on &123 are exact too: the latch already chose the layer.
-            shift: Layout.levelChord(level).shift,
-            altgr: Layout.levelChord(level).level3,
-            // Levels five to eight are the reserved block's own:
-            // <LVL5> opens them and Shift and <LVL3> choose among the
-            // four, so a glyph resolved up there presses one more real
-            // modifier than one resolved below and nothing else changes.
-            level5: Layout.levelChord(level).level5,
-            // Which key carries AltGr for THIS chord. A glyph cap resolved at
-            // level 3 or 4 needs ISO_Level3_Shift, and RALT is
-            // only that on some layouts — `us` makes it Alt_R, which is the
-            // layout dependence the reserved block exists to remove. <LVL3>
-            // is ISO_Level3_Shift in every group of every compiled keymap.
-            // A dual glyph cap resolves its two halves independently, so the
-            // half being typed is what decides — the base can sit at level 1
-            // of one position while the Shift glyph sits at level 3 of
-            // another.
-            level3Position: (wantShiftLayer ? capData.shiftLevel3 : capData.level3) === true
-                ? "LVL3" : "",
-            exact: capData.exact === true || capData.baseLvl !== undefined,
-            // Where this chord sits in the configure-send sequence. A
-            // configure queued after it drains at the helper ahead of the
-            // chord's release, and the stamp is how the reply and the
-            // release each tell that apart — see the queue above.
+        runCapDispatch(CapPress.resolveTypeCap(capData, {
+            searchMode: root.searchMode,
+            searchChar: root.searchMode ? root.charUnderModifiers(capData) : "",
+            shiftActive: shiftActive(),
+            isAlphabetic: isAlphabeticCap(capData),
             configureStamp: session.sends
-        })
+        }))
     }
 
     /// The release half of every cap that types. The key stayed down for as
@@ -1590,65 +1484,10 @@ Item {
     }
 
     function triggerSpecial(capData, doubleClick) {
-        switch (capData.key) {
-        case "close": dismissalAsked(); return
-        // The ☺ cap toggles the panel's own emoji page: open on
-        // press, dismiss on a second press. No PATH probe stands in the
-        // way — the page is ours and the only picker there is.
-        case "emoji":
-            root.emojiCapActivated()
-            return
-        // Not a keystroke, so no click sound, for the same reason close is
-        // silent: nothing was typed.
-        case "page": togglePage(); return
-        case "fn":
-            applyModifierEvent({ type: "fnClick" })
-            rebuildRowModel()
-            return
-        case "caps":
-            root.keyPressed()
-            applyModifierEvent({ type: "capsClick" })
-            return
-        }
-        if (Modifiers.isModifier(capData.key)) {
-            // One click per physical press, and a lock is two presses, not
-            // three: `doubleClick` arrives on top of the second press's own
-            // click (issue 17) and would otherwise sound a third time.
-            if (!doubleClick) root.keyPressed()
-            applyModifierEvent({
-                type: doubleClick ? "doubleClick" : "click",
-                modifier: capData.key
-            })
-            return
-        }
-        // searchMode, for the caps that reach this far: BackSpace deletes,
-        // the Esc cap closes the page through the panel, and every other
-        // positional cap — Enter, Tab, the arrows — does nothing at all:
-        // no query change, and no dispatch, so the focused client receives
-        // nothing. The fixed cases and the modifiers above this line kept
-        // their own paths (close and ☺ toggle the panel's surfaces, page
-        // and fn and caps change only what the keys show or hold), which is
-        // what lets the next letters come from a freshly switched group.
-        if (root.searchMode) {
-            if (capData.key === "BackSpace") {
-                root.keyPressed()
-                // A non-modifier key: it spends the latches as a character
-                // does, and the helper hears nothing.
-                root.modifierState = Modifiers.reduce(root.modifierState,
-                    { type: "searchChar" }).state
-                root.searchInput("backspace", "")
-            } else if (capData.key === "Escape") {
-                root.searchInput("escape", "")
-            }
-            return
-        }
-        var position = Layout.positionForKeysym(capData.key)
-        if (!position) return
-        root.keyPressed()
-        applyModifierEvent({
-            type: "press", position: position,
+        runCapDispatch(CapPress.resolveSpecial(capData, doubleClick, {
+            searchMode: root.searchMode,
             configureStamp: session.sends
-        })
+        }))
     }
 
     /// Caps has exactly "off" and "on"; the real modifiers have "idle",
@@ -1755,40 +1594,9 @@ Item {
                             property bool locked: modState === "locked"
                             property bool toggleOn: modState === "on"
                             property bool stacked: root.isStackedPair(capData)
-                            // Whether this cap types, which is the same test
-                            // `onPressed` makes: a character, or a keysym with
-                            // a position behind it. The modifiers and the
-                            // command caps are neither. Caps acts on press;
-                            // the remaining commands act on click.
-                            property bool types: !capData.key
-                                || !!Layout.positionForKeysym(capData.key)
-                            // Whether the cap produces input at all: typing,
-                            // or a modifier latch (its click sends real down/
-                            // up lines). Caps and Fn are semantic panel
-                            // controls, page, emoji and Close are commands
-                            // — none of them reach the protocol, so all stay
-                            // live while the helper is not ready.
-                            //
-                            // `inputGated` is the one named arm for that gate,
-                            // used identically at press and release: a gated
-                            // cap draws and answers disabled, in the language
-                            // switch's idle shades, and its press path never
-                            // starts — so it emits no keyPressed and no click
-                            // sound plays for a key that goes nowhere. The
-                            // deep defence stays in applyModifierEvent, which
-                            // still refuses protocol-bearing events.
-                            //
-                            // `unavailable` is the other arm of the same
-                            // treatment: a level cap whose
-                            // position resolved to nothing in the active
-                            // keymap — a valid partial keymap's hole — must
-                            // never sit there blank and clickable. It draws
-                            // dim like a gated cap, refuses the press, and
-                            // emits nothing. Fixed-label caps and spacers
-                            // are never marked unavailable: their labels are
-                            // the panel's own.
-                            property bool producesInput: types
-                                || Modifiers.isModifier(capData.key)
+                            // Single-source cap classification from `CapPress.js`.
+                            property bool types: CapPress.liftsOnRelease(capData)
+                            property bool producesInput: CapPress.producesInput(capData)
                             property bool unavailable: capData.unavailable === true
                             property bool inputGated: !root.inputReady
                                 && producesInput
@@ -2277,14 +2085,8 @@ Item {
                                 // sits on does not rebuild — so both act on
                                 // the way down, one press per press.
                                 onClicked: {
-                                    if (!capData.key) return
-                                    if (Layout.positionForKeysym(capData.key)) return
-                                    if (Modifiers.isModifier(capData.key)) return
-                                    if (capData.key === "caps") return
-                                    if (capData.key === "fn") return
-                                    if (capData.key === "page") return
-                                    if (capData.key === "emoji") return
-                                    root.triggerSpecial(capData, false)
+                                    if (CapPress.actsOnClick(capData))
+                                        root.triggerSpecial(capData, false)
                                 }
 
                                 onDoubleClicked: (mouse) => {

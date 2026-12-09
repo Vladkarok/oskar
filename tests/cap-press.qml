@@ -545,6 +545,111 @@ QtObject {
             T.equal(CapPress.holdPending(rest.state), true)
         })
 
+        // ---- press-to-chord dispatch & single-source classification ----
+
+        T.test("actsOnClick agrees with keyActsOnPress across all cap kinds", function () {
+            T.equal(CapPress.actsOnClick({ key: "close" }), true)
+            for (var k in { page: 1, emoji: 1, fn: 1, caps: 1, shift: 1, BackSpace: 1 })
+                T.equal(CapPress.actsOnClick({ key: k }), false, k)
+            T.equal(CapPress.actsOnClick({ xkb: "AD01" }), false)
+        })
+
+        T.test("resolveTypeCap handles searchMode interception and dual &123 Shift-Layer chords", function () {
+            var sr = CapPress.resolveTypeCap(letterCap(), {
+                searchMode: true, searchChar: "Q", shiftActive: true,
+                isAlphabetic: true, configureStamp: 3
+            })
+            T.deepEqual(sr, [
+                { op: "sound" },
+                { op: "searchChar" },
+                { op: "searchInput", action: "char", text: "Q" }
+            ])
+            T.deepEqual(CapPress.resolveTypeCap(letterCap(), { searchMode: true, searchChar: "" }), [])
+
+            var dual = {
+                xkb: "AE01", baseLvl: 5, level3: false,
+                xkbShift: "AE02", chrShift: "1", slvl: 7, shiftLevel3: true
+            }
+            var baseAct = CapPress.resolveTypeCap(dual, {
+                searchMode: false, shiftActive: false, isAlphabetic: false, configureStamp: 4
+            })
+            T.equal(baseAct[1].event.position, "AE01")
+            T.equal(baseAct[1].event.level5, true)
+            T.equal(baseAct[1].event.level3Position, "")
+            T.equal(baseAct[1].event.exact, true)
+
+            var shiftAct = CapPress.resolveTypeCap(dual, {
+                searchMode: false, shiftActive: true, isAlphabetic: false, configureStamp: 4
+            })
+            T.equal(shiftAct[1].event.position, "AE02")
+            T.equal(shiftAct[1].event.level5, true)
+            T.equal(shiftAct[1].event.altgr, true)
+            T.equal(shiftAct[1].event.level3Position, "LVL3")
+            T.equal(shiftAct[1].event.exact, true)
+        })
+
+        T.test("resolveHoldEntry builds exact press+release with LVL3 and guards readiness/search", function () {
+            T.deepEqual(CapPress.resolveHoldEntry(columnCap(), { level: 3 }, {
+                inputReady: false, searchMode: false, isAlphabetic: true, configureStamp: 2
+            }), [])
+            T.deepEqual(CapPress.resolveHoldEntry(columnCap(), { level: 3 }, {
+                inputReady: true, searchMode: true, isAlphabetic: true, configureStamp: 2
+            }), [])
+            var act = CapPress.resolveHoldEntry(columnCap(), { level: 4 }, {
+                inputReady: true, searchMode: false, isAlphabetic: true, configureStamp: 2
+            })
+            T.deepEqual(act.map(function (a) { return a.op }), ["sound", "modifierEvent", "modifierEvent"])
+            T.equal(act[1].event.position, columnCap().xkb)
+            T.equal(act[1].event.shift, true)
+            T.equal(act[1].event.altgr, true)
+            T.equal(act[1].event.level3Position, "LVL3")
+            T.equal(act[1].event.exact, true)
+            T.equal(act[2].event.type, "release")
+        })
+
+        T.test("resolveSpecial covers command caps, modifier double-click sound dedupe, and searchMode keys", function () {
+            T.deepEqual(CapPress.resolveSpecial({ key: "close" }, false, { searchMode: false }),
+                [{ op: "dismiss" }])
+            T.deepEqual(CapPress.resolveSpecial({ key: "emoji" }, false, { searchMode: false }),
+                [{ op: "toggleEmoji" }])
+            T.deepEqual(CapPress.resolveSpecial({ key: "page" }, false, { searchMode: false }),
+                [{ op: "togglePage" }])
+            T.deepEqual(CapPress.resolveSpecial({ key: "fn" }, false, { searchMode: false }),
+                [{ op: "modifierEvent", event: { type: "fnClick" } }, { op: "rebuildRows" }])
+            T.deepEqual(CapPress.resolveSpecial({ key: "caps" }, false, { searchMode: false }),
+                [{ op: "sound" }, { op: "modifierEvent", event: { type: "capsClick" } }])
+            T.deepEqual(CapPress.resolveSpecial({ key: "shift" }, false, { searchMode: false }),
+                [{ op: "sound" }, { op: "modifierEvent", event: { type: "click", modifier: "shift" } }])
+            T.deepEqual(CapPress.resolveSpecial({ key: "shift" }, true, { searchMode: false }),
+                [{ op: "modifierEvent", event: { type: "doubleClick", modifier: "shift" } }])
+            T.deepEqual(CapPress.resolveSpecial({ key: "BackSpace" }, false, { searchMode: true }),
+                [{ op: "sound" }, { op: "searchChar" }, { op: "searchInput", action: "backspace", text: "" }])
+            T.deepEqual(CapPress.resolveSpecial({ key: "Escape" }, false, { searchMode: true }),
+                [{ op: "searchInput", action: "escape", text: "" }])
+            T.deepEqual(CapPress.resolveSpecial({ key: "Return" }, false, { searchMode: true }), [])
+        })
+
+        T.test("planModifierEvent enforces readiness, synchronous pastePacing abort, and dropRestore", function () {
+            T.equal(CapPress.planModifierEvent({ type: "press" }, {
+                inputReady: false, pastePacing: false, hasDrainAhead: false
+            }).skip, true)
+            T.equal(CapPress.planModifierEvent({ type: "capsClick" }, {
+                inputReady: false, pastePacing: true, hasDrainAhead: false
+            }).skip, false)
+            T.equal(CapPress.planModifierEvent({ type: "capsClick" }, {
+                inputReady: false, pastePacing: true, hasDrainAhead: false
+            }).abortPaced, false)
+            var pressUnderPaste = CapPress.planModifierEvent({ type: "press", position: "AD01" }, {
+                inputReady: true, pastePacing: true, hasDrainAhead: false
+            })
+            T.equal(pressUnderPaste.skip, false)
+            T.equal(pressUnderPaste.abortPaced, true)
+            var releaseUnderDrain = CapPress.planModifierEvent({ type: "release" }, {
+                inputReady: true, pastePacing: false, hasDrainAhead: true
+            })
+            T.deepEqual(releaseUnderDrain.event, { type: "release", dropRestore: true })
+        })
+
         Qt.exit(T.report("cap-press"))
     }
 }

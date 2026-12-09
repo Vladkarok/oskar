@@ -100,13 +100,18 @@ function liftsOnRelease(cap) {
     return !cap.key || !!Layout.positionForKeysym(cap.key)
 }
 
-// The `key` caps that act on the way down; the rest (close) act on click,
-// which the delegate keeps.
+// The `key` caps that act on the way down; the rest (`close`) act on click,
+// which the delegate checks through `actsOnClick`. Command caps come from
+// `Dwell.COMMAND_CAPS` so the two modules share one list.
 function keyActsOnPress(key) {
     return !!Layout.positionForKeysym(key)
         || Modifiers.isModifier(key)
-        || key === "caps" || key === "fn"
-        || key === "page" || key === "emoji"
+        || (Dwell.COMMAND_CAPS[key] === true && key !== "close")
+}
+
+/// Whether a cap acts on `clicked` rather than on `pressed` (`close`).
+function actsOnClick(cap) {
+    return !!(cap && cap.key && !keyActsOnPress(cap.key))
 }
 
 function withState(state, hold, rest) {
@@ -415,4 +420,145 @@ function invalidate(state, reason) {
 /// Whether a deferred press is waiting for its release or threshold.
 function holdPending(state) {
     return !!(state && state.hold)
+}
+
+// ---- Press-to-chord & special-cap dispatch ----
+
+/// Decide whether a modifier-reducer event passes the readiness gate, aborts
+/// an active Wine paste pacer synchronously, or carries `dropRestore` for an
+/// outstanding configure drain.
+function planModifierEvent(event, ctx) {
+    var alwaysLive = !!(event && (event.type === "capsClick"
+        || event.type === "fnClick"
+        || event.type === "release"
+        || event.type === "releaseAll"))
+    if (!ctx.inputReady && !alwaysLive)
+        return { skip: true, abortPaced: false, event: null }
+    var abortPaced = !!(ctx.pastePacing && !alwaysLive)
+    var effective = (event.type === "release" && ctx.hasDrainAhead)
+        ? { type: "release", dropRestore: true }
+        : event
+    return { skip: false, abortPaced: abortPaced, event: effective }
+}
+
+/// Translate one character or glyph cap press into ordered actions for
+/// Keyboard.qml (`sound`, `searchChar`, `searchInput`, `modifierEvent`).
+function resolveTypeCap(capData, ctx) {
+    if (!capData) return []
+    if (ctx.searchMode) {
+        if (!ctx.searchChar) return []
+        return [
+            { op: "sound" },
+            { op: "searchChar" },
+            { op: "searchInput", action: "char", text: ctx.searchChar }
+        ]
+    }
+    var wantShiftLayer = !!capData.chrShift && !!ctx.shiftActive && !!capData.xkbShift
+    var position = wantShiftLayer ? capData.xkbShift : capData.xkb
+    if (!position) return []
+    var level = wantShiftLayer
+        ? (capData.slvl || 1)
+        : (capData.baseLvl !== undefined ? capData.baseLvl : 1)
+    var chord = Layout.levelChord(level)
+    var level3Position = (wantShiftLayer ? capData.shiftLevel3 : capData.level3) === true
+        ? "LVL3" : ""
+    return [
+        { op: "sound" },
+        {
+            op: "modifierEvent",
+            event: {
+                type: "press",
+                position: position,
+                letter: !!ctx.isAlphabetic,
+                shift: chord.shift,
+                altgr: chord.level3,
+                level5: chord.level5,
+                level3Position: level3Position,
+                exact: capData.exact === true || capData.baseLvl !== undefined,
+                configureStamp: ctx.configureStamp
+            }
+        }
+    ]
+}
+
+/// Translate one hold-column menu entry pick into an exact-level press+release.
+function resolveHoldEntry(cap, entry, ctx) {
+    if (!cap || !entry || !ctx.inputReady || ctx.searchMode) return []
+    var chord = Layout.levelChord(entry.level)
+    return [
+        { op: "sound" },
+        {
+            op: "modifierEvent",
+            event: {
+                type: "press",
+                position: cap.xkb,
+                letter: !!ctx.isAlphabetic,
+                shift: chord.shift,
+                altgr: chord.level3,
+                level5: chord.level5,
+                level3Position: chord.level3 ? "LVL3" : "",
+                exact: true,
+                configureStamp: ctx.configureStamp
+            }
+        },
+        { op: "modifierEvent", event: { type: "release" } }
+    ]
+}
+
+/// Translate a non-character `key` cap (command, semantic toggle, modifier,
+/// or keysym) into ordered actions for Keyboard.qml.
+function resolveSpecial(capData, doubleClick, ctx) {
+    if (!capData || !capData.key) return []
+    switch (capData.key) {
+    case "close": return [{ op: "dismiss" }]
+    case "emoji": return [{ op: "toggleEmoji" }]
+    case "page": return [{ op: "togglePage" }]
+    case "fn":
+        return [
+            { op: "modifierEvent", event: { type: "fnClick" } },
+            { op: "rebuildRows" }
+        ]
+    case "caps":
+        return [
+            { op: "sound" },
+            { op: "modifierEvent", event: { type: "capsClick" } }
+        ]
+    }
+    if (Modifiers.isModifier(capData.key)) {
+        var actions = []
+        if (!doubleClick) actions.push({ op: "sound" })
+        actions.push({
+            op: "modifierEvent",
+            event: {
+                type: doubleClick ? "doubleClick" : "click",
+                modifier: capData.key
+            }
+        })
+        return actions
+    }
+    if (ctx.searchMode) {
+        if (capData.key === "BackSpace") {
+            return [
+                { op: "sound" },
+                { op: "searchChar" },
+                { op: "searchInput", action: "backspace", text: "" }
+            ]
+        }
+        if (capData.key === "Escape")
+            return [{ op: "searchInput", action: "escape", text: "" }]
+        return []
+    }
+    var position = Layout.positionForKeysym(capData.key)
+    if (!position) return []
+    return [
+        { op: "sound" },
+        {
+            op: "modifierEvent",
+            event: {
+                type: "press",
+                position: position,
+                configureStamp: ctx.configureStamp
+            }
+        }
+    ]
 }
