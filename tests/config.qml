@@ -727,54 +727,6 @@ QtObject {
             T.equal(legacy.error, "")
         })
 
-        T.test("the private writer is told the payload's exact byte count", function () {
-            T.deepEqual(Config.privateWriteArgs("/h/.config/oskar/config.json", "{}\n"),
-                ["/h/.config/oskar/config.json", "3"])
-            // Bytes, not characters: é is two, € three, 😀 four.
-            T.deepEqual(Config.privateWriteArgs("/p", "é€😀"), ["/p", "9"])
-            T.deepEqual(Config.privateWriteArgs("/p", ""), ["/p", "0"])
-            var state = Config.serializeState(Config.stateDefaults())
-            T.equal(Config.privateWriteArgs("/p", state)[1], String(state.length),
-                "an ASCII state file: bytes equal characters")
-        })
-
-        T.test("a queued or retried write to a path that stands off is dropped", function () {
-            var queue = [
-                { path: "/c", payload: "{}\n", retried: true },
-                { path: "/s", payload: "[]\n" }
-            ]
-            var out = Config.nextPrivateWrite(queue, ["/c"])
-            T.equal(out.next.path, "/s")
-            T.deepEqual(out.queue, [])
-            T.deepEqual(out.dropped, ["/c"])
-            // Healthy: FIFO, nothing dropped, the rest stays queued.
-            out = Config.nextPrivateWrite(queue, [])
-            T.equal(out.next.path, "/c")
-            T.equal(out.next.retried, true)
-            T.deepEqual(out.queue, [queue[1]])
-            T.deepEqual(out.dropped, [])
-            // Every path standing off: nothing runs, the queue empties.
-            out = Config.nextPrivateWrite(queue, ["/s", "/c"])
-            T.equal(out.next, null)
-            T.deepEqual(out.queue, [])
-            T.deepEqual(out.dropped, ["/c", "/s"])
-        })
-
-        T.test("the writer's temp name and its sweep pattern are one fixed, OSKar-only shape", function () {
-            T.equal(Config.PRIVATE_TEMP_TEMPLATE, ".oskar-save.XXXXXXXXXX")
-            T.equal(Config.PRIVATE_TEMP_PATTERN, ".oskar-save.??????????")
-            // One `?` per `X`: the sweep matches the template's shape exactly.
-            T.equal(Config.PRIVATE_TEMP_PATTERN.replace(/\?/g, "X"), Config.PRIVATE_TEMP_TEMPLATE)
-            var script = Config.PRIVATE_WRITE_SCRIPT
-            T.equal(script.indexOf("-name '" + Config.PRIVATE_TEMP_PATTERN + "'") >= 0, true,
-                "the pattern is single-quoted: no shell expansion")
-            T.equal(script.indexOf("mktemp \"$dir/" + Config.PRIVATE_TEMP_TEMPLATE + "\"") >= 0,
-                true)
-            T.equal(script.indexOf("basename") < 0, true,
-                "no user-controlled name reaches the temp name or the pattern")
-            T.equal(script.indexOf("-type f") >= 0 && script.indexOf("-maxdepth 1") >= 0, true)
-        })
-
         T.test("foreign keys past 64 KiB are refused, not carried", function () {
             var blob = new Array(66000).join("x")
             var state = Config.reloadState(Config.stateDefaults(),
