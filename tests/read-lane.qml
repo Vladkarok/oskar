@@ -171,10 +171,12 @@ QtObject {
             var failed = ReadLane.spawnFailed(s, s.run)
             T.deepEqual(failed.actions, [{ op: "answer", tag: "snap-1", exitCode: -1, text: "" }])
             T.equal(ReadLane.busy(failed.state, false), false)
-            // Stale or already-retiring runs ignore spawnFailed.
+            // Stale runs ignore spawnFailed; a retiring run settles cleanly so the lane cannot wedge.
             T.deepEqual(ReadLane.spawnFailed(failed.state, s.run).actions, [])
             var retiring = ReadLane.retire(running("snap-2"), true).state
-            T.deepEqual(ReadLane.spawnFailed(retiring, retiring.run).actions, [])
+            var retiredFail = ReadLane.spawnFailed(retiring, retiring.run)
+            T.deepEqual(retiredFail.actions, [{ op: "retired" }])
+            T.equal(ReadLane.busy(retiredFail.state, false), false)
         })
 
         Qt.exit(T.report("read lane"))

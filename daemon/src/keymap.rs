@@ -183,7 +183,7 @@ pub(crate) struct InstalledKeymap {
     /// evdev code -> modifier bit per group, for the codes the keymap calls
     /// modifiers. A position may carry different bits in different groups —
     /// RALT is Alt_R in us and ISO_Level3_Shift in ua — so the active group
-    /// picks the entry (see `Shared::modifier_mask`).
+    /// picks the entry (see `TypingCore` / `Inner::modifier_mask`).
     pub(crate) modifier_masks: std::collections::HashMap<u32, Vec<u32>>,
     /// Pre-resolved keycap-facts records, one `GroupCaps` per group (see
     /// `keycap_facts`), so a `caps` request compiles nothing.
@@ -920,7 +920,7 @@ fn parse_keycodes(keymap: &str) -> std::collections::HashMap<String, u32> {
 ///
 /// The probe runs once per group: a position's modifier meaning depends on
 /// the group it resolves in. Under `us,ua` without an `lv3:` option, RALT is
-/// Alt_R (Mod1) in us and ISO_Level3_Shift (Mod5) in ua. `Shared::modifier_mask`
+/// Alt_R (Mod1) in us and ISO_Level3_Shift (Mod5) in ua. `Inner::modifier_mask`
 /// picks the entry for the group the device is typing in.
 fn modifier_masks(
     compiled: &xkbcommon::xkb::Keymap,

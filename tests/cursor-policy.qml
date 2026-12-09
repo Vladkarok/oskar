@@ -580,9 +580,11 @@ QtObject {
                 type: "readStream", kind: "probe", seq: o[0].seq, text: "{\"int\": 1}"
             })
             var wStart = w.filter(function (a) { return a.op === "startWrite" })[0]
-            Machine.hostStep(h2, { type: "writeSpawnFailed", seq: wStart.seq })
+            var wf = Machine.hostStep(h2, { type: "writeSpawnFailed", seq: wStart.seq })
             T.equal(h2.writePending, false)
             T.equal(h2.policy.overrideLive, false)
+            // Read slot is still busy (optionRead has not exited yet), so the watchdog must stay armed.
+            T.equal(ops(wf).indexOf("armWatchdog") >= 0, true)
         })
 
         T.test("host: watchdog handles never-started, current hung read, retired hung read, and hung write", function () {

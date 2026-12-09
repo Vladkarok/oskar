@@ -42,17 +42,21 @@ QtObject {
     signal pasteRequested()
 
     function step(outcome) {
-        surfaces.overlay = outcome.state
         var actions = outcome.actions || []
+        // Snapshot the editor's "old" colour BEFORE committing the state
+        // transition so `SettingsColorEditor.onVisibleChanged` reads the real
+        // colour instead of `"transparent"` or the previous field's colour.
+        for (var p = 0; p < actions.length; p++) {
+            if (actions[p].op === "snapshotEditorColor" && surfaces.settings)
+                surfaces.customEditorOldColor = surfaces.settings.effectiveColor(actions[p].field)
+        }
+        surfaces.overlay = outcome.state
         for (var i = 0; i < actions.length; i++) {
             var a = actions[i]
             if (a.op === "hexEditBeginning") {
                 surfaces.hexEditBeginning()
             } else if (a.op === "parkFocus") {
                 surfaces.focusParkRequested(a.inEditor)
-            } else if (a.op === "snapshotEditorColor") {
-                if (surfaces.settings)
-                    surfaces.customEditorOldColor = surfaces.settings.effectiveColor(a.field)
             } else if (a.op === "armFocusPrime") {
                 surfaces.armFocusPrimeRequested()
             } else if (a.op === "stopFocusPrime") {
@@ -70,10 +74,16 @@ QtObject {
     function beginHexEdit(field) { step(OverlayState.beginHexEdit(overlay, field)) }
     function endHexEdit() { step(OverlayState.endHexEdit(overlay)) }
     function openCustomEditor(field, label) {
-        step(OverlayState.openCustomEditor(
-            overlay, field, label, !!(surfaces.settings && surfaces.settings.healthy)))
+        var healthy = !!(surfaces.settings && surfaces.settings.healthy)
+        // Switching to a different colour field commits the close transition
+        // first so `SettingsColorEditor.visible` cycles `true -> false -> true`
+        // and drops any dirty draft from the previous field.
+        if (healthy && OverlayState.needsCloseBeforeOpen(overlay, field))
+            step(OverlayState.closeCustomEditor(overlay))
+        step(OverlayState.openCustomEditor(overlay, field, label, healthy))
     }
     function closeCustomEditor() { step(OverlayState.closeCustomEditor(overlay)) }
+    function openPopover() { step(OverlayState.openPopover(overlay)) }
     function closePopover() { step(OverlayState.closePopover(overlay)) }
     function toggleGear() { step(OverlayState.toggleGear(overlay)) }
     function toggleEmoji() { step(OverlayState.toggleEmoji(overlay)) }

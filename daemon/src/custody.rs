@@ -250,7 +250,7 @@ impl Drop for KbFileGateGuard<'_> {
 /// The custody of the compositor's `kb_file`: the helper's own files and
 /// what the compositor was last seen to hold.
 ///
-/// Lock order: the typing lock (`Shared`), then `seen`, never the reverse.
+/// Lock order: the typing lock (`TypingCore`), then `seen`, never the reverse.
 /// `seen` guards only the last-seen value and is held for one assignment or
 /// one clone — never across a filesystem call or a compositor request — so
 /// nothing that waits on it can be held up by a stuck mount or a silent

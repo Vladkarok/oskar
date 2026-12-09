@@ -122,15 +122,10 @@ function timedOut(state, run) {
 }
 
 // Synchronous spawn refusal (`proc.running` stayed false right after setting
-// `running = true`): no exit signal will arrive, so settle the live run as
-// exit -1 and free the lane immediately.
+// `running = true`): no exit signal will arrive, so settle the live run the
+// same way `exited` does (including redrive/retired when already retiring).
 function spawnFailed(state, run) {
-    if (!state.live || state.retiring || run !== state.run)
-        return { state: state, actions: [] }
-    var idle = withFields(state, { live: false, started: false, retiring: false,
-        tag: undefined, queued: null })
-    return { state: idle,
-        actions: [{ op: "answer", tag: state.tag, exitCode: -1, text: "" }] }
+    return exited(state, run, -1, "")
 }
 
 // The R2 pipelines run as `setsid bash -c "..."`, so the direct child is a

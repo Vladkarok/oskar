@@ -180,6 +180,8 @@ Item {
     readonly property bool hexEditing: settingsSurfaces.hexEditing
     readonly property string hexEditField: settingsSurfaces.hexEditField
     readonly property string customEditorField: settingsSurfaces.customEditorField
+    function openCustomEditor(field, label) { settingsSurfaces.openCustomEditor(field, label) }
+    function closeCustomEditor() { settingsSurfaces.closeCustomEditor() }
     readonly property bool emojiOpen: settingsSurfaces.emojiOpen
     readonly property bool emojiSearchActive: settingsSurfaces.emojiSearchActive
     readonly property var emojiUsage: geometryState.emojiUsage || []

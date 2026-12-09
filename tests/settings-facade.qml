@@ -281,6 +281,42 @@ QtObject {
             T.equal(suite.events.indexOf("langMenu:close") >= 0, true)
         })
 
+        T.test("custom colour editor snapshots oldColor before notifying open and cycles through empty when switching fields", function () {
+            suite.reset({})
+            f.keyBackground = "#112233"
+            f.panelBackground = "#445566"
+            var seen = []
+            var spy = function () {
+                seen.push({
+                    field: u.customEditorField,
+                    oldColor: Config.toHex(u.customEditorOldColor)
+                })
+            }
+            u.customEditorFieldChanged.connect(spy)
+            try {
+                u.openCustomEditor("keyBackground", "Key")
+                T.deepEqual(seen, [{ field: "keyBackground", oldColor: "#112233" }],
+                    "oldColor must already be snapshotted when customEditorField opens")
+
+                seen = []
+                u.openCustomEditor("panelBackground", "Panel")
+                T.deepEqual(seen, [
+                    { field: "", oldColor: "#112233" },
+                    { field: "panelBackground", oldColor: "#445566" }
+                ], "switching fields must cycle through closed first, then snapshot the new field")
+            } finally {
+                u.customEditorFieldChanged.disconnect(spy)
+            }
+
+            // openPopover closes emoji and opens popover.
+            u.closeCustomEditor()
+            u.toggleEmoji()
+            T.equal(u.emojiOpen, true)
+            u.openPopover()
+            T.equal(u.emojiOpen, false)
+            T.equal(u.popoverOpen, true)
+        })
+
         Qt.exit(T.report("settings-facade"))
     }
 }

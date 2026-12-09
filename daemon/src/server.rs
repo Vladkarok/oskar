@@ -194,15 +194,13 @@ fn handle_client(stream: UnixStream, env: ServerEnv) {
                 poisoned = true;
                 break;
             };
+            let mut next_version = version;
             let reply = match parse_wire(&line_str, version) {
                 WireLine::Empty => "err empty".to_string(),
                 WireLine::Hello(hello) => {
                     let ready = env.typing.is_ready();
                     let (reply, negotiated) = negotiate(version, hello, ready);
-                    version = negotiated;
-                    if version.is_some() {
-                        deadlines.negotiated();
-                    }
+                    next_version = negotiated;
                     reply
                 }
                 WireLine::NeedsHello => "err hello first".to_string(),
@@ -248,9 +246,18 @@ fn handle_client(stream: UnixStream, env: ServerEnv) {
                 WireLine::Typing(command) => env.typing.apply(&env.custody, command, conn_id),
                 WireLine::Unknown => "err unknown command".to_string(),
             };
+            // Write the hello reply under the pre-negotiation handshake bound
+            // before flipping `deadlines.negotiated()`, so a stalled or late
+            // hello cannot stretch past `HANDSHAKE_WINDOW`.
             if !out.write_line(&reply, deadlines.reply_bound(Instant::now())) {
                 write_dead = true;
                 break;
+            }
+            if next_version != version {
+                version = next_version;
+                if version.is_some() {
+                    deadlines.negotiated();
+                }
             }
         }
         if poisoned || write_dead {

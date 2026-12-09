@@ -487,6 +487,12 @@ function deliverWriteAnswer(host, seq, ok, out) {
         runLogicalActions(host, writeResult(host.policy, seq, ok), out)
 }
 
+function hasAction(actions, op) {
+    for (var i = 0; i < actions.length; i++)
+        if (actions[i].op === op) return true
+    return false
+}
+
 function hostStep(host, event) {
     var out = []
     if (!event) return out
@@ -521,6 +527,8 @@ function hostStep(host, event) {
         host.readPending = false
         deliverReadAnswer(host, event.kind, event.seq, null, out)
         flushHostQueue(host, out)
+        if ((host.readPending || host.writePending) && !hasAction(out, "armWatchdog"))
+            out.push({ op: "armWatchdog" })
         break
     case "writeStarted":
         host.writeDidStart = true
@@ -536,6 +544,8 @@ function hostStep(host, event) {
         host.writePending = false
         deliverWriteAnswer(host, event.seq, false, out)
         flushHostQueue(host, out)
+        if ((host.readPending || host.writePending) && !hasAction(out, "armWatchdog"))
+            out.push({ op: "armWatchdog" })
         break
     case "watchdog":
         var readNeverStarted = host.readPending && !host.readDidStart

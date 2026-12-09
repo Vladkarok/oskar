@@ -122,6 +122,10 @@ function endHexEdit(state) {
     return finalize(state, next, actions)
 }
 
+function needsCloseBeforeOpen(state, field) {
+    return ConfigFile.customEditorClosesFirst(state.customEditorField, field)
+}
+
 function openCustomEditor(state, field, label, healthy) {
     if (!healthy) return { state: state, actions: [] }
     var next = clone(state)
@@ -144,6 +148,13 @@ function closeCustomEditor(state) {
     next.customEditorField = ""
     next.customEditorLabel = ""
     return finalize(state, next, actions)
+}
+
+function openPopover(state) {
+    var next = clone(state)
+    next.emojiOpen = false
+    next.popoverOpen = true
+    return finalize(state, next, [])
 }
 
 function closePopover(state) {

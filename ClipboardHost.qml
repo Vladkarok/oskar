@@ -260,13 +260,18 @@ Item {
     }
 
     function requestEmojiPick(emoji, clientClass) {
+        request(emoji, clientClass, undefined)
+    }
+
+    function request(emoji, clientClass, before) {
         if (ClipboardPaste.emojiPickBlockedByPaste(
                 root.pastePacing, root.pasteFlow, root.emojiTxnState)) {
             root.flashRefused(UiStrings.tr("hint.pickFailed", root.uiLang))
             return
         }
+        var plan = before !== undefined ? before : snapshotPlan()
         var picked = ClipboardPaste.txnPick(
-            root.emojiTxnState, emoji, clientClass, snapshotPlan())
+            root.emojiTxnState, emoji, clientClass, plan)
         root.emojiTxnState = picked.state
         if (picked.action === "queued") {
             console.log("[oskar] emoji pick queued behind an unfinished paste")

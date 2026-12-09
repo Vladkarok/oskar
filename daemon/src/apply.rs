@@ -280,11 +280,19 @@ impl TypingCore {
     /// Lifts every non-modifier code held past the cap, whichever connection
     /// claims it; `conn_id` is the connection whose thread enforces it.
     pub(crate) fn expire_stuck_keys(&self, conn_id: u64) {
-        self.expire_stuck_keys_at(conn_id, Instant::now());
+        self.expire_stuck_keys_inner(conn_id, None);
     }
 
+    #[cfg(test)]
     fn expire_stuck_keys_at(&self, conn_id: u64, now: Instant) {
+        self.expire_stuck_keys_inner(conn_id, Some(now));
+    }
+
+    fn expire_stuck_keys_inner(&self, conn_id: u64, fixed_now: Option<Instant>) {
         let mut guard = self.inner.lock().unwrap();
+        // Sample the clock *after* waiting for the typing lock (decisions §121)
+        // so a deadline that fell due during a lock wait is never missed.
+        let now = fixed_now.unwrap_or_else(Instant::now);
         let inner = &mut *guard;
         let cap = hold_cap();
         let Some(keyboard) = inner.keyboard.clone() else {
@@ -358,9 +366,10 @@ impl TypingCore {
     }
 
     pub(crate) fn apply(&self, custody: &Custody, command: Command, conn_id: u64) -> String {
-        self.apply_at(custody, command, conn_id, Instant::now())
+        self.apply_inner(custody, command, conn_id, None)
     }
 
+    #[cfg(test)]
     fn apply_at(
         &self,
         custody: &Custody,
@@ -368,9 +377,22 @@ impl TypingCore {
         conn_id: u64,
         now: Instant,
     ) -> String {
+        self.apply_inner(custody, command, conn_id, Some(now))
+    }
+
+    fn apply_inner(
+        &self,
+        custody: &Custody,
+        command: Command,
+        conn_id: u64,
+        fixed_now: Option<Instant>,
+    ) -> String {
         // Every command runs under the lock; the lock is held only for bounded
-        // work — compiles pay the churn budget at the gate.
+        // work — compiles pay the churn budget at the gate. The clock is read
+        // after acquiring the lock (decisions §121) so lock waits never skew
+        // hold caps or churn ordering.
         let mut guard = self.inner.lock().unwrap();
+        let now = fixed_now.unwrap_or_else(Instant::now);
         apply_locked(&mut guard, custody, command, conn_id, now)
     }
 
@@ -410,7 +432,7 @@ fn apply_locked(
         // compositor's RMLVO is the source and the published file is only
         // ever this helper's output. Normalizing it here keeps `keeps_keymap`
         // consistent after `share` and avoids reading or hashing our own file.
-        if custody.is_published(&config.kb_file) {
+        if custody.is_published(config.kb_file.trim()) {
             config.kb_file.clear();
         }
         // A group the configure's own map cannot carry is refused whole,
@@ -1082,6 +1104,46 @@ mod tests {
             std::fs::read_to_string(scratch.join("keymap.xkb")).unwrap(),
             before_published,
             "failed upload must not publish the rejected keymap"
+        );
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+
+    #[test]
+    fn expire_stuck_keys_reads_clock_after_waiting_on_typing_lock() {
+        let (typing, kb, custody, scratch) = ready_rig("clock-after-lock");
+        let typing = Arc::new(typing);
+        let almost_due = Instant::now() - (hold_cap() - Duration::from_millis(30));
+        assert_eq!(
+            typing.apply_at(
+                &custody,
+                Command::Down(Key::Name("AC01".into())),
+                1,
+                almost_due
+            ),
+            "ok"
+        );
+        kb.take_events();
+
+        // Hold the typing lock across the instant the hold cap expires while
+        // another thread is already blocked in `expire_stuck_keys`. Sampling
+        // the clock after the lock wait must catch the due hold.
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let waiter_typing = Arc::clone(&typing);
+        let waiter_ready = Arc::clone(&ready);
+        let guard = typing.inner.lock().unwrap();
+        let handle = std::thread::spawn(move || {
+            waiter_ready.wait();
+            waiter_typing.expire_stuck_keys(1);
+        });
+        ready.wait();
+        std::thread::sleep(Duration::from_millis(55));
+        drop(guard);
+        handle.join().unwrap();
+
+        let events = kb.take_events();
+        assert!(
+            events.iter().any(|e| matches!(e, Event::Key { state: 0, .. })),
+            "hold that fell due during lock wait must be released: {events:?}"
         );
         let _ = std::fs::remove_dir_all(scratch);
     }

@@ -201,6 +201,8 @@ Item {
     // function per intent instead of a writable alias. resetAllArmed
     // only ever clears, so it clears through its own name.
     readonly property bool popoverVisible: root.surfaces.popoverOpen
+    function openPopover() { root.surfaces.openPopover() }
+    function closePopover() { root.surfaces.closePopover() }
     function disarmResetAll() {
         if (popoverLoader.item) popoverLoader.item.resetAllArmed = false
     }

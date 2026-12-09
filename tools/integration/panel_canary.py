@@ -48,7 +48,7 @@ RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "")
 # /usr/share/oskar/…) and one of our basenames. Both halves are
 # required, so the omarchy shell's own Commons/Ui files cannot collide.
 OURS = re.compile(
-    r"(Panel|Keyboard|HelperLink|PasteChords|PrivateSaves|EmojiDelivery|HoldMenu|DragLine|BarWidget|Theme|HoverTooltip|KeyClickSound|CursorPolicy|SettingsLayer"
+    r"(Panel|Keyboard|HelperLink|PasteChords|PrivateSaves|ClipboardHost|HoldMenu|DragLine|BarWidget|Theme|HoverTooltip|KeyClickSound|CursorPolicy|SettingsLayer"
     r"|Settings\w*|EmojiPage|EmojiCatalog|LanguageControl|HoldColumn"
     r"|LayoutDevices|ModifierReducer|KeyboardSession|ClipboardPaste|Config|HelperReplies"
     r"|TextGlyphs|UiStrings|ShareQueue|SocketWatch|SettleGuard|SeatMotion|Dwell|GapsNudge"
@@ -309,7 +309,7 @@ Item {
         }, 0)
     }
 
-    // The emoji delivery seam (EmojiDelivery.qml), found by its own state.
+    // The clipboard and emoji host (ClipboardHost.qml), found by its own state.
     function delivery() {
         var kids = panel.data
         for (var i = 0; i < kids.length; i++)
@@ -386,11 +386,11 @@ Item {
                 // Ticket 48's mask-red lever: the only sanctioned way to
                 // hold the settings layer in its overlay-open state from
                 // outside — the same property the custom colour cap sets.
-                panel.customEditorField = "custom"
+                panel.openCustomEditor("custom", "")
                 log("overlay-forced")
                 break
             case "clearoverlay":
-                panel.customEditorField = ""
+                panel.closeCustomEditor()
                 log("overlay-cleared")
                 break
             case "chip":

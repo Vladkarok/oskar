@@ -58,15 +58,26 @@ Rectangle {
 
     signal customColourRequested(string fieldName, string labelText)
 
+    function handleOpened() {
+        if (settings) popoverRoot.lang = settings.uiLang
+        forceActiveFocus()
+        resetRowDrafts()
+        popoverRoot.resetAllArmed = false
+    }
+
+    // Because `popoverLoader` creates this item lazily when `popoverOpen` is
+    // already `true`, Qt does not emit `visibleChanged` on the first open.
+    Component.onCompleted: {
+        if (visible) handleOpened()
+    }
+
     onVisibleChanged: {
         if (visible) {
-            if (settings) popoverRoot.lang = settings.uiLang
-            forceActiveFocus()
-            resetRowDrafts()
-            popoverRoot.resetAllArmed = false
+            handleOpened()
         } else {
             popoverRoot.resetAllArmed = false
-            surfaces.endHexEdit()
+            if (surfaces && surfaces.customEditorField === "")
+                surfaces.endHexEdit()
         }
     }
 
