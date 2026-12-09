@@ -531,6 +531,112 @@ QtObject {
             T.equal(Machine.close(m).length, 0) // already closed
         })
 
+        // ---- physical process-slot queue & 10 s watchdog (hostStep) ----
+
+        function ops(actions) {
+            return actions.filter(function (a) { return a.op !== "log" })
+                .map(function (a) { return a.op })
+        }
+
+        T.test("host: queues read behind busy physical slot, prunes retired, flushes on exit", function () {
+            var h = Machine.hostCreate()
+            var a1 = Machine.hostStep(h, { type: "open" })
+            T.deepEqual(ops(a1), ["startRead", "armWatchdog"])
+            var seq1 = a1[0].seq
+            Machine.hostStep(h, { type: "readStarted" })
+
+            // Config reload retires seq1 while its physical process is still running,
+            // and queues a fresh probe seq2 behind it.
+            var a2 = Machine.hostStep(h, { type: "configReloaded" })
+            T.deepEqual(ops(a2), [])
+            T.equal(h.queued.length, 1)
+            var seq2 = h.queued[0].seq
+
+            // Another reload retires seq2 and replaces it with seq3 (pruning seq2).
+            Machine.hostStep(h, { type: "configReloaded" })
+            T.equal(h.queued.length, 1)
+            T.equal(h.queued[0].seq > seq2, true)
+            var seq3 = h.queued[0].seq
+
+            // Old physical process exits: slot frees and flushes seq3 immediately.
+            var a3 = Machine.hostStep(h, { type: "readExited", kind: "probe", seq: seq1 })
+            T.deepEqual(ops(a3), ["startRead", "armWatchdog"])
+            T.equal(a3[0].seq, seq3)
+        })
+
+        T.test("host: synchronous spawn failure frees slot and flushes queued work", function () {
+            var h = Machine.hostCreate()
+            var a1 = Machine.hostStep(h, { type: "open" })
+            var fail = Machine.hostStep(h, { type: "readSpawnFailed", kind: "probe", seq: a1[0].seq })
+            T.equal(h.readPending, false)
+            T.equal(h.policy.probeSeq, 0)
+            T.equal(fail.some(function (a) { return a.op === "log" }), true)
+
+            // Write spawn failure drops suspension override obligation and frees slot.
+            var h2 = Machine.hostCreate()
+            var o = Machine.hostStep(h2, { type: "open" })
+            Machine.hostStep(h2, { type: "readStarted" })
+            var w = Machine.hostStep(h2, {
+                type: "readStream", kind: "probe", seq: o[0].seq, text: "{\"int\": 1}"
+            })
+            var wStart = w.filter(function (a) { return a.op === "startWrite" })[0]
+            Machine.hostStep(h2, { type: "writeSpawnFailed", seq: wStart.seq })
+            T.equal(h2.writePending, false)
+            T.equal(h2.policy.overrideLive, false)
+        })
+
+        T.test("host: watchdog handles never-started, current hung read, retired hung read, and hung write", function () {
+            // 1. readNeverStarted: stops read, frees slot, re-arms watchdog.
+            var h1 = Machine.hostCreate()
+            Machine.hostStep(h1, { type: "open" })
+            var w1 = Machine.hostStep(h1, { type: "watchdog" })
+            T.equal(h1.readPending, false)
+            T.equal(ops(w1).indexOf("stopRead") >= 0, true)
+            T.equal(ops(w1).indexOf("armWatchdog") >= 0, true)
+
+            // 2. readCurrent (started & hung): stops read, keeps slot pending until exit.
+            var h2 = Machine.hostCreate()
+            Machine.hostStep(h2, { type: "open" })
+            Machine.hostStep(h2, { type: "readStarted" })
+            var w2 = Machine.hostStep(h2, { type: "watchdog" })
+            T.equal(h2.readPending, true)
+            T.equal(h2.policy.probeSeq, 0)
+            T.equal(ops(w2).indexOf("stopRead") >= 0, true)
+
+            // 3. readRetiredHung: retired by reload while hung -> still stopped on watchdog.
+            var h3 = Machine.hostCreate()
+            Machine.hostStep(h3, { type: "open" })
+            Machine.hostStep(h3, { type: "readStarted" })
+            Machine.hostStep(h3, { type: "configReloaded" })
+            var w3 = Machine.hostStep(h3, { type: "watchdog" })
+            T.deepEqual(ops(w3), ["stopRead", "armWatchdog"])
+
+            // 4. canSettleWrite (started & hung): keeps writeSeq and writePending, never stops write.
+            var h4 = Machine.hostCreate()
+            var o4 = Machine.hostStep(h4, { type: "open" })
+            Machine.hostStep(h4, { type: "readStarted" })
+            Machine.hostStep(h4, { type: "readStream", kind: "probe", seq: o4[0].seq, text: "{\"int\": 1}" })
+            Machine.hostStep(h4, { type: "readExited", kind: "probe", seq: o4[0].seq })
+            Machine.hostStep(h4, { type: "writeStarted" })
+            var w4 = Machine.hostStep(h4, { type: "watchdog" })
+            T.equal(h4.writePending, true)
+            T.equal(h4.policy.writeSeq > 0, true)
+            T.equal(ops(w4).indexOf("stopWrite"), -1)
+            T.equal(ops(w4).indexOf("armWatchdog") >= 0, true)
+        })
+
+        T.test("host: destruction detaches restore write without queueing on tracked slot", function () {
+            var h = Machine.hostCreate()
+            var o = Machine.hostStep(h, { type: "open" })
+            Machine.hostStep(h, { type: "readStarted" })
+            Machine.hostStep(h, { type: "readStream", kind: "probe", seq: o[0].seq, text: "{\"int\": 1}" })
+            Machine.hostStep(h, { type: "readExited", kind: "probe", seq: o[0].seq })
+            Machine.hostStep(h, { type: "writeStarted" })
+            var d = Machine.hostStep(h, { type: "destroyed" })
+            T.deepEqual(d.filter(function (a) { return a.op === "detachWrite" }),
+                [{ op: "detachWrite", value: "true" }])
+        })
+
         Qt.exit(T.report("cursor policy"))
     }
 }

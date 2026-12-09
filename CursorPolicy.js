@@ -378,3 +378,203 @@ function destroyed(m) {
     // tracked process could not outlive the destruction that asked for it.
     return value !== "" ? [{ op: "write", value: value, seq: 0 }] : []
 }
+
+// ---- Physical process-slot queue & 10 s watchdog (host coordinator) ----
+//
+// Owns the two physical Process slots (`optionRead`, `optionWrite`), retired
+// generation pruning on queued ops, synchronous spawn-failure recovery, and
+// the 5-branch 10 s watchdog so CursorPolicy.qml is a thin executor with zero
+// queue, pruning or timeout branching (decisions §25).
+
+function hostCreate() {
+    return {
+        policy: create(),
+        destructing: false,
+        readPending: false,
+        readDidStart: false,
+        readSeq: 0,
+        readKind: "",
+        writePending: false,
+        writeDidStart: false,
+        writeSeq: 0,
+        queued: [],
+        lastOutcome: ""
+    }
+}
+
+function isActionRetired(policy, action) {
+    if (action.op === "read")
+        return action.seq !== policy.probeSeq && action.seq !== policy.restoreSeq
+    return action.seq !== policy.writeSeq
+}
+
+function queueLogicalAction(host, action, out) {
+    for (var i = host.queued.length - 1; i >= 0; i--) {
+        if (isActionRetired(host.policy, host.queued[i]))
+            host.queued.splice(i, 1)
+    }
+    if (host.queued.length === 0) {
+        out.push({
+            op: "log",
+            text: action.op === "read"
+                ? "read queued behind the run in flight"
+                : "write queued behind the run in flight"
+        })
+    }
+    host.queued.push(action)
+}
+
+function runLogicalActions(host, actions, out) {
+    for (var i = 0; i < actions.length; i++) {
+        var action = actions[i]
+        if (action.op === "read") {
+            if (host.readPending) {
+                queueLogicalAction(host, action, out)
+                continue
+            }
+            host.readPending = true
+            host.readDidStart = false
+            host.readSeq = action.seq
+            host.readKind = action.kind
+            out.push({ op: "startRead", kind: action.kind, seq: action.seq })
+            out.push({ op: "armWatchdog" })
+        } else if (action.op === "write") {
+            if (host.destructing || action.seq === 0) {
+                out.push({ op: "detachWrite", value: action.value })
+            } else if (host.writePending) {
+                queueLogicalAction(host, action, out)
+            } else {
+                host.writePending = true
+                host.writeDidStart = false
+                host.writeSeq = action.seq
+                out.push({ op: "startWrite", value: action.value, seq: action.seq })
+                out.push({ op: "armWatchdog" })
+            }
+        }
+    }
+    if (host.policy.outcome !== host.lastOutcome) {
+        host.lastOutcome = host.policy.outcome
+        out.push({ op: "log", text: host.policy.outcome })
+    }
+}
+
+function flushHostQueue(host, out) {
+    for (var i = 0; i < host.queued.length; ) {
+        var action = host.queued[i]
+        if (isActionRetired(host.policy, action)) {
+            host.queued.splice(i, 1)
+            continue
+        }
+        var busy = action.op === "read" ? host.readPending : host.writePending
+        if (busy) {
+            i += 1
+            continue
+        }
+        host.queued.splice(i, 1)
+        runLogicalActions(host, [action], out)
+        return
+    }
+}
+
+function deliverReadAnswer(host, kind, seq, enabled, out) {
+    var pending = kind === "probe" ? host.policy.probeSeq : host.policy.restoreSeq
+    if (seq === pending)
+        runLogicalActions(host, readResult(host.policy, kind, seq, enabled), out)
+}
+
+function deliverWriteAnswer(host, seq, ok, out) {
+    if (seq === host.policy.writeSeq)
+        runLogicalActions(host, writeResult(host.policy, seq, ok), out)
+}
+
+function hostStep(host, event) {
+    var out = []
+    if (!event) return out
+    switch (event.type) {
+    case "open":
+        runLogicalActions(host, open(host.policy), out)
+        break
+    case "close":
+        runLogicalActions(host, close(host.policy), out)
+        break
+    case "configReloaded":
+        runLogicalActions(host, configReloaded(host.policy), out)
+        break
+    case "destroyed":
+        host.destructing = true
+        runLogicalActions(host, destroyed(host.policy), out)
+        break
+    case "readStarted":
+        host.readDidStart = true
+        break
+    case "readStream":
+        deliverReadAnswer(host, event.kind, event.seq, parseHideOption(event.text), out)
+        break
+    case "readExited":
+        host.readDidStart = false
+        host.readPending = false
+        deliverReadAnswer(host, event.kind, event.seq, null, out)
+        flushHostQueue(host, out)
+        break
+    case "readSpawnFailed":
+        host.readDidStart = false
+        host.readPending = false
+        deliverReadAnswer(host, event.kind, event.seq, null, out)
+        flushHostQueue(host, out)
+        break
+    case "writeStarted":
+        host.writeDidStart = true
+        break
+    case "writeExited":
+        host.writeDidStart = false
+        host.writePending = false
+        deliverWriteAnswer(host, event.seq, event.exitCode === 0, out)
+        flushHostQueue(host, out)
+        break
+    case "writeSpawnFailed":
+        host.writeDidStart = false
+        host.writePending = false
+        deliverWriteAnswer(host, event.seq, false, out)
+        flushHostQueue(host, out)
+        break
+    case "watchdog":
+        var readNeverStarted = host.readPending && !host.readDidStart
+        var writeNeverStarted = host.writePending && !host.writeDidStart
+        var readCurrent = host.readPending && host.readDidStart
+            && ((host.readKind === "probe" && host.readSeq === host.policy.probeSeq)
+                || (host.readKind === "restore" && host.readSeq === host.policy.restoreSeq))
+        var readRetiredHung = host.readPending && host.readDidStart && !readCurrent
+        var canSettleWrite = host.writePending && host.writeDidStart
+            && host.writeSeq === host.policy.writeSeq
+        if (readNeverStarted) {
+            var stuckReadKind = host.readKind
+            var stuckReadSeq = host.readSeq
+            out.push({ op: "stopRead" })
+            host.readDidStart = false
+            host.readPending = false
+            deliverReadAnswer(host, stuckReadKind, stuckReadSeq, null, out)
+            flushHostQueue(host, out)
+        } else if (writeNeverStarted) {
+            var stuckWriteSeq = host.writeSeq
+            out.push({ op: "stopWrite" })
+            host.writeDidStart = false
+            host.writePending = false
+            deliverWriteAnswer(host, stuckWriteSeq, false, out)
+            flushHostQueue(host, out)
+        } else if (readCurrent) {
+            out.push({ op: "stopRead" })
+            deliverReadAnswer(host, host.readKind, host.readSeq, null, out)
+        } else if (readRetiredHung) {
+            out.push({ op: "stopRead" })
+        } else if (canSettleWrite) {
+            deliverWriteAnswer(host, host.writeSeq, null, out)
+        }
+        if (readNeverStarted || writeNeverStarted || readCurrent
+                || readRetiredHung || canSettleWrite
+                || host.readPending || host.writePending) {
+            out.push({ op: "armWatchdog" })
+        }
+        break
+    }
+    return out
+}
