@@ -8,56 +8,10 @@
 //! hold, the share) and the shutdown (the restore and its advice).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::seat::{SeatBackend, SeatError};
-
-/// Where the helper publishes the keymap it installed, for the compositor to
-/// compile the very same one.
-///
-/// Two keymaps on a seat is not a cosmetic difference. The compositor hands a
-/// focused client whichever keyboard is active, so if ours differs a client
-/// gets a keymap swap on every focus change, and every swap resets the group
-/// it resolves keys in. Applications that do not re-read the group after a
-/// swap then type the previous alphabet until a modifier key arrives.
-///
-/// Under `$XDG_RUNTIME_DIR` beside the socket: the unit sets `PrivateTmp` so
-/// `/tmp` is the helper's own, and `ProtectHome=read-only` rules out `$HOME`.
-/// It also means the file dies with the session, which is what keeps a stale
-/// `kb_file` from outliving the panel that pointed at it.
-///
-/// A path only: the directory is created and checked once, at startup
-/// (`claim_runtime_dir`), before anything is written into it.
-pub(crate) fn published_keymap_path() -> Option<PathBuf> {
-    let dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    Some(PathBuf::from(dir).join("oskar").join("keymap.xkb"))
-}
-
-/// Whether a `kb_file` names the file this helper publishes.
-pub(crate) fn is_published_keymap(path: &str) -> bool {
-    OwnFiles::session().is_some_and(|own| own.is_published(path))
-}
-
-/// Writes the installed keymap where the compositor can be pointed at it.
-///
-/// Renamed into place rather than written in place: the compositor may be
-/// reading the path at any moment, and half a keymap compiles into nothing.
-pub(crate) fn publish_keymap(text: &str) {
-    let Some(own) = OwnFiles::session() else {
-        return;
-    };
-    let path = &own.published;
-    let staging = path.with_extension("xkb.new");
-    if std::fs::write(&staging, text).is_err() {
-        eprintln!("cannot stage the keymap for the compositor");
-        return;
-    }
-    if std::fs::rename(&staging, path).is_err() {
-        eprintln!("cannot publish the keymap for the compositor");
-        let _ = std::fs::remove_file(&staging);
-    }
-}
 
 /// The recovery record's file name, beside the published keymap in the
 /// runtime directory this helper owns — the one place `ProtectSystem=strict`
@@ -69,29 +23,114 @@ pub(crate) fn publish_keymap(text: &str) {
 /// source while the compositor keeps compiling the published keymap.
 const SOURCE_SIDECAR: &str = "user-keymap-source";
 
+fn nix_uid() -> u32 {
+    // SAFETY: getuid takes no arguments and cannot fail.
+    unsafe { libc::getuid() }
+}
+
 /// The helper's own files: the published keymap and the recovery record
-/// beside it. Everything that asks "is this ours?" or "what did the user
-/// have?" asks this, so the suites can point it at a scratch directory
-/// instead of the live session's.
+/// beside it. Built once at startup from the claimed runtime directory and
+/// handed everywhere that asks "is this ours?", "what did the user have?"
+/// or "where do we publish?", so the suites can point it at a scratch
+/// directory and never touch the live session's files.
 #[derive(Clone)]
 pub(crate) struct OwnFiles {
     published: PathBuf,
 }
 
 impl OwnFiles {
-    /// The live session's files, resolved from `$XDG_RUNTIME_DIR` once for
-    /// the life of the process; `None` without a user session.
-    pub(crate) fn session() -> Option<&'static OwnFiles> {
-        static SESSION: OnceLock<Option<OwnFiles>> = OnceLock::new();
-        SESSION
-            .get_or_init(|| published_keymap_path().map(|published| OwnFiles { published }))
-            .as_ref()
+    /// Takes the runtime directory for this process before anything is
+    /// written into it, returning the helper's file paths and the control
+    /// socket path.
+    ///
+    /// The directory is created 0700 when absent and never re-moded when
+    /// present: it must already belong to this uid, be a real directory and
+    /// carry no group/other bits. A pre-created group-writable directory, or
+    /// one another user planted to bind their own socket for the panel, is
+    /// refused loudly instead of trusted — or "repaired" into looking
+    /// trustworthy.
+    ///
+    /// A live socket at the path is another helper, and this one refuses to
+    /// be the second: connecting tells a live owner apart from a socket left
+    /// behind by a crash, which is unlinked. Anything at the path that is
+    /// not a socket is not this helper's to remove.
+    pub(crate) fn claim(runtime: &Path) -> Result<(Self, PathBuf), String> {
+        use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
+        let dir = runtime.join("oskar");
+        match std::fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                    Ok(()) => {}
+                    // Lost a race with another creator: judged below like any
+                    // directory that was already there.
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(format!("cannot create {}: {error}", dir.display())),
+                }
+            }
+            Err(error) => return Err(format!("cannot inspect {}: {error}", dir.display())),
+            Ok(_) => {}
+        }
+        let meta = std::fs::symlink_metadata(&dir)
+            .map_err(|error| format!("cannot inspect {}: {error}", dir.display()))?;
+        if !meta.file_type().is_dir() || meta.uid() != nix_uid() || (meta.mode() & 0o077) != 0 {
+            return Err(format!(
+                "runtime dir {:?} is {} uid {} mode {:o}; expected a directory of \
+                 uid {} with no group/other bits — refusing to serve from a \
+                 directory we do not solely own",
+                dir,
+                if meta.file_type().is_symlink() {
+                    "a symlink,"
+                } else if meta.file_type().is_dir() {
+                    "a directory,"
+                } else {
+                    "not a directory,"
+                },
+                meta.uid(),
+                meta.mode() & 0o777,
+                nix_uid()
+            ));
+        }
+        let socket = dir.join("control.sock");
+        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+            return Err(format!("another daemon already owns {}", socket.display()));
+        }
+        match std::fs::symlink_metadata(&socket) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect {}: {error}", socket.display())),
+            Ok(meta) if meta.file_type().is_socket() => {
+                std::fs::remove_file(&socket).map_err(|error| {
+                    format!("cannot remove the stale socket {}: {error}", socket.display())
+                })?;
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "{} exists and is not a socket; refusing to remove it",
+                    socket.display()
+                ))
+            }
+        }
+        Ok((Self::in_dir(&dir), socket))
     }
 
-    #[cfg(test)]
     pub(crate) fn in_dir(dir: &Path) -> Self {
         OwnFiles {
             published: dir.join("keymap.xkb"),
+        }
+    }
+
+    /// Writes the installed keymap where the compositor can be pointed at it
+    /// (decisions §35). Renamed into place rather than written in place: the
+    /// compositor may be reading the path at any moment, and half a keymap
+    /// compiles into nothing.
+    pub(crate) fn publish_keymap(&self, text: &str) {
+        let staging = self.published.with_extension("xkb.new");
+        if std::fs::write(&staging, text).is_err() {
+            eprintln!("cannot stage the keymap for the compositor");
+            return;
+        }
+        if std::fs::rename(&staging, &self.published).is_err() {
+            eprintln!("cannot publish the keymap for the compositor");
+            let _ = std::fs::remove_file(&staging);
         }
     }
 
@@ -232,6 +271,16 @@ impl Custody {
     /// one assignment.
     fn record(&self) -> MutexGuard<'_, LastSeen> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `path` names the keymap file this helper publishes.
+    pub(crate) fn is_published(&self, path: &str) -> bool {
+        self.own.is_published(path)
+    }
+
+    /// Publishes the installed keymap text into this helper's runtime dir.
+    pub(crate) fn publish_keymap(&self, text: &str) {
+        self.own.publish_keymap(text);
     }
 
     /// The helper's own files, for the suites.
@@ -553,10 +602,15 @@ mod tests {
 
     /// A custody over a scratch directory, never the live session's, with
     /// the recovery record as given.
-    fn scratch(tag: &str, record: Option<&str>) -> (Custody, PathBuf) {
+    fn scratch_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("osk-custody-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn scratch(tag: &str, record: Option<&str>) -> (Custody, PathBuf) {
+        let dir = scratch_dir(tag);
         persist_user_source(&dir, record).unwrap();
         (Custody::new(OwnFiles::in_dir(&dir)), dir)
     }
@@ -580,33 +634,34 @@ mod tests {
     /// and the path comes back on the next configure. Reading it would
     /// freeze whichever version wrote it: the old keymap would outlive the
     /// code that made it.
-    ///
-    /// Asked of the decision and not of the filesystem: the real published
-    /// path is the live session's keymap, and the suite must not touch it.
     #[test]
     fn the_helpers_own_published_keymap_is_never_read_back() {
-        let Some(ours) = published_keymap_path() else {
-            // No XDG_RUNTIME_DIR: the helper cannot run at all, and
-            // `socket_path` says so at startup.
-            return;
-        };
-        let spelling = ours.to_string_lossy().to_string();
-        assert!(is_published_keymap(&spelling), "our own path is ours");
+        let dir = scratch_dir("own-published");
+        let own = OwnFiles::in_dir(&dir);
+        own.publish_keymap("xkb_keymap {}");
+        let spelling = dir.join("keymap.xkb").to_string_lossy().to_string();
+        assert!(own.is_published(&spelling), "our own path is ours");
         // The panel builds this path by concatenation, so the spelling it
-        // sends need not be the one `published_keymap_path` produces.
+        // sends need not match byte-for-byte.
         assert!(
-            is_published_keymap(&spelling.replace("/oskar/", "//oskar/")),
+            own.is_published(&spelling.replace("/keymap.xkb", "//keymap.xkb")),
             "a doubled separator is still our own file"
         );
         assert!(
-            !is_published_keymap("/home/someone/my-own.xkb"),
+            !own.is_published("/home/someone/my-own.xkb"),
             "a user's keymap is not ours"
         );
-        assert!(!is_published_keymap(""), "an RMLVO configure names no file");
+        assert!(!own.is_published(""), "an RMLVO configure names no file");
         assert!(
-            !is_published_keymap(&format!("{spelling}.backup")),
+            !own.is_published(&format!("{spelling}.backup")),
             "a neighbour of ours is not ours"
         );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("keymap.xkb")).unwrap(),
+            "xkb_keymap {}"
+        );
+        assert!(!dir.join("keymap.xkb.new").exists(), "staging file is renamed away");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The sidecar sits beside the published keymap — the one
@@ -615,15 +670,75 @@ mod tests {
     /// `oskar upgrade` cannot wipe the record.
     #[test]
     fn the_source_sidecar_lives_beside_the_published_keymap() {
-        let Some(published) = published_keymap_path() else {
-            return;
-        };
-        let dir = published
-            .parent()
-            .expect("the published keymap always has a parent directory");
-        let sidecar = dir.join(SOURCE_SIDECAR);
-        assert!(sidecar.starts_with(dir));
-        assert_ne!(sidecar, published, "the record is not the keymap itself");
+        let dir = scratch_dir("sidecar-beside");
+        let own = OwnFiles::in_dir(&dir);
+        let sidecar = own.dir().join(SOURCE_SIDECAR);
+        assert!(sidecar.starts_with(own.dir()));
+        assert_ne!(sidecar, own.published, "the record is not the keymap itself");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+    }
+
+    /// Startup takes the runtime directory before anything is written into
+    /// it: an absent one is created 0700, a stale socket is unlinked, and a
+    /// live one means another helper — this one refuses.
+    #[test]
+    fn claiming_the_runtime_dir_creates_it_private_and_clears_a_stale_socket() {
+        let runtime = scratch_dir("claim-fresh");
+        let (own, socket) = OwnFiles::claim(&runtime).expect("an absent dir is created");
+        assert_eq!(socket, runtime.join("oskar/control.sock"));
+        assert_eq!(own.dir(), runtime.join("oskar"));
+        assert_eq!(mode_of(&runtime.join("oskar")), 0o700);
+
+        // A socket nobody listens on is a crash's leftover.
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        OwnFiles::claim(&runtime).expect("a stale socket is cleared");
+        assert!(!socket.exists());
+
+        let live = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let refused = OwnFiles::claim(&runtime).err().unwrap();
+        assert!(refused.contains("another daemon"), "{refused}");
+        assert!(socket.exists(), "a live helper's socket is left alone");
+        drop(live);
+        let _ = std::fs::remove_dir_all(runtime);
+    }
+
+    /// Anything at the socket path that is not a socket is not the helper's
+    /// to remove; an existing directory is judged, never re-moded.
+    #[test]
+    fn claiming_refuses_a_foreign_file_and_a_loose_dir_and_changes_neither() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = scratch_dir("claim-foreign");
+        let dir = runtime.join("oskar");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.join("control.sock"), "not a socket").unwrap();
+        let refused = OwnFiles::claim(&runtime).err().unwrap();
+        assert!(refused.contains("is not a socket"), "{refused}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("control.sock")).unwrap(),
+            "not a socket"
+        );
+        std::fs::remove_file(dir.join("control.sock")).unwrap();
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let refused = OwnFiles::claim(&runtime).err().unwrap();
+        assert!(refused.contains("mode 750"), "{refused}");
+        assert_eq!(mode_of(&dir), 0o750, "an existing directory is never re-moded");
+
+        std::fs::remove_dir(&dir).unwrap();
+        let elsewhere = scratch_dir("claim-elsewhere");
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        let refused = OwnFiles::claim(&runtime).err().unwrap();
+        assert!(refused.contains("symlink"), "{refused}");
+        let _ = std::fs::remove_dir_all(runtime);
+        let _ = std::fs::remove_dir_all(elsewhere);
     }
 
     /// The sidecar itself. Written atomically (temp + rename),

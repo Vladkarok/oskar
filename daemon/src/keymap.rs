@@ -7,7 +7,6 @@ use std::os::fd::AsFd;
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 
 use crate::protocol::{CAPS_FIELD_SEP, CAPS_RECORD_SEP};
-use crate::custody::is_published_keymap;
 
 /// Until the panel reports the real list. Any layout compiles; this one just
 /// gives the helper a valid keymap to be ready with.
@@ -242,13 +241,10 @@ pub(crate) fn compile_final_keymap(
         return None;
     }
     let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-    // Never our own published file. It is this helper's output, and taking
-    // it as input freezes whatever version wrote it: the block is recognised
-    // and kept verbatim, so an old keymap outlives the code that made it. The
-    // compositor's RMLVO is the source; the file is only ever the answer.
-    // `is_published_keymap` compares canonical paths, because the panel builds
-    // this path from `$XDG_RUNTIME_DIR` and the spellings need not match.
-    let from_file = !config.kb_file.is_empty() && !is_published_keymap(&config.kb_file);
+    // Our own published keymap is normalized to empty by the configure gate
+    // before reaching here: taking our own output as input would freeze
+    // whichever version wrote it.
+    let from_file = !config.kb_file.is_empty();
     if from_file {
         let text = String::from_utf8(kb_file_bytes?.to_vec()).ok()?;
         // Same CString boundary as the RMLVO fields above: a NUL inside the
@@ -2072,13 +2068,17 @@ mod tests {
             caps_gen: 1,
             ..Default::default()
         };
+        let scratch = std::env::temp_dir().join(format!("osk-keymap-ident-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let custody = crate::custody::Custody::new(crate::custody::OwnFiles::in_dir(&scratch));
         let before = xkb_compiles();
         let regrouped = XkbConfig {
             group: 1,
             ..config.clone()
         };
         assert!(shared.keeps_keymap(&regrouped, None));
-        assert!(shared.install_config(&regrouped, None));
+        assert!(shared.install_config(&regrouped, None, &custody));
         assert_eq!(xkb_compiles(), before, "an identical configure compiles nothing");
         assert_eq!(shared.caps_gen, 1, "and keeps the generation");
         assert_eq!(shared.group, 1);
@@ -2092,7 +2092,8 @@ mod tests {
             layouts: "us".into(),
             ..XkbConfig::default()
         };
-        assert!(!shared.install_config(&changed, None));
+        assert!(!shared.install_config(&changed, None, &custody));
+        let _ = std::fs::remove_dir_all(scratch);
         assert!(xkb_compiles() > before);
         assert_eq!(shared.caps_gen, 1);
         assert_eq!(shared.groups(), 2, "the installed value is untouched");

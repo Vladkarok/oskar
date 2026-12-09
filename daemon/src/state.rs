@@ -12,8 +12,8 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
 };
 
 use crate::claims::Claims;
+use crate::custody::Custody;
 use crate::keymap::{hash_bytes, upload_keymap, InstalledKeymap, XkbConfig};
-use crate::custody::publish_keymap;
 
 pub(crate) fn stamp() -> u32 {
     static COUNTER: AtomicU32 = AtomicU32::new(1);
@@ -95,7 +95,12 @@ impl Shared {
     /// Compiles a configure and installs the result, unless it asks for the
     /// keymap already installed. Held by the caller's lock so a keystroke can
     /// never observe a half-swapped keymap.
-    pub(crate) fn install_config(&mut self, config: &XkbConfig, kb_file_bytes: Option<&[u8]>) -> bool {
+    pub(crate) fn install_config(
+        &mut self,
+        config: &XkbConfig,
+        kb_file_bytes: Option<&[u8]>,
+        custody: &Custody,
+    ) -> bool {
         // Same fields and, for a kb_file, the same bytes behind them. The
         // bytes arrive from the caller so one read both validates the group
         // ceiling and installs the map; two reads would let a swap between
@@ -106,7 +111,7 @@ impl Shared {
             return true;
         }
         match InstalledKeymap::compile(config, kb_file_bytes) {
-            Some(keymap) => self.install(keymap),
+            Some(keymap) => self.install(keymap, custody),
             None => {
                 eprintln!("cannot compile requested XKB configuration");
                 false
@@ -138,7 +143,7 @@ impl Shared {
     }
 
     /// Uploads a compiled keymap and makes it the installed one.
-    pub(crate) fn install(&mut self, keymap: InstalledKeymap) -> bool {
+    pub(crate) fn install(&mut self, keymap: InstalledKeymap, custody: &Custody) -> bool {
         // The churn budget is paid by apply's configure gate, before any
         // compile attempt — counting it here again would double-bill every
         // changed configure.
@@ -167,7 +172,7 @@ impl Shared {
         // Published after the upload, never before: the file is an offer to
         // the compositor to share this exact keymap, and offering one that
         // was not installed would invite the divergence it exists to end.
-        publish_keymap(&keymap.text);
+        custody.publish_keymap(&keymap.text);
         eprintln!(
             "keymap compiled for '{}' ({} bytes)",
             keymap.config.layouts,
@@ -184,6 +189,7 @@ pub(crate) struct State {
     pub(crate) seat: Option<wl_seat::WlSeat>,
     pub(crate) manager: Option<ZwpVirtualKeyboardManagerV1>,
     pub(crate) shared: SharedRef,
+    pub(crate) custody: Arc<Custody>,
 }
 
 impl State {
@@ -196,7 +202,7 @@ impl State {
             return;
         }
         shared.keyboard = Some(manager.create_virtual_keyboard(seat, qh, ()));
-        shared.install_config(&XkbConfig::default(), None);
+        shared.install_config(&XkbConfig::default(), None, &self.custody);
     }
 }
 

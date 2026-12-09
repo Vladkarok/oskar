@@ -90,7 +90,7 @@ use crate::apply::release_everything;
 use crate::events::SUBSCRIBERS;
 use crate::hyprland::Hyprland;
 use crate::custody::{Advice, Custody, OwnFiles, ShutdownRestore};
-use crate::seat::{claim_runtime_dir, EventSink, SeatBackend};
+use crate::seat::{EventSink, SeatBackend};
 
 /// How long the shutdown may take before the process leaves anyway: the
 /// key release's round-trip plus the kb_file restore's own bounds (14 s at
@@ -136,12 +136,11 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").map_err(|_| {
         StartupFailure("XDG_RUNTIME_DIR is unset; this must run inside a user session".into())
     })?;
-    let path = claim_runtime_dir(std::path::Path::new(&runtime)).map_err(StartupFailure)?;
-    // The helper's own files, resolved once from the same runtime directory
-    // and handed to everything that asks whose kb_file the compositor holds.
-    let custody = Arc::new(Custody::new(OwnFiles::session().cloned().ok_or_else(|| {
-        StartupFailure("XDG_RUNTIME_DIR is unset; this must run inside a user session".into())
-    })?));
+    let (own, path) = OwnFiles::claim(std::path::Path::new(&runtime)).map_err(StartupFailure)?;
+    // The helper's own files, resolved once from the claimed runtime directory
+    // and handed everywhere that asks whose kb_file the compositor holds or
+    // where to publish the installed keymap.
+    let custody = Arc::new(Custody::new(own));
 
     let connection = Connection::connect_to_env()
         .map_err(|e| StartupFailure(e.to_string()))?;
@@ -154,6 +153,7 @@ fn run_main() -> Result<(), Box<dyn std::error::Error>> {
         seat: None,
         manager: None,
         shared: Arc::clone(&shared),
+        custody: Arc::clone(&custody),
     };
 
     // Globals and seat capabilities are causally ordered but need not arrive

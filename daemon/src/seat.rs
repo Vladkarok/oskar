@@ -2,87 +2,11 @@
 //! keyboards the seat carries, and the compositor-neutral half of the seat
 //! verbs (`SeatBackend`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::custody::{Custody, IO_BOUND, SHARE_BOUND};
-
-/// Takes the runtime directory for this process and returns the control
-/// socket's path, before anything is written there.
-///
-/// The directory is created 0700 when absent and never re-moded when present:
-/// it must already belong to this uid, be a real directory and carry no
-/// group/other bits. A pre-created group-writable directory, or one another
-/// user planted to bind their own socket for the panel, is refused loudly
-/// instead of trusted — or "repaired" into looking trustworthy.
-///
-/// A live socket at the path is another helper, and this one refuses to be
-/// the second: connecting tells a live owner apart from a socket left behind
-/// by a crash, which is unlinked. Anything at the path that is not a socket
-/// is not this helper's to remove.
-pub(crate) fn claim_runtime_dir(runtime: &Path) -> Result<PathBuf, String> {
-    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
-    let dir = runtime.join("oskar");
-    match std::fs::symlink_metadata(&dir) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => {}
-                // Lost a race with another creator: judged below like any
-                // directory that was already there.
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(format!("cannot create {}: {error}", dir.display())),
-            }
-        }
-        Err(error) => return Err(format!("cannot inspect {}: {error}", dir.display())),
-        Ok(_) => {}
-    }
-    let meta = std::fs::symlink_metadata(&dir)
-        .map_err(|error| format!("cannot inspect {}: {error}", dir.display()))?;
-    if !meta.file_type().is_dir() || meta.uid() != nix_uid() || (meta.mode() & 0o077) != 0 {
-        return Err(format!(
-            "runtime dir {:?} is {} uid {} mode {:o}; expected a directory of \
-             uid {} with no group/other bits — refusing to serve from a \
-             directory we do not solely own",
-            dir,
-            if meta.file_type().is_symlink() {
-                "a symlink,"
-            } else if meta.file_type().is_dir() {
-                "a directory,"
-            } else {
-                "not a directory,"
-            },
-            meta.uid(),
-            meta.mode() & 0o777,
-            nix_uid()
-        ));
-    }
-    let socket = dir.join("control.sock");
-    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-        return Err(format!("another daemon already owns {}", socket.display()));
-    }
-    match std::fs::symlink_metadata(&socket) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("cannot inspect {}: {error}", socket.display())),
-        Ok(meta) if meta.file_type().is_socket() => {
-            std::fs::remove_file(&socket).map_err(|error| {
-                format!("cannot remove the stale socket {}: {error}", socket.display())
-            })?;
-        }
-        Ok(_) => {
-            return Err(format!(
-                "{} exists and is not a socket; refusing to remove it",
-                socket.display()
-            ))
-        }
-    }
-    Ok(socket)
-}
-
-fn nix_uid() -> u32 {
-    // SAFETY: getuid takes no arguments and cannot fail.
-    unsafe { libc::getuid() }
-}
 
 /// The names Hyprland gives kernel input devices that udev identifies as
 /// keyboards, excluding any libinput device group that also owns a pointer.
@@ -854,76 +778,15 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use super::fake::ScriptedSeat;
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("osk-claim-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("osk-seat-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    fn mode_of(path: &Path) -> u32 {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::symlink_metadata(path).unwrap().mode() & 0o777
-    }
-
-    /// Startup takes the runtime directory before anything is written into
-    /// it: an absent one is created 0700, a stale socket is unlinked, and a
-    /// live one means another helper — this one refuses.
-    #[test]
-    fn claiming_the_runtime_dir_creates_it_private_and_clears_a_stale_socket() {
-        let runtime = scratch("fresh");
-        let socket = claim_runtime_dir(&runtime).expect("an absent dir is created");
-        assert_eq!(socket, runtime.join("oskar/control.sock"));
-        assert_eq!(mode_of(&runtime.join("oskar")), 0o700);
-
-        // A socket nobody listens on is a crash's leftover.
-        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
-        assert!(socket.exists());
-        claim_runtime_dir(&runtime).expect("a stale socket is cleared");
-        assert!(!socket.exists());
-
-        let live = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let refused = claim_runtime_dir(&runtime).unwrap_err();
-        assert!(refused.contains("another daemon"), "{refused}");
-        assert!(socket.exists(), "a live helper's socket is left alone");
-        drop(live);
-        let _ = std::fs::remove_dir_all(runtime);
-    }
-
-    /// Anything at the socket path that is not a socket is not the helper's
-    /// to remove; an existing directory is judged, never re-moded.
-    #[test]
-    fn claiming_refuses_a_foreign_file_and_a_loose_dir_and_changes_neither() {
-        use std::os::unix::fs::PermissionsExt;
-        let runtime = scratch("foreign");
-        let dir = runtime.join("oskar");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(dir.join("control.sock"), "not a socket").unwrap();
-        let refused = claim_runtime_dir(&runtime).unwrap_err();
-        assert!(refused.contains("is not a socket"), "{refused}");
-        assert_eq!(
-            std::fs::read_to_string(dir.join("control.sock")).unwrap(),
-            "not a socket"
-        );
-        std::fs::remove_file(dir.join("control.sock")).unwrap();
-
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
-        let refused = claim_runtime_dir(&runtime).unwrap_err();
-        assert!(refused.contains("mode 750"), "{refused}");
-        assert_eq!(mode_of(&dir), 0o750, "an existing directory is never re-moded");
-
-        std::fs::remove_dir(&dir).unwrap();
-        let elsewhere = scratch("elsewhere");
-        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
-        let refused = claim_runtime_dir(&runtime).unwrap_err();
-        assert!(refused.contains("symlink"), "{refused}");
-        let _ = std::fs::remove_dir_all(runtime);
-        let _ = std::fs::remove_dir_all(elsewhere);
     }
 
     #[test]

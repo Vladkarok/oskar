@@ -190,11 +190,18 @@ fn apply_locked(
     if shared.shutting_down {
         return "err shutting down".to_string();
     }
-    if let Command::Configure(ref config) = command {
+    if let Command::Configure(mut config) = command {
         // The user's own `kb_file` source is recorded first, in this same
         // typing-lock acquisition as the gate check above and the install
         // below (`Custody` states the orderings this keeps).
         custody.note_configure(&config.kb_file);
+        // Never treat our own published keymap as an input file: the
+        // compositor's RMLVO is the source and the published file is only
+        // ever this helper's output. Normalizing it here keeps `keeps_keymap`
+        // consistent after `share` and avoids reading or hashing our own file.
+        if custody.is_published(&config.kb_file) {
+            config.kb_file.clear();
+        }
         // A group the configure's own map cannot carry is refused whole,
         // with no device state changed. Bounded by the incoming map, never
         // the installed one, or a correct grow (one group to two) would be
@@ -215,7 +222,7 @@ fn apply_locked(
         // flips never pay a compile under the lock. The installed map's own
         // group count is the ceiling that fits it.
         let mark = kb_file_bytes.as_deref().map(hash_bytes);
-        let unchanged = shared.keeps_keymap(config, mark);
+        let unchanged = shared.keeps_keymap(&config, mark);
         if !unchanged {
             // Compile attempts pay the churn budget here, before any work,
             // so a file engineered to fail late in parse is still rate
@@ -242,16 +249,16 @@ fn apply_locked(
             if !group_in_range(config.group, shared.groups().max(1)) {
                 return "err bad group".to_string();
             }
-            shared.regroup(config);
+            shared.regroup(&config);
             true
         } else {
-            let Some(keymap) = InstalledKeymap::compile(config, kb_file_bytes.as_deref()) else {
+            let Some(keymap) = InstalledKeymap::compile(&config, kb_file_bytes.as_deref()) else {
                 return "err cannot configure keymap".to_string();
             };
             if !group_in_range(config.group, keymap.groups.max(1)) {
                 return "err bad group".to_string();
             }
-            shared.install(keymap)
+            shared.install(keymap, custody)
         };
         let _ = connection.flush();
         // The generation rides on the reply: it is what the
@@ -606,5 +613,32 @@ mod tests {
             }
             other => panic!("expected a configure, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn configure_naming_our_published_keymap_uses_rmlvo_without_reading_it() {
+        let (shared, custody, connection, scratch) = rig("published-rmlvo");
+        let config = crate::keymap::XkbConfig {
+            layouts: "us,ua".into(),
+            ..Default::default()
+        };
+        {
+            let mut state = shared.lock().unwrap();
+            state.installed = InstalledKeymap::compile(&config, None);
+            state.caps_gen = 1;
+        }
+        // After `share`, the compositor reports our own published keymap.xkb;
+        // the panel echoes that path on configure, even before/without reading it.
+        let published = scratch.join("keymap.xkb").to_string_lossy().to_string();
+        let echoed = crate::keymap::XkbConfig {
+            kb_file: published,
+            group: 1,
+            ..config.clone()
+        };
+        let before = crate::keymap::xkb_compiles();
+        let reply = apply(&shared, &custody, &connection, Command::Configure(echoed), 1);
+        assert_eq!(reply, "configured\t1", "echoing our published path must regroup, not fail");
+        assert_eq!(crate::keymap::xkb_compiles(), before, "same RMLVO must compile nothing");
+        let _ = std::fs::remove_dir_all(scratch);
     }
 }
