@@ -8,10 +8,15 @@
 //! hold, the share) and the shutdown (the restore and its advice).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::seat::{SeatBackend, SeatError};
+use crate::seat::{SeatBackend, SeatError, IO_BOUND};
+
+/// How often the readback after a `kb_file` change is retried, and how far
+/// apart: the setting is applied on the compositor's own loop.
+const READBACK_TRIES: u32 = 10;
+const READBACK_GAP: Duration = Duration::from_millis(50);
 
 /// The recovery record's file name, beside the published keymap in the
 /// runtime directory this helper owns — the one place `ProtectSystem=strict`
@@ -230,6 +235,18 @@ pub(crate) fn persist_user_source(dir: &Path, source: Option<&str>) -> std::io::
     std::fs::rename(&tmp, &target)
 }
 
+/// RAII guard for `Custody`'s `kb_file` gate: releases the gate and wakes
+/// the next waiter immediately on drop (no polling).
+struct KbFileGateGuard<'a>(&'a (Mutex<bool>, Condvar));
+
+impl Drop for KbFileGateGuard<'_> {
+    fn drop(&mut self) {
+        let mut held = self.0 .0.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = false;
+        self.0 .1.notify_one();
+    }
+}
+
 /// The custody of the compositor's `kb_file`: the helper's own files and
 /// what the compositor was last seen to hold.
 ///
@@ -257,6 +274,8 @@ pub(crate) fn persist_user_source(dir: &Path, source: Option<&str>) -> std::io::
 pub(crate) struct Custody {
     own: OwnFiles,
     seen: Mutex<LastSeen>,
+    kb_file_gate: (Mutex<bool>, Condvar),
+    readback_gap: Duration,
 }
 
 impl Custody {
@@ -264,7 +283,83 @@ impl Custody {
         Custody {
             own,
             seen: Mutex::new(LastSeen::Unknown),
+            kb_file_gate: (Mutex::new(false), Condvar::new()),
+            readback_gap: READBACK_GAP,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_readback_gap(mut self, gap: Duration) -> Self {
+        self.readback_gap = gap;
+        self
+    }
+
+    /// Takes the gate every change to the compositor's `kb_file` runs under,
+    /// waiting on a condition variable until `deadline`. Returns `None` if the
+    /// gate is still held when `deadline` passes.
+    fn lock_kb_file(&self, deadline: Instant) -> Option<KbFileGateGuard<'_>> {
+        let (lock, cvar) = &self.kb_file_gate;
+        let mut held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while *held {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            let (guard, _) = cvar
+                .wait_timeout(held, left)
+                .unwrap_or_else(PoisonError::into_inner);
+            held = guard;
+        }
+        *held = true;
+        Some(KbFileGateGuard(&self.kb_file_gate))
+    }
+
+    /// Reads `kb_file` back until it matches `value`, `READBACK_TRIES` are
+    /// exhausted, `deadline` passes, or `stopping` says shutdown has begun.
+    fn confirm_kb_file(
+        &self,
+        backend: &dyn SeatBackend,
+        value: &str,
+        deadline: Instant,
+        stopping: &dyn Fn() -> bool,
+    ) -> Result<(), SeatError> {
+        let mut last = Err(SeatError::NotApplied);
+        for attempt in 0..READBACK_TRIES {
+            if stopping() {
+                return Err(SeatError::ShuttingDown);
+            }
+            if attempt > 0 {
+                if !self.readback_gap.is_zero() {
+                    if deadline.saturating_duration_since(Instant::now()) <= self.readback_gap {
+                        return Err(SeatError::TimedOut);
+                    }
+                    std::thread::sleep(self.readback_gap);
+                } else if Instant::now() >= deadline {
+                    return Err(SeatError::TimedOut);
+                }
+                if stopping() {
+                    return Err(SeatError::ShuttingDown);
+                }
+            }
+            last = match backend.kb_file(deadline) {
+                Ok(actual) if actual == value => return Ok(()),
+                Ok(_) => Err(SeatError::NotApplied),
+                Err(error) => Err(error),
+            };
+            if last == Err(SeatError::TimedOut) {
+                break;
+            }
+        }
+        last
+    }
+
+    /// Puts `value` back as the compositor's `kb_file`, verified, inside its
+    /// own `PUT_BACK_BOUND` from now. Never interrupted by shutdown: this is
+    /// the step the shutdown exists to complete.
+    fn put_back(&self, backend: &dyn SeatBackend, value: &str) -> Result<(), SeatError> {
+        let deadline = Instant::now() + PUT_BACK_BOUND;
+        backend.write_kb_file(value, deadline)?;
+        self.confirm_kb_file(backend, value, deadline, &|| false)
     }
 
     /// A poisoned lock still guards a whole value: every write under it is
@@ -372,7 +467,7 @@ impl Custody {
         deadline: Instant,
         stopping: &dyn Fn() -> bool,
     ) -> Result<(), SeatError> {
-        let Some(_gate) = backend.lock_kb_file(deadline) else {
+        let Some(_gate) = self.lock_kb_file(deadline) else {
             return Err(SeatError::TimedOut);
         };
         if stopping() {
@@ -410,7 +505,7 @@ impl Custody {
             }
             backend.write_kb_file(wanted, deadline)?;
             step()?;
-            backend.confirm_kb_file(wanted, deadline, stopping)
+            self.confirm_kb_file(backend, wanted, deadline, stopping)
         })();
         match changed {
             Ok(()) => {
@@ -429,7 +524,7 @@ impl Custody {
                     );
                     return Err(error);
                 }
-                match put_back(backend, &captured) {
+                match self.put_back(backend, &captured) {
                     Ok(()) => self.observe(&captured),
                     Err(restore) => eprintln!(
                         "{}",
@@ -467,7 +562,7 @@ impl Custody {
     /// Bounded as the invariant below states: the gate wait, one read and
     /// the put-back, each on its own budget.
     pub(crate) fn restore_on_shutdown(&self, backend: &dyn SeatBackend) -> ShutdownRestore {
-        let Some(_gate) = backend.lock_kb_file(Instant::now() + SHUTDOWN_GATE_WAIT) else {
+        let Some(_gate) = self.lock_kb_file(Instant::now() + SHUTDOWN_GATE_WAIT) else {
             return ShutdownRestore::Failed(SeatError::TimedOut);
         };
         let current = match backend.kb_file(Instant::now() + IO_BOUND) {
@@ -478,10 +573,36 @@ impl Custody {
             return ShutdownRestore::NotOurs;
         }
         let value = self.shutdown_value();
-        match put_back(backend, &value) {
+        match self.put_back(backend, &value) {
             Ok(()) => ShutdownRestore::Restored(value),
             Err(error) => ShutdownRestore::Failed(error),
         }
+    }
+}
+
+/// `share`: points the compositor at a keymap file, or clears the setting.
+///
+/// The helper never checks the file itself: it runs in a mount namespace
+/// of its own (`PrivateTmp=yes`), so its view of a path is not the
+/// compositor's. The path only has to be absolute — a relative one would
+/// resolve against the compositor's working directory — and the
+/// compositor's read-back is the verification.
+pub(crate) fn share_reply(
+    backend: Option<&dyn SeatBackend>,
+    custody: &Custody,
+    path: Option<&str>,
+    stopping: &dyn Fn() -> bool,
+) -> String {
+    let Some(backend) = backend else {
+        return SeatError::NoBackend.reply();
+    };
+    if path.is_some_and(|path| !path.starts_with('/')) {
+        return SeatError::NotAbsolute.reply();
+    }
+    let deadline = Instant::now() + SHARE_BOUND;
+    match custody.share(backend, path, deadline, stopping) {
+        Ok(()) => "ok".to_string(),
+        Err(error) => error.reply(),
     }
 }
 
@@ -579,21 +700,9 @@ impl Advice<'_> {
 //   (main.rs) and systemd's 90 s default stop timeout (the unit sets no
 //   TimeoutStopSec). A compositor that answers takes milliseconds; the
 //   bounds only matter for one that does not.
-pub(crate) const IO_BOUND: Duration = Duration::from_secs(2);
 pub(crate) const SHARE_BOUND: Duration = Duration::from_secs(6);
 pub(crate) const PUT_BACK_BOUND: Duration = Duration::from_secs(5);
 pub(crate) const SHUTDOWN_GATE_WAIT: Duration = Duration::from_secs(7);
-
-/// Puts `value` back as the compositor's `kb_file`, verified, inside its
-/// own `PUT_BACK_BOUND` from now. No clear first: the value differs from
-/// what the compositor holds, or setting it is a no-op that leaves it in
-/// place either way. Never interrupted by shutdown: this is the step the
-/// shutdown exists to complete.
-fn put_back(backend: &dyn SeatBackend, value: &str) -> Result<(), SeatError> {
-    let deadline = Instant::now() + PUT_BACK_BOUND;
-    backend.write_kb_file(value, deadline)?;
-    backend.confirm_kb_file(value, deadline, &|| false)
-}
 
 #[cfg(test)]
 mod tests {
@@ -601,7 +710,8 @@ mod tests {
     use crate::seat::fake::{Answer, Call, ScriptedSeat};
 
     /// A custody over a scratch directory, never the live session's, with
-    /// the recovery record as given.
+    /// the recovery record as given and zero readback delay so tests exercise
+    /// the full retry loop instantly.
     fn scratch_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("osk-custody-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -612,7 +722,10 @@ mod tests {
     fn scratch(tag: &str, record: Option<&str>) -> (Custody, PathBuf) {
         let dir = scratch_dir(tag);
         persist_user_source(&dir, record).unwrap();
-        (Custody::new(OwnFiles::in_dir(&dir)), dir)
+        (
+            Custody::new(OwnFiles::in_dir(&dir)).with_readback_gap(Duration::ZERO),
+            dir,
+        )
     }
 
     fn recorded(dir: &Path) -> Option<String> {
@@ -894,8 +1007,8 @@ mod tests {
         custody.share(seat, path, Instant::now() + SHARE_BOUND, &|| false)
     }
 
-    fn gate_is_free(seat: &ScriptedSeat) -> bool {
-        seat.lock_kb_file(Instant::now()).is_some()
+    fn gate_is_free(custody: &Custody) -> bool {
+        custody.lock_kb_file(Instant::now()).is_some()
     }
 
     /// A share captures, sets and reads back; a change to a different
@@ -917,7 +1030,56 @@ mod tests {
         assert_eq!(share(&seat, &custody, None), Ok(()));
         assert_eq!(seat.held(), "");
         assert_eq!(seat.writes(), ["", ours.as_str(), ""]);
-        assert!(gate_is_free(&seat));
+        assert!(gate_is_free(&custody));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Confirm retry loop: a compositor that applies `kb_file` after several
+    /// reads succeeds without rolling back; one that never applies fails after
+    /// `READBACK_TRIES` attempts; shutdown mid-retry stops immediately.
+    #[test]
+    fn confirm_retries_lagging_compositor_and_aborts_on_shutdown() {
+        let (custody, dir) = scratch("share-retry", None);
+        let ours = published(&custody);
+
+        // Applies on the 4th read (3 stale reads first).
+        let target = ours.clone();
+        let seat = ScriptedSeat::holding(CUSTOM)
+            .answering(move |v| (v == target).then_some(Answer::Lag(3)));
+        assert_eq!(share(&seat, &custody, Some(&ours)), Ok(()));
+        assert_eq!(seat.held(), ours);
+        assert_eq!(
+            seat.calls().iter().filter(|c| **c == Call::Read).count(),
+            1 + 4,
+            "initial capture read plus 4 confirm reads"
+        );
+
+        // Never applies: tries READBACK_TRIES times, then puts back CUSTOM.
+        let target = ours.clone();
+        let seat = ScriptedSeat::holding(CUSTOM)
+            .answering(move |v| (v == target).then_some(Answer::Drop));
+        assert_eq!(share(&seat, &custody, Some(&ours)), Err(SeatError::NotApplied));
+        assert_eq!(
+            seat.calls().iter().filter(|c| **c == Call::Read).count(),
+            1 + READBACK_TRIES as usize + 1,
+            "capture + 10 confirm reads + 1 put-back confirm read"
+        );
+
+        // Shutdown arrives after the 2nd confirm read (call 4 overall): stops
+        // retrying immediately instead of burning remaining attempts.
+        let target = ours.clone();
+        let seat = ScriptedSeat::holding(CUSTOM)
+            .answering(move |v| (v == target).then_some(Answer::Drop))
+            .stopping_after(4);
+        assert_eq!(
+            custody.share(&seat, Some(&ours), Instant::now() + SHARE_BOUND, &|| seat.stopped()),
+            Err(SeatError::ShuttingDown)
+        );
+        assert_eq!(seat.held(), CUSTOM);
+        assert!(
+            seat.calls().iter().filter(|c| **c == Call::Read).count() < READBACK_TRIES as usize,
+            "shutdown must abort confirm retries early"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -961,7 +1123,7 @@ mod tests {
             Err(SeatError::Refused("error: share".into()))
         );
         assert_eq!(seat.writes(), [ours.as_str(), CUSTOM]);
-        assert!(gate_is_free(&seat));
+        assert!(gate_is_free(&custody));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -992,7 +1154,7 @@ mod tests {
             );
             assert_eq!(seat.held(), held, "stop after call {after}");
             assert_eq!(seat.writes(), writes, "stop after call {after}");
-            assert!(gate_is_free(&seat), "stop after call {after}");
+            assert!(gate_is_free(&custody), "stop after call {after}");
         }
         // A stop seen before anything was asked asks nothing.
         let seat = ScriptedSeat::holding(&ours).stopping_after(0);
@@ -1016,7 +1178,7 @@ mod tests {
         // The panel matches this reply literally.
         let seat = ScriptedSeat::holding("keymaps/mine.xkb");
         assert_eq!(
-            crate::seat::share_reply(Some(&seat), &custody, Some(&ours), &|| false),
+            share_reply(Some(&seat), &custody, Some(&ours), &|| false),
             "err user keymap not restorable"
         );
 
@@ -1065,7 +1227,7 @@ mod tests {
             custody.restore_on_shutdown(&seat),
             ShutdownRestore::Failed(SeatError::Refused("error: no".into()))
         );
-        assert!(gate_is_free(&seat));
+        assert!(gate_is_free(&custody));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1079,7 +1241,7 @@ mod tests {
 
         // Another change holds the gate past the deadline: nothing is asked.
         let seat = ScriptedSeat::holding(CUSTOM);
-        let held = seat.lock_kb_file(Instant::now()).unwrap();
+        let held = custody.lock_kb_file(Instant::now()).unwrap();
         let started = Instant::now();
         assert_eq!(
             custody.share(&seat, Some(&ours), started + short, &|| false),

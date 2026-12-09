@@ -1,12 +1,12 @@
-//! The session around the helper: its runtime directory, the physical
-//! keyboards the seat carries, and the compositor-neutral half of the seat
-//! verbs (`SeatBackend`).
+//! The session around the helper: the physical keyboards the seat carries,
+//! and the compositor-neutral half of the seat verbs (`SeatBackend`).
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::custody::{Custody, IO_BOUND, SHARE_BOUND};
+/// Per-request bound on compositor IPC calls (custody.rs states the
+/// composite share/restore bounds built on top of this).
+pub(crate) const IO_BOUND: Duration = Duration::from_secs(2);
 
 /// The names Hyprland gives kernel input devices that udev identifies as
 /// keyboards, excluding any libinput device group that also owns a pointer.
@@ -270,42 +270,9 @@ pub(crate) trait SeatBackend: Send + Sync {
     /// Sets the compositor's `kb_file` to `value` (empty clears it), without
     /// verifying: `Ok` is the compositor accepting the request.
     fn write_kb_file(&self, value: &str, deadline: Instant) -> Result<(), SeatError>;
-    /// Reads `kb_file` back until it is `value` or `deadline` passes, and
-    /// stops early with `ShuttingDown` once `stopping` says so.
-    fn confirm_kb_file(
-        &self,
-        value: &str,
-        deadline: Instant,
-        stopping: &dyn Fn() -> bool,
-    ) -> Result<(), SeatError>;
-    /// Takes the gate every change to this compositor's `kb_file` runs
-    /// under, so a `share` from one connection never interleaves with
-    /// another's, or with the restore on shutdown. One per compositor, not
-    /// per process. Waits for it until `deadline` (`gate_by`); `None` when
-    /// it is still held then.
-    fn lock_kb_file(&self, deadline: Instant) -> Option<KbFileGuard<'_>>;
     /// Starts delivering events to `sink` on threads of the backend's own.
     /// Their failure ends the events, never the helper.
     fn watch(self: std::sync::Arc<Self>, sink: std::sync::Arc<dyn EventSink>);
-}
-
-/// Held while a change to the compositor's `kb_file` runs.
-pub(crate) type KbFileGuard<'a> = MutexGuard<'a, ()>;
-
-/// Waits for `gate` until `deadline`, polling: a backend's `lock_kb_file`.
-pub(crate) fn gate_by(gate: &Mutex<()>, deadline: Instant) -> Option<KbFileGuard<'_>> {
-    loop {
-        match gate.try_lock() {
-            Ok(guard) => return Some(guard),
-            // A panicked holder changed nothing this waiter relies on: the
-            // gate orders writes, it guards no data.
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        }
-    }
 }
 
 /// xkb's human names for layout codes, the table the panel labels with.
@@ -398,6 +365,22 @@ fn seat_json(
 /// being answered. Both compositor reads must succeed — a failed kb_file
 /// read is an error, never an empty value.
 pub(crate) fn seat_reply(backend: Option<&dyn SeatBackend>, observe: &dyn Fn(&str)) -> String {
+    seat_reply_with_paths(
+        backend,
+        observe,
+        Path::new("/sys/class/input"),
+        Path::new("/run/udev/data"),
+        Path::new(BASE_LST),
+    )
+}
+
+fn seat_reply_with_paths(
+    backend: Option<&dyn SeatBackend>,
+    observe: &dyn Fn(&str),
+    input_root: &Path,
+    udev_root: &Path,
+    base_lst_path: &Path,
+) -> String {
     let Some(backend) = backend else {
         return SeatError::NoBackend.reply();
     };
@@ -414,8 +397,8 @@ pub(crate) fn seat_reply(backend: Option<&dyn SeatBackend>, observe: &dyn Fn(&st
         Err(error) => return error.reply(),
     };
     observe(&kb_file);
-    let safe = physical_keyboard_names(Path::new("/sys/class/input"), Path::new("/run/udev/data"));
-    let base_lst = std::fs::File::open(BASE_LST)
+    let safe = physical_keyboard_names(input_root, udev_root);
+    let base_lst = std::fs::File::open(base_lst_path)
         .and_then(|file| {
             use std::io::Read;
             let mut text = String::new();
@@ -438,132 +421,14 @@ pub(crate) fn switch_reply(backend: Option<&dyn SeatBackend>, device: &str, grou
     }
 }
 
-/// `share`: points the compositor at a keymap file, or clears the setting.
-///
-/// The helper never checks the file itself: it runs in a mount namespace
-/// of its own (`PrivateTmp=yes`), so its view of a path is not the
-/// compositor's. The path only has to be absolute — a relative one would
-/// resolve against the compositor's working directory — and the
-/// compositor's read-back is the verification.
-pub(crate) fn share_reply(
-    backend: Option<&dyn SeatBackend>,
-    custody: &Custody,
-    path: Option<&str>,
-    stopping: &dyn Fn() -> bool,
-) -> String {
-    let Some(backend) = backend else {
-        return SeatError::NoBackend.reply();
-    };
-    if path.is_some_and(|path| !path.starts_with('/')) {
-        return SeatError::NotAbsolute.reply();
-    }
-    let deadline = Instant::now() + SHARE_BOUND;
-    match custody.share(backend, path, deadline, stopping) {
-        Ok(()) => "ok".to_string(),
-        Err(error) => error.reply(),
-    }
-}
-
-/// Wakes on event nodes appearing in or vanishing from an input device
-/// directory (`/dev/input`): the kernel's own record of hotplug, which
-/// needs neither udev's netlink socket nor a subprocess.
-pub(crate) struct InputNodeWatch {
-    fd: std::os::fd::OwnedFd,
-}
-
-impl InputNodeWatch {
-    pub(crate) fn open(dir: &Path) -> Option<Self> {
-        use std::os::fd::FromRawFd;
-        use std::os::unix::ffi::OsStrExt;
-        let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-        // SAFETY: inotify_init1 takes flags only; a non-negative return is a
-        // fresh descriptor this frame owns from here on.
-        let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        if raw < 0 {
-            return None;
-        }
-        // SAFETY: `raw` was just returned by inotify_init1 and nothing else owns it.
-        let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
-        let mask = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM;
-        // SAFETY: the descriptor is live and `dir` is a NUL-terminated path.
-        let watch = unsafe {
-            libc::inotify_add_watch(std::os::fd::AsRawFd::as_raw_fd(&fd), dir.as_ptr(), mask)
-        };
-        (watch >= 0).then_some(InputNodeWatch { fd })
-    }
-
-    /// Waits up to `timeout` (forever for `None`) and reports whether an
-    /// `event*` node came or went. `Ok(false)` covers both a timeout and a
-    /// wake for other names (`js0`, `by-id`), so callers loop.
-    pub(crate) fn wait(&self, timeout: Option<std::time::Duration>) -> std::io::Result<bool> {
-        use std::os::fd::AsRawFd;
-        let raw = self.fd.as_raw_fd();
-        let mut poll = libc::pollfd {
-            fd: raw,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ms = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128) as libc::c_int);
-        // SAFETY: one pollfd, owned by this frame, for a live descriptor.
-        let ready = unsafe { libc::poll(&mut poll, 1, ms) };
-        if ready < 0 {
-            let error = std::io::Error::last_os_error();
-            return if error.kind() == std::io::ErrorKind::Interrupted {
-                Ok(false)
-            } else {
-                Err(error)
-            };
-        }
-        if ready == 0 {
-            return Ok(false);
-        }
-        let mut changed = false;
-        // Aligned for the kernel's inotify_event records.
-        let mut buf = [0u64; 512];
-        loop {
-            // SAFETY: the buffer is owned, writable and its byte length is
-            // passed; the descriptor is non-blocking so this cannot park.
-            let read = unsafe {
-                libc::read(raw, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf))
-            };
-            if read <= 0 {
-                break;
-            }
-            // SAFETY: the kernel wrote `read` bytes into `buf`.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), read as usize)
-            };
-            changed |= event_node_named(bytes);
-        }
-        Ok(changed)
-    }
-}
-
-/// Whether a batch of raw inotify records names an `event*` node. A queue
-/// overflow counts too: the events it dropped may have been exactly those.
-fn event_node_named(mut bytes: &[u8]) -> bool {
-    // struct inotify_event: wd (i32), mask, cookie, len (u32), then `len`
-    // bytes of NUL-padded name.
-    const HEADER: usize = 16;
-    let mut named = false;
-    while bytes.len() >= HEADER {
-        let mask = u32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-        let len = u32::from_ne_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
-        let Some(name) = bytes.get(HEADER..HEADER + len) else {
-            break;
-        };
-        named |= mask & libc::IN_Q_OVERFLOW != 0 || name.starts_with(b"event");
-        bytes = &bytes[HEADER + len..];
-    }
-    named
-}
-
 /// A `SeatBackend` played from a script rather than a compositor, for the
 /// orchestration written against the trait: custody's share and restore,
 /// and the seat verbs. It holds one `kb_file` value, answers each write
 /// per value, can be slowed per call, and records every call in order.
 #[cfg(test)]
 pub(crate) mod fake {
+    use std::sync::Mutex;
+
     use super::*;
 
     /// One request the fake answered, in the order it was asked.
@@ -579,6 +444,8 @@ pub(crate) mod fake {
         Refuse(&'static str),
         /// Accepted, and the setting is left empty instead.
         Drop,
+        /// Accepted, and the setting takes effect only after `reads` reads.
+        Lag(usize),
     }
 
     type ByValue = Box<dyn Fn(&str) -> Option<Answer> + Send + Sync>;
@@ -587,6 +454,7 @@ pub(crate) mod fake {
     pub(crate) struct ScriptedSeat {
         keyboards: Result<Vec<Keyboard>, SeatError>,
         held: Mutex<String>,
+        pending_apply: Mutex<Option<(usize, String)>>,
         read_error: Option<SeatError>,
         answer: ByValue,
         delay: ByCall,
@@ -596,7 +464,6 @@ pub(crate) mod fake {
         answered: Mutex<Vec<Instant>>,
         /// When the compositor is done serving what it was asked last.
         busy_until: Mutex<Option<Instant>>,
-        gate: Mutex<()>,
     }
 
     impl ScriptedSeat {
@@ -605,6 +472,7 @@ pub(crate) mod fake {
             ScriptedSeat {
                 keyboards: Ok(Vec::new()),
                 held: Mutex::new(value.to_string()),
+                pending_apply: Mutex::new(None),
                 read_error: None,
                 answer: Box::new(|_| None),
                 delay: Box::new(|_, _| Duration::ZERO),
@@ -612,7 +480,6 @@ pub(crate) mod fake {
                 calls: Mutex::new(Vec::new()),
                 answered: Mutex::new(Vec::new()),
                 busy_until: Mutex::new(None),
-                gate: Mutex::new(()),
             }
         }
 
@@ -716,6 +583,16 @@ pub(crate) mod fake {
             if Instant::now() >= deadline {
                 return Err(SeatError::TimedOut);
             }
+            let mut pending = self.pending_apply.lock().unwrap();
+            if let Some((remaining, value)) = pending.as_mut() {
+                if *remaining == 0 {
+                    *self.held.lock().unwrap() = std::mem::take(value);
+                    *pending = None;
+                } else {
+                    *remaining -= 1;
+                }
+            }
+            drop(pending);
             match &self.read_error {
                 Some(error) => Err(error.clone()),
                 None => Ok(self.held()),
@@ -737,10 +614,16 @@ pub(crate) mod fake {
             let applied = match (self.answer)(value) {
                 Some(Answer::Refuse(why)) => Err(SeatError::Refused(why.to_string())),
                 Some(Answer::Drop) => {
+                    *self.pending_apply.lock().unwrap() = None;
                     self.held.lock().unwrap().clear();
                     Ok(())
                 }
+                Some(Answer::Lag(reads)) => {
+                    *self.pending_apply.lock().unwrap() = Some((reads, value.to_string()));
+                    Ok(())
+                }
                 None => {
+                    *self.pending_apply.lock().unwrap() = None;
                     *self.held.lock().unwrap() = value.to_string();
                     Ok(())
                 }
@@ -751,27 +634,6 @@ pub(crate) mod fake {
             applied
         }
 
-        /// One read-back: the fake applies a write at once.
-        fn confirm_kb_file(
-            &self,
-            value: &str,
-            deadline: Instant,
-            stopping: &dyn Fn() -> bool,
-        ) -> Result<(), SeatError> {
-            if stopping() {
-                return Err(SeatError::ShuttingDown);
-            }
-            if self.kb_file(deadline)? == value {
-                Ok(())
-            } else {
-                Err(SeatError::NotApplied)
-            }
-        }
-
-        fn lock_kb_file(&self, deadline: Instant) -> Option<KbFileGuard<'_>> {
-            gate_by(&self.gate, deadline)
-        }
-
         fn watch(self: std::sync::Arc<Self>, _sink: std::sync::Arc<dyn EventSink>) {}
     }
 }
@@ -779,6 +641,7 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use crate::custody::{share_reply, Custody};
     use super::fake::ScriptedSeat;
     use super::*;
 
@@ -975,42 +838,6 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_overflow_reads_as_a_change() {
-        let record = |mask: u32, name: &[u8]| {
-            let mut bytes = Vec::new();
-            bytes.extend_from_slice(&(-1i32).to_ne_bytes());
-            bytes.extend_from_slice(&mask.to_ne_bytes());
-            bytes.extend_from_slice(&0u32.to_ne_bytes());
-            bytes.extend_from_slice(&(name.len() as u32).to_ne_bytes());
-            bytes.extend_from_slice(name);
-            bytes
-        };
-        assert!(event_node_named(&record(libc::IN_Q_OVERFLOW, b"")));
-        assert!(!event_node_named(&record(libc::IN_CREATE, b"js0\0\0\0\0\0")));
-        let mut both = record(libc::IN_CREATE, b"js0\0\0\0\0\0");
-        both.extend(record(libc::IN_DELETE, b"event3\0\0"));
-        assert!(event_node_named(&both));
-    }
-
-    #[test]
-    fn the_input_node_watch_wakes_for_event_nodes_only() {
-        let dir = std::env::temp_dir().join(format!("osk-input-watch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let watch = InputNodeWatch::open(&dir).expect("inotify on a temp dir");
-        let short = Some(std::time::Duration::from_millis(100));
-        assert!(!watch.wait(short).unwrap(), "nothing happened yet");
-        std::fs::write(dir.join("js0"), "").unwrap();
-        assert!(!watch.wait(short).unwrap(), "not an event node");
-        std::fs::write(dir.join("event42"), "").unwrap();
-        assert!(watch.wait(short).unwrap(), "an event node appeared");
-        std::fs::remove_file(dir.join("event42")).unwrap();
-        assert!(watch.wait(short).unwrap(), "an event node vanished");
-        assert!(InputNodeWatch::open(&dir.join("absent")).is_none());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn startup_inventory_rejects_a_mouse_keyboard_interface() {
         let root =
             std::env::temp_dir().join(format!("oskar-device-test-{}", std::process::id()));
@@ -1073,6 +900,32 @@ mod tests {
             physical_keyboard_names(&input, &udev),
             vec!["qemu-usb-keyboard"]
         );
+
+        // Deterministic `seat_reply` over scratch sysfs, udev, and base.lst.
+        let base_lst = root.join("base.lst");
+        std::fs::write(
+            &base_lst,
+            "! layout\n  us  English (US)\n  ua  Ukrainian\n",
+        )
+        .unwrap();
+        let seat = ScriptedSeat::holding("/home/u/custom.xkb").with_keyboards(Ok(vec![Keyboard {
+            name: "qemu-usb-keyboard".into(),
+            main: true,
+            active_layout_index: 1,
+            layout: "us,ua".into(),
+            ..Keyboard::default()
+        }]));
+        let observed = std::cell::RefCell::new(String::new());
+        let reply = seat_reply_with_paths(
+            Some(&seat),
+            &|kb| *observed.borrow_mut() = kb.to_string(),
+            &input,
+            &udev,
+            &base_lst,
+        );
+        assert_eq!(*observed.borrow(), "/home/u/custom.xkb");
+        assert!(reply.contains("\"safe\":[\"qemu-usb-keyboard\"]"), "{reply}");
+        assert!(reply.contains("\"titles\":{\"us\":\"English (US)\",\"ua\":\"Ukrainian\"}"), "{reply}");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

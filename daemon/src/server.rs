@@ -9,13 +9,11 @@ use std::thread;
 use std::time::Instant;
 
 use crate::apply::TypingCore;
-use crate::custody::Custody;
+use crate::custody::{share_reply, Custody};
 use crate::deadlines::{wait_until, Deadlines, Site, Verdict, WRITE_BOUND};
 use crate::events::{Outbox, Subscribers};
 use crate::protocol::{negotiate, parse_wire, SeatCommand, WireLine};
-use crate::seat::{
-    seat_reply, share_reply, startup_keyboard_reply, switch_reply, SeatBackend, SeatError,
-};
+use crate::seat::{seat_reply, startup_keyboard_reply, switch_reply, SeatBackend, SeatError};
 
 /// The compositor seat backend, if this session has one. Shared by every
 /// connection; its calls never take the typing lock.

@@ -16,14 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::json;
-use crate::seat::{
-    gate_by, EventSink, InputNodeWatch, KbFileGuard, Keyboard, SeatBackend, SeatError, SeatEvent,
-};
+use crate::seat::{EventSink, Keyboard, SeatBackend, SeatError, SeatEvent, IO_BOUND};
 
-// Every socket1 exchange — connect, write, read to EOF — finishes inside
-// IO_BOUND (custody.rs, where the bounds built on it are stated together),
-// measured absolutely: a compositor trickling bytes cannot stretch it.
-use crate::custody::IO_BOUND;
 /// A `j/devices` answer is a few KiB per dozen devices; anything past this
 /// is not an answer the seat verbs can use.
 const MAX_REPLY: usize = 1024 * 1024;
@@ -33,15 +27,10 @@ const MAX_REPLY: usize = 1024 * 1024;
 const MAX_REQUEST: usize = 8 * 1024;
 /// One socket2 line past this is skipped whole, not buffered.
 const MAX_EVENT_LINE: usize = 64 * 1024;
-/// How often the readback after a `kb_file` change is retried, and how far
-/// apart: the setting is applied on the compositor's own loop.
-const READBACK_TRIES: u32 = 10;
-const READBACK_GAP: Duration = Duration::from_millis(50);
 
 pub(crate) struct Hyprland {
     socket1: PathBuf,
     socket2: PathBuf,
-    kb_file_gate: std::sync::Mutex<()>,
 }
 
 impl Hyprland {
@@ -62,7 +51,6 @@ impl Hyprland {
         Hyprland {
             socket1: dir.join(".socket.sock"),
             socket2: dir.join(".socket2.sock"),
-            kb_file_gate: std::sync::Mutex::new(()),
         }
     }
 
@@ -237,41 +225,6 @@ impl SeatBackend for Hyprland {
             return Err(SeatError::TooLong);
         }
         Self::timed(self.command_by(&body, deadline), deadline)
-    }
-
-    fn lock_kb_file(&self, deadline: Instant) -> Option<KbFileGuard<'_>> {
-        gate_by(&self.kb_file_gate, deadline)
-    }
-
-    fn confirm_kb_file(
-        &self,
-        value: &str,
-        deadline: Instant,
-        stopping: &dyn Fn() -> bool,
-    ) -> Result<(), SeatError> {
-        // Read back rather than trust: `eval` answers `ok` for a call the
-        // parser accepted, which is not the value being in place.
-        let mut last = Err(SeatError::NotApplied);
-        for attempt in 0..READBACK_TRIES {
-            if stopping() {
-                return Err(SeatError::ShuttingDown);
-            }
-            if attempt > 0 {
-                if deadline.saturating_duration_since(Instant::now()) <= READBACK_GAP {
-                    return Err(SeatError::TimedOut);
-                }
-                thread::sleep(READBACK_GAP);
-            }
-            last = match self.kb_file(deadline) {
-                Ok(actual) if actual == value => return Ok(()),
-                Ok(_) => Err(SeatError::NotApplied),
-                Err(error) => Err(error),
-            };
-            if last == Err(SeatError::TimedOut) {
-                break;
-            }
-        }
-        last
     }
 
     fn watch(self: Arc<Self>, sink: Arc<dyn EventSink>) {
@@ -537,6 +490,98 @@ fn connect_nonblocking(path: &Path) -> std::io::Result<UnixStream> {
         return Err(std::io::ErrorKind::WouldBlock.into());
     }
     Err(error)
+}
+
+/// Wakes on event nodes appearing in or vanishing from an input device
+/// directory (`/dev/input`): the kernel's own record of hotplug, which
+/// needs neither udev's netlink socket nor a subprocess.
+struct InputNodeWatch {
+    fd: std::os::fd::OwnedFd,
+}
+
+impl InputNodeWatch {
+    fn open(dir: &Path) -> Option<Self> {
+        use std::os::fd::FromRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+        // SAFETY: inotify_init1 takes flags only; a non-negative return is a
+        // fresh descriptor this frame owns from here on.
+        let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if raw < 0 {
+            return None;
+        }
+        // SAFETY: `raw` was just returned by inotify_init1 and nothing else owns it.
+        let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
+        let mask = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM;
+        // SAFETY: the descriptor is live and `dir` is a NUL-terminated path.
+        let watch = unsafe {
+            libc::inotify_add_watch(std::os::fd::AsRawFd::as_raw_fd(&fd), dir.as_ptr(), mask)
+        };
+        (watch >= 0).then_some(InputNodeWatch { fd })
+    }
+
+    /// Waits up to `timeout` (forever for `None`) and reports whether an
+    /// `event*` node came or went. `Ok(false)` covers both a timeout and a
+    /// wake for other names (`js0`, `by-id`), so callers loop.
+    fn wait(&self, timeout: Option<std::time::Duration>) -> std::io::Result<bool> {
+        use std::os::fd::AsRawFd;
+        let raw = self.fd.as_raw_fd();
+        let mut poll = libc::pollfd {
+            fd: raw,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128) as libc::c_int);
+        // SAFETY: one pollfd, owned by this frame, for a live descriptor.
+        let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            return if error.kind() == std::io::ErrorKind::Interrupted {
+                Ok(false)
+            } else {
+                Err(error)
+            };
+        }
+        if ready == 0 {
+            return Ok(false);
+        }
+        let mut changed = false;
+        // Aligned for the kernel's inotify_event records.
+        let mut buf = [0u64; 512];
+        loop {
+            // SAFETY: the buffer is owned, writable and its byte length is
+            // passed; the descriptor is non-blocking so this cannot park.
+            let read = unsafe {
+                libc::read(raw, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf))
+            };
+            if read <= 0 {
+                break;
+            }
+            // SAFETY: the kernel wrote `read` bytes into `buf`.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), read as usize)
+            };
+            changed |= event_node_named(bytes);
+        }
+        Ok(changed)
+    }
+}
+
+/// Whether a batch of raw inotify records names an `event*` node. A queue
+/// overflow counts too: the events it dropped may have been exactly those.
+fn event_node_named(mut bytes: &[u8]) -> bool {
+    const HEADER: usize = 16;
+    let mut named = false;
+    while bytes.len() >= HEADER {
+        let mask = u32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let len = u32::from_ne_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+        let Some(name) = bytes.get(HEADER..HEADER + len) else {
+            break;
+        };
+        named |= mask & libc::IN_Q_OVERFLOW != 0 || name.starts_with(b"event");
+        bytes = &bytes[HEADER + len..];
+    }
+    named
 }
 
 #[cfg(test)]
@@ -1016,6 +1061,42 @@ mod tests {
         assert_eq!(Hyprland::at(&dir).keyboards(), Err(SeatError::Unreachable));
         assert!(started.elapsed() < IO_BOUND + Duration::from_millis(500));
         let _ = held.join();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_queue_overflow_reads_as_a_change() {
+        let record = |mask: u32, name: &[u8]| {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&(-1i32).to_ne_bytes());
+            bytes.extend_from_slice(&mask.to_ne_bytes());
+            bytes.extend_from_slice(&0u32.to_ne_bytes());
+            bytes.extend_from_slice(&(name.len() as u32).to_ne_bytes());
+            bytes.extend_from_slice(name);
+            bytes
+        };
+        assert!(event_node_named(&record(libc::IN_Q_OVERFLOW, b"")));
+        assert!(!event_node_named(&record(libc::IN_CREATE, b"js0\0\0\0\0\0")));
+        let mut both = record(libc::IN_CREATE, b"js0\0\0\0\0\0");
+        both.extend(record(libc::IN_DELETE, b"event3\0\0"));
+        assert!(event_node_named(&both));
+    }
+
+    #[test]
+    fn the_input_node_watch_wakes_for_event_nodes_only() {
+        let dir = std::env::temp_dir().join(format!("osk-input-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let watch = InputNodeWatch::open(&dir).expect("inotify on a temp dir");
+        let short = Some(std::time::Duration::from_millis(100));
+        assert!(!watch.wait(short).unwrap(), "nothing happened yet");
+        std::fs::write(dir.join("js0"), "").unwrap();
+        assert!(!watch.wait(short).unwrap(), "not an event node");
+        std::fs::write(dir.join("event42"), "").unwrap();
+        assert!(watch.wait(short).unwrap(), "an event node appeared");
+        std::fs::remove_file(dir.join("event42")).unwrap();
+        assert!(watch.wait(short).unwrap(), "an event node vanished");
+        assert!(InputNodeWatch::open(&dir.join("absent")).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
