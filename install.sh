@@ -54,13 +54,22 @@ done
 record() { bash "$here/bin/oskar" record "$@"; }
 ours() { record matches "$1" >/dev/null 2>&1; }
 
-# ---- 0. the record must be writable before anything is decided by it ----
-# Warn if qt6-declarative predates the QTBUG-149610 fix (decisions §120).
-if command -v pacman >/dev/null 2>&1 && command -v vercmp >/dev/null 2>&1; then
-  qt_ver="$(pacman -Q qt6-declarative 2>/dev/null | awk '{print $2}' || true)"
-  if [[ -n "$qt_ver" && "$(vercmp "$qt_ver" 6.12.1)" -lt 0 ]]; then
-    echo "install.sh: warning: qt6-declarative $qt_ver is older than 6.12.1; update Qt to avoid unbounded clipboard reads in colour fields (QTBUG-149610)" >&2
+# ---- 0. the Qt version and record must hold before anything is decided ----
+# Require qt6-declarative >= 6.12.1 on both source and --prebuilt install paths
+# (QTBUG-149610: older Qt TextInput reads the full clipboard offer on every
+# clipboard change; decisions §120).
+if ! command -v pacman >/dev/null 2>&1; then
+  echo "install.sh: cannot verify qt6-declarative >= 6.12.1 (pacman not found); nothing was changed" >&2
+  exit 1
+fi
+if ! pacman -T 'qt6-declarative>=6.12.1' >/dev/null 2>&1; then
+  qt_line="$(pacman -Q qt6-declarative 2>/dev/null || true)"
+  if [[ -n "$qt_line" ]]; then
+    echo "install.sh: $qt_line is older than 6.12.1 (QTBUG-149610: older Qt triggers unbounded clipboard reads in colour fields). Update qt6-declarative first; nothing was changed" >&2
+  else
+    echo "install.sh: qt6-declarative >= 6.12.1 is required (not installed); nothing was changed" >&2
   fi
+  exit 1
 fi
 if ! record usable; then
   echo "install.sh: the install record cannot be kept (reason above); nothing was changed" >&2

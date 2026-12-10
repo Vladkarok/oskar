@@ -60,6 +60,7 @@ for stub in omarchy omarchy-shell; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/omarchy.log"\nexit 0\n' "$stub" "$sandbox" > "$sandbox/bin/$stub"
 done
 for stub in hyprctl jq wl-copy wl-paste; do printf '#!/bin/sh\nexit 0\n' > "$sandbox/bin/$stub"; done
+printf '#!/bin/sh\nif [ "$1" = "-T" ] && [ "$2" = "qt6-declarative>=6.12.1" ]; then\n  [ -n "$STUB_QT_VER" ] || { echo "$2"; exit 127; }\n  [ "$(vercmp "$STUB_QT_VER" 6.12.1)" -ge 0 ] && exit 0\n  echo "$2"; exit 127\nfi\nif [ "$1" = "-Q" ] && [ "$2" = "qt6-declarative" ]; then\n  [ -n "$STUB_QT_VER" ] || exit 1\n  echo "qt6-declarative $STUB_QT_VER"\n  exit 0\nfi\nexit 1\n' > "$sandbox/bin/pacman"
 printf '#!/bin/sh\necho "\tlibxkbcommon.so.0 (libc6,x86-64) => /usr/lib/libxkbcommon.so.0"\n' > "$sandbox/bin/ldconfig"
 chmod +x "$sandbox"/bin/*
 # Stand-ins for a write that fails part-way: an ln that cannot link,
@@ -68,13 +69,18 @@ mkdir -p "$sandbox/failln" "$sandbox/shortinstall"
 printf '#!/bin/sh\necho "ln: Permission denied" >&2; exit 1\n' > "$sandbox/failln/ln"
 printf '#!/bin/sh\nfor a; do last="$a"; done\nprintf short > "$last"\necho "install: No space left on device" >&2; exit 1\n' > "$sandbox/shortinstall/install"
 chmod +x "$sandbox/failln/ln" "$sandbox/shortinstall/install"
-for tool in bash sh tar sed grep find install ln mkdir readlink dirname basename uname head mktemp rm cat cmp printf cut sort seq sleep timeout gzip tr mv date realpath pwd sha256sum chmod; do
+for tool in bash sh tar sed grep find install ln mkdir readlink dirname basename uname head mktemp rm cat cmp printf cut sort seq sleep timeout gzip tr mv date realpath pwd sha256sum chmod vercmp; do
   path=$(command -v "$tool" 2>/dev/null) && ln -s "$path" "$sandbox/toolbox/$tool"
 done
 printf '#!/bin/sh\necho "cargo must not run" >&2; exit 99\n' > "$sandbox/withcargo/cargo"; chmod +x "$sandbox/withcargo/cargo"
 printf '#!/bin/sh\necho 20260101-000000\n' > "$sandbox/datestub/date"; chmod +x "$sandbox/datestub/date"
-mkdir -p "$sandbox/nosha"
-for t in "$sandbox"/toolbox/*; do [[ "$(basename "$t")" == sha256sum ]] || ln -s "$(readlink "$t")" "$sandbox/nosha/$(basename "$t")"; done
+mkdir -p "$sandbox/nosha" "$sandbox/nopacman"
+for t in "$sandbox"/toolbox/*; do
+  [[ "$(basename "$t")" == sha256sum ]] || ln -s "$(readlink "$t")" "$sandbox/nosha/$(basename "$t")"
+done
+for t in "$sandbox"/bin/*; do
+  [[ "$(basename "$t")" == pacman ]] || ln -s "$t" "$sandbox/nopacman/$(basename "$t")"
+done
 
 # A prebuilt tarball with the release's layout; its helper is a plain
 # script that says nothing about what it is.
@@ -93,7 +99,8 @@ sbx() {
     XDG_CONFIG_HOME="$home/.config" PATH="$tpath" STUB_ACTIVE="${STUB_ACTIVE:-1}" \
     ${state_home_override:+XDG_STATE_HOME="$state_home_override"} \
     ${config_home_override:+XDG_CONFIG_HOME="$config_home_override"} \
-    STUB_FRAGMENT="${STUB_FRAGMENT:-auto}" STUB_SYSTEM_UNIT="${STUB_SYSTEM_UNIT:-}" "$@"
+    STUB_FRAGMENT="${STUB_FRAGMENT:-auto}" STUB_SYSTEM_UNIT="${STUB_SYSTEM_UNIT:-}" \
+    STUB_QT_VER="${STUB_QT_VER-6.12.1-1}" "$@"
 }
 run() { sbx bash "${installer:-$root/install.sh}" "$@" >"$sandbox/out" 2>&1; echo $?; }
 unrun() { sbx bash "$root/uninstall.sh" >"$sandbox/out" 2>&1; echo $?; }
@@ -548,6 +555,25 @@ reset; run --prebuilt "$matching" >/dev/null; xwants="$home/.xdg/config/systemd/
 mkdir -p "$(dirname "$xwants")"; ln -s "$unit" "$xwants"
 check "teardown also searches the caller's XDG_CONFIG_HOME" "$(config_home_override="$home/.xdg/config" oskar teardown)" 0
 check "  removing OSKar's links in both" "$(link_is "$wants") $(link_is "$xwants")" "none none"
+
+# ---- qt6-declarative >= 6.12.1 gate (QTBUG-149610, decisions §120) ----
+reset
+check "install.sh (source) with qt6-declarative 6.12.0-1: refused, exit 1" "$(tpath="$sandbox/bin:$sandbox/withcargo:$sandbox/toolbox" STUB_QT_VER=6.12.0-1 run)" 1
+check "  names 6.12.1 and says nothing was changed" "$(grep -c '6\.12\.1' "$sandbox/out")$(grep -c 'nothing was changed' "$sandbox/out")" 11
+check "  nothing written and cargo/systemd never ran" "$(written)$(calls '.')" untouched0
+reset
+check "install.sh --prebuilt with qt6-declarative 6.12.0-1: refused, exit 1" "$(STUB_QT_VER=6.12.0-1 run --prebuilt "$matching")" 1
+check "  names 6.12.1 and says nothing was changed" "$(grep -c '6\.12\.1' "$sandbox/out")$(grep -c 'nothing was changed' "$sandbox/out")" 11
+check "  nothing written and systemd never called" "$(written)$(calls '.')" untouched0
+reset
+check "install.sh --prebuilt without qt6-declarative installed: refused, exit 1" "$(STUB_QT_VER="" run --prebuilt "$matching")" 1
+check "  says nothing was changed and nothing written" "$(grep -c 'nothing was changed' "$sandbox/out")$(written)" 1untouched
+reset
+check "install.sh --prebuilt without pacman on PATH: refused, exit 1" "$(tpath="$sandbox/nopacman:$sandbox/toolbox" run --prebuilt "$matching")" 1
+check "  says nothing was changed and nothing written" "$(grep -c 'nothing was changed' "$sandbox/out")$(written)" 1untouched
+reset
+check "oskar setup with qt6-declarative 6.12.0-1: refused, exit 1" "$(STUB_QT_VER=6.12.0-1 oskar setup --prebuilt "$matching")" 1
+check "  nothing written and nothing registered" "$(written)$(link_is "$reg")" untouchednone
 
 check "the whole run never asked systemctl to disable anything (it acts by name)" "$(grep -c 'disable' "$sandbox/systemctl.all.log")" 0
 
