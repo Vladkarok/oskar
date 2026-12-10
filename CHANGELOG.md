@@ -3,6 +3,12 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.3.1
+
+### Fixed
+
+- `install.sh` now enforces `qt6-declarative >= 6.12.1` via `pacman -T` on both source and `--prebuilt` install paths (as well as `oskar setup` and `oskar upgrade`), refusing before touching any file or service when Qt is older or cannot be verified, instead of warning and proceeding.
+
 ## 0.3.0
 
 ### Performance
