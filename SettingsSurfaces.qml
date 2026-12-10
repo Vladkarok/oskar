@@ -31,6 +31,11 @@ QtObject {
     // Snapshot of the effective colour at open — the editor's "old".
     property color customEditorOldColor: "transparent"
 
+    // Fail-closed runtime guard for QTBUG-149610 (decisions §120): stays false
+    // (colour TextInputs readOnly) until SettingsLayer verifies the running
+    // Quickshell process has loaded libQt6Quick.so >= 6.12.1.
+    property bool qtClipboardSafe: false
+
     // ---- requests out to Panel ----
     signal hexEditBeginning()
     signal focusParkRequested(bool inEditor)
@@ -71,7 +76,10 @@ QtObject {
         }
     }
 
-    function beginHexEdit(field) { step(OverlayState.beginHexEdit(overlay, field)) }
+    function beginHexEdit(field) {
+        if (!surfaces.qtClipboardSafe) return
+        step(OverlayState.beginHexEdit(overlay, field))
+    }
     function endHexEdit() { step(OverlayState.endHexEdit(overlay)) }
     function openCustomEditor(field, label) {
         var healthy = !!(surfaces.settings && surfaces.settings.healthy)

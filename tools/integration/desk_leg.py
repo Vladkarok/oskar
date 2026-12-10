@@ -259,6 +259,8 @@ Item {
             overrides: panel ? panel.userOverrides : null,
             center: panel ? panel.floatingCenter : null,
             settingsOpen: host ? host.popoverVisible : null,
+            qtClipboardSafe: host && host.surfaces
+                ? host.surfaces.qtClipboardSafe : null,
             editor: panel ? panel.customEditorField : null,
             emojiOpen: panel ? panel.emojiOpen : null,
             query: (function () {
@@ -1084,6 +1086,8 @@ def body():
         click(gear, settle=0.8)
         wait_for(lambda: state()["settingsOpen"] is True, 5,
                  "the gear click to open settings")
+        wait_for(lambda: state()["qtClipboardSafe"] is True, 5,
+                 "the runtime Qt >= 6.12.1 guard to verify libQt6Quick")
         if SETTINGS_NS not in layers(pid):
             raise Failure("settings opened but no settings layer is mapped")
         ok("a click on the gear opened the settings popover")

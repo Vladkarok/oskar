@@ -290,9 +290,13 @@ Item {
 
                 TextInput {
                     id: hexInput
+                    // Runtime guard for QTBUG-149610 (decisions §120): stays
+                    // readOnly and non-focusable until the running process
+                    // proves Qt >= 6.12.1.
+                    readOnly: !(surfaces && surfaces.qtClipboardSafe)
                     // An inert row takes no focus: the keys would go into a
                     // draft no Apply could commit.
-                    enabled: colorRow.writable
+                    enabled: colorRow.writable && !!(surfaces && surfaces.qtClipboardSafe)
                     anchors.fill: parent
                     anchors.margins: tokens.space(5)
                     verticalAlignment: TextInput.AlignVCenter

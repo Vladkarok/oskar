@@ -34,17 +34,23 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-# Every colour-field text item must keep the §119 bounded-paste guards:
-# StandardKey.Paste routed to the paste chip, middle-click swallowed, and no
-# QtQuick.Controls TextField with an enabled right-click ContextMenu Paste.
+# Every colour-field text item must keep the §119 bounded-paste guards
+# (StandardKey.Paste routed to the paste chip, middle-click swallowed, no
+# QtQuick.Controls TextField with an enabled right-click ContextMenu Paste)
+# and the §120 fail-closed runtime Qt >= 6.12.1 readOnly guard.
 for f in SettingsColorRow.qml SettingsColorEditor.qml; do
   declared=$(grep -cE '^\s*(TextInput|TextField) \{' "$root/$f" || true)
   paste_guard=$(grep -cF 'StandardKey.Paste' "$root/$f" || true)
   middle_guard=$(grep -cF 'Qt.MiddleButton' "$root/$f" || true)
+  readonly_guard=$(grep -cE '^\s*readOnly:\s*!\(surfaces && surfaces\.qtClipboardSafe\)\s*$' "$root/$f" || true)
   textfields=$(grep -cE '^\s*TextField \{' "$root/$f" || true)
   menu_null=$(grep -cE '^\s*ContextMenu\.menu:\s*null\s*$' "$root/$f" || true)
   if (( declared == 0 || declared != paste_guard || declared != middle_guard )); then
     echo "qml check failed — $f declares $declared Qt text item(s) but has $paste_guard paste and $middle_guard middle-click guards (decisions §119)" >&2
+    exit 1
+  fi
+  if (( declared != readonly_guard )); then
+    echo "qml check failed — $f declares $declared Qt text item(s) but has $readonly_guard runtime readOnly guards (decisions §120)" >&2
     exit 1
   fi
   if (( textfields > menu_null )); then
@@ -52,7 +58,7 @@ for f in SettingsColorRow.qml SettingsColorEditor.qml; do
     exit 1
   fi
 done
-echo "qml check: every colour-field text item keeps its §119 paste guards"
+echo "qml check: every colour-field text item keeps its §119 paste and §120 runtime guards"
 
 qmllint=""
 for candidate in /usr/lib/qt6/bin/qmllint "$(command -v qmllint || true)"; do

@@ -391,6 +391,8 @@ Rectangle {
 
                     TextInput {
                         id: hexInput
+                        readOnly: !(surfaces && surfaces.qtClipboardSafe)
+                        enabled: !!(surfaces && surfaces.qtClipboardSafe)
                         anchors.fill: parent
                         anchors.margins: tokens.space(5)
                         verticalAlignment: TextInput.AlignVCenter
@@ -559,6 +561,8 @@ Rectangle {
                             ? tokens.focusBorderWidth : tokens.normalBorderWidth
                         TextInput {
                             id: c1Input
+                            readOnly: !(surfaces && surfaces.qtClipboardSafe)
+                            enabled: !!(surfaces && surfaces.qtClipboardSafe)
                             anchors.fill: parent
                             anchors.margins: tokens.space(5)
                             verticalAlignment: TextInput.AlignVCenter
@@ -608,6 +612,8 @@ Rectangle {
                             ? tokens.focusBorderWidth : tokens.normalBorderWidth
                         TextInput {
                             id: c2Input
+                            readOnly: !(surfaces && surfaces.qtClipboardSafe)
+                            enabled: !!(surfaces && surfaces.qtClipboardSafe)
                             anchors.fill: parent
                             anchors.margins: tokens.space(5)
                             verticalAlignment: TextInput.AlignVCenter
@@ -657,6 +663,8 @@ Rectangle {
                             ? tokens.focusBorderWidth : tokens.normalBorderWidth
                         TextInput {
                             id: c3Input
+                            readOnly: !(surfaces && surfaces.qtClipboardSafe)
+                            enabled: !!(surfaces && surfaces.qtClipboardSafe)
                             anchors.fill: parent
                             anchors.margins: tokens.space(5)
                             verticalAlignment: TextInput.AlignVCenter

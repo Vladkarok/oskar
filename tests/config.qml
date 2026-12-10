@@ -1287,6 +1287,45 @@ QtObject {
             T.equal(step({ held: true, stateKnown: false }), "keep")
         })
 
+        T.test("qtQuickClipboardSafe parses /proc/self/maps fail-closed at 6.12.1", function () {
+            T.equal(Config.qtQuickClipboardSafe(""), false)
+            T.equal(Config.qtQuickClipboardSafe(null), false)
+            T.equal(Config.qtQuickClipboardSafe(undefined), false)
+            // Unversioned or sibling library must not satisfy the check.
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r-xp 0 /usr/lib/libQt6Quick.so.6\n"), false)
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r-xp 0 /usr/lib/libQt6QuickControls2.so.6.12.1\n"), false)
+            // Older releases (including a running 6.12.0 process after on-disk upgrade).
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r-xp 0 /usr/lib/libQt6Quick.so.6.11.9\n"), false)
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r-xp 0 /usr/lib/libQt6Quick.so.6.12.0\n"), false)
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r-xp 0 /usr/lib/libQt6Quick.so.6.12.0 (deleted)\n"), false)
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r-xp 0 /usr/lib/libQt6Quick.so.5.15.16\n"), false)
+            // Sibling 6.12.1 line before a real 6.12.0 libQt6Quick stays false.
+            T.equal(Config.qtQuickClipboardSafe(
+                "7f00-7f01 r-xp 0 /usr/lib/libQt6QuickControls2.so.6.12.1\n"
+                + "7f01-7f02 r-xp 0 /usr/lib/libQt6Quick.so.6.12.0\n"), false)
+            // Patched releases pass.
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r--p 00000000 00:20 1 /usr/lib/libQt6Quick.so.6.12.1\n"), true)
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r--p 00000000 00:20 1 /usr/lib/libQt6Quick.so.6.12.2\n"), true)
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r--p 00000000 00:20 1 /usr/lib/libQt6Quick.so.6.13.0\n"), true)
+            T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r--p 00000000 00:20 1 /usr/lib/libQt6Quick.so.7.0.0\n"), true)
+        })
+
+        T.test("fieldInsert is a no-op on a readOnly field", function () {
+            var ro = {
+                readOnly: true,
+                text: "#112233",
+                cursorPosition: 7,
+                selectionStart: 0,
+                selectionEnd: 7,
+                maximumLength: 9,
+                length: 7,
+                remove: function () { this.text = "REMOVED" },
+                insert: function () { this.text = "INSERTED" }
+            }
+            Config.fieldInsert(ro, "#aabbcc")
+            T.equal(ro.text, "#112233")
+        })
+
         Qt.exit(T.report("configuration"))
     }
 }

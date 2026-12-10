@@ -1053,7 +1053,7 @@ function channelUnit(value, max) {
 // Draft insert used by current-content paste into a focused colour field.
 // Operates on a TextInput-shaped object so the host suite can drive it.
 function fieldInsert(field, text) {
-    if (!field || !text) return
+    if (!field || !text || field.readOnly === true) return
     var start = field.selectionStart, end = field.selectionEnd
     if (start >= 0 && end > start) field.remove(start, end)
     var room = field.maximumLength > 0 ? field.maximumLength - field.length : -1
@@ -1064,6 +1064,22 @@ function fieldInsert(field, text) {
 
 function fieldSelectAll(field) {
     if (field && field.selectAll) field.selectAll()
+}
+
+// Whether the running Quickshell process has loaded `libQt6Quick.so` >= 6.12.1
+// (the fix release for QTBUG-149610, where a writable TextInput read the whole
+// clipboard offer on every clipboard change). Parses `/proc/self/maps` text
+// and fails closed (`false`) on empty, unreadable, unversioned or older text.
+function qtQuickClipboardSafe(mapsText) {
+    if (typeof mapsText !== "string") return false
+    var m = /\/libQt6Quick\.so\.(\d+)\.(\d+)\.(\d+)(?:$|\s)/.exec(mapsText)
+    if (!m) return false
+    var major = parseInt(m[1], 10)
+    var minor = parseInt(m[2], 10)
+    var patch = parseInt(m[3], 10)
+    if (major !== 6) return major > 6
+    if (minor !== 12) return minor > 12
+    return patch >= 1
 }
 
 // The known fields come from the runtime object, validated; unknown keys

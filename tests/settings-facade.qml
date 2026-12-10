@@ -185,6 +185,12 @@ QtObject {
 
         T.test("surfaces: a hex entry disarms the search first, arms focus prime, and parks focus", function () {
             suite.reset({})
+            u.qtClipboardSafe = false
+            u.beginHexEdit("textColor")
+            T.deepEqual(suite.events, [])
+            T.equal(u.hexEditing, false)
+            T.equal(u.focusMode, "none")
+            u.qtClipboardSafe = true
             u.beginHexEdit("textColor")
             T.deepEqual(suite.events, ["disarm", "prime:arm"])
             T.equal(u.hexEditing, true)
@@ -201,6 +207,7 @@ QtObject {
 
         T.test("surfaces: the custom editor snapshots the effective colour and closes through the hex release", function () {
             suite.reset({})
+            u.qtClipboardSafe = true
             u.openCustomEditor("accentColor", "Accent")
             T.equal(u.customEditorField, "accentColor")
             T.equal(u.customEditorLabel, "Accent")

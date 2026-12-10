@@ -1,5 +1,7 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
+import "Config.js" as ConfigFile
 import "SettingsPlacement.js" as SettingsPlacement
 
 Item {
@@ -211,6 +213,20 @@ Item {
     }
     readonly property Item customColorEditor: editorLoader.item
         ? editorLoader.item : editorStandIn
+
+    // Fail-closed runtime check for QTBUG-149610 (decisions §120): reads the
+    // loaded libQt6Quick version of this Quickshell process on first Settings
+    // open so plugin-only upgrades on Qt < 6.12.1 keep colour fields read-only.
+    FileView {
+        id: qtQuickMaps
+        path: popoverLoader.active || editorLoader.active ? "/proc/self/maps" : ""
+        watchChanges: false
+        printErrors: false
+        onLoaded: {
+            if (root.surfaces)
+                root.surfaces.qtClipboardSafe = ConfigFile.qtQuickClipboardSafe(text())
+        }
+    }
 
     // ---- OUT to the panel ----
     //

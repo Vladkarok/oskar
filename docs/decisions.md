@@ -351,9 +351,13 @@ lasting rules are §107.
   only `hexInput` during channel typing so replacing a selection (e.g. `2`
   over the selected `1` of `100` -> `200`) is never clobbered. Kept §119's
   `StandardKey.Paste` routing and middle-click `MouseArea` guard in all five
-  fields, enforced by `tools/qml-check.sh`, and enforced
+  fields, enforced by `tools/qml-check.sh`, enforced
   `qt6-declarative>=6.12.1` in both `PKGBUILD` and `install.sh` (source and
-  `--prebuilt` paths refuse to install on older or unverifiable Qt).
+  `--prebuilt` paths refuse to install on older or unverifiable Qt), and kept a
+  fail-closed runtime guard (`readOnly: !surfaces.qtClipboardSafe`, flipped true
+  only after `SettingsLayer.qml` verifies `libQt6Quick.so >= 6.12.1` in
+  `/proc/self/maps`) so plugin-only upgrades on older Qt never expose writable
+  `TextInput`s.
 - **§121 Deepen where the wiring was the bug.** Amends §105–§106: a decision
   that lived in a QML handler over several ledgers moves behind one pure
   module that returns actions (§110's shape), without a feature asking. Done
