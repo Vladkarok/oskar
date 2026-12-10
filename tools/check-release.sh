@@ -58,6 +58,30 @@ else
 fi
 rm -f "$archive"
 
+if [[ ! -f prebuilt.sha256 ]]; then
+  echo "FAIL: prebuilt.sha256 is missing"
+  fail=1
+else
+  prebuilt_name="oskar-daemon-$pkgver-$(uname -m).tar.gz"
+  pinned_sum=$(awk -v f="$prebuilt_name" 'NF == 2 && $2 == f && $1 ~ /^[0-9a-f]{64}$/ { print $1; exit }' prebuilt.sha256)
+  if [[ -z "$pinned_sum" ]]; then
+    echo "FAIL: prebuilt.sha256 has no pinned sha256 for $prebuilt_name"
+    fail=1
+  else
+    echo "ok: prebuilt.sha256 pins $prebuilt_name ($pinned_sum)"
+    if rel_body=$(gh release view "v$pkgver" --repo Vladkarok/oskar --json body -q .body 2>/dev/null); then
+      if grep -q "$pinned_sum" <<<"$rel_body"; then
+        echo "ok: release notes for v$pkgver carry the pinned prebuilt sha256 $pinned_sum"
+      else
+        echo "FAIL: release notes for v$pkgver do not carry the pinned prebuilt sha256 ($pinned_sum)"
+        fail=1
+      fi
+    else
+      echo "warn: offline or release v$pkgver missing — release-notes prebuilt hash not verified"
+    fi
+  fi
+fi
+
 if [[ $fail -eq 0 ]]; then
   echo "release consistency: PASS (v$pkgver)"
 fi

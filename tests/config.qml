@@ -1303,6 +1303,11 @@ QtObject {
             T.equal(Config.qtQuickClipboardSafe(
                 "7f00-7f01 r-xp 0 /usr/lib/libQt6QuickControls2.so.6.12.1\n"
                 + "7f01-7f02 r-xp 0 /usr/lib/libQt6Quick.so.6.12.0\n"), false)
+            // Any older libQt6Quick mapping anywhere in maps fails closed even
+            // if a newer-looking path appeared earlier.
+            T.equal(Config.qtQuickClipboardSafe(
+                "7f00-7f01 r-xp 0 /tmp/libQt6Quick.so.6.99.0\n"
+                + "7f01-7f02 r-xp 0 /usr/lib/libQt6Quick.so.6.12.0\n"), false)
             // Patched releases pass.
             T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r--p 00000000 00:20 1 /usr/lib/libQt6Quick.so.6.12.1\n"), true)
             T.equal(Config.qtQuickClipboardSafe("7f00-7f01 r--p 00000000 00:20 1 /usr/lib/libQt6Quick.so.6.12.2\n"), true)

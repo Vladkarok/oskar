@@ -8,9 +8,13 @@
 # Nothing on the real machine is touched. Run by tools/run-tests.sh;
 # standalone: tools/install-check.sh
 set -uo pipefail
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 sandbox=$(mktemp -d)
 trap 'rm -rf "$sandbox"' EXIT
+root="$sandbox/checkout"
+mkdir -p "$root/daemon"
+command cp -r "$repo_root/bin" "$repo_root/systemd" "$repo_root/install.sh" "$repo_root/uninstall.sh" "$repo_root/manifest.json" "$repo_root/Panel.qml" "$root/"
+command cp "$repo_root/daemon/Cargo.toml" "$root/daemon/"
 home="$sandbox/home"
 unit="$home/.config/systemd/user/oskar.service"
 cli="$home/.local/bin/oskar"
@@ -92,6 +96,9 @@ tarball="$sandbox/oskar-daemon-0.0.0-$(uname -m).tar.gz"
 tar -czf "$tarball" -C "$sandbox" "$(basename "$stage")"
 version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$root/manifest.json" | head -1)
 matching="$sandbox/oskar-daemon-$version-$(uname -m).tar.gz"; command cp "$tarball" "$matching"
+printf '%s  %s\n' "$(sha256sum < "$matching" | cut -c1-64)" "$(basename "$matching")" > "$root/prebuilt.sha256"
+mkdir -p "$sandbox/notar"
+printf '#!/bin/sh\necho "tar must not run" >&2; exit 98\n' > "$sandbox/notar/tar"; chmod +x "$sandbox/notar/tar"
 
 tpath="$sandbox/bin:$sandbox/toolbox"
 sbx() {
@@ -180,13 +187,28 @@ check "no cargo, no tarball, our helper: kept, exit 0" "$(run)" 0
 check "  and it said so" "$(grep -c 'keeping the installed helper' "$sandbox/out")" 1
 check "a tarball beside install.sh is picked up" "$( command cp "$matching" "$root/" && r=$(run); rm -f "$root/$(basename "$matching")"; echo "$r")" 0
 check "  via the prebuilt path" "$(grep -c 'Installing the prebuilt helper' "$sandbox/out")" 1
-check "version mismatch warns, still installs" "$(run --prebuilt "$tarball")" 0
-check "  the warning names the plugin version" "$(grep -c "not built for plugin version $version" "$sandbox/out")" 1
+reset
+tampered="$sandbox/tampered.tar.gz"; command cp "$matching" "$tampered"; printf 'x' >> "$tampered"
+check "tampered prebuilt tarball: refused before tar runs, exit 1" "$(tpath="$sandbox/bin:$sandbox/notar:$sandbox/toolbox" run --prebuilt "$tampered")" 1
+check "  reports sha256 mismatch and tar never ran" "$(grep -c 'sha256 mismatch' "$sandbox/out")$(grep -c 'tar must not run' "$sandbox/out")" 10
+check "  nothing written" "$(written)" untouched
+check "tampered prebuilt tarball with --force: still refused, exit 1" "$(tpath="$sandbox/bin:$sandbox/notar:$sandbox/toolbox" run --prebuilt "$tampered" --force)" 1
+check "  nothing written" "$(written)" untouched
+check "missing prebuilt.sha256: refused before tar runs, exit 1" "$(mv "$root/prebuilt.sha256" "$sandbox/saved.sha256"; r=$(tpath="$sandbox/bin:$sandbox/notar:$sandbox/toolbox" run --prebuilt "$matching"); mv "$sandbox/saved.sha256" "$root/prebuilt.sha256"; echo "$r")" 1
+check "  reports missing digest and nothing written" "$(grep -c 'missing pinned prebuilt digest' "$sandbox/out")$(written)" 1untouched
+check "no sha256sum on PATH with --prebuilt: refused before tar runs, exit 1" "$(tpath="$sandbox/bin:$sandbox/notar:$sandbox/nosha" run --prebuilt "$matching")" 1
+check "  tar never ran and nothing written" "$(grep -c 'tar must not run' "$sandbox/out")$(written)" 0untouched
 reset; check "no cargo, no tarball, no helper: exit 1 with the hint" "$(run)" 1
 check "  the hint names both ways" "$(grep -c 'omarchy pkg add rust\|--prebuilt' "$sandbox/out")" 2
 check "  nothing written" "$(written)" untouched
 reset; echo x > "$sandbox/x"; tar -czf "$sandbox/empty.tar.gz" -C "$sandbox" x
-check "a tarball without the helper: exit 1" "$(run --prebuilt "$sandbox/empty.tar.gz")" 1
+check "a tarball without a matching pinned digest: exit 1" "$(run --prebuilt "$sandbox/empty.tar.gz")" 1
+check "  nothing written" "$(written)" untouched
+reset
+empty_co="$sandbox/empty-co"; mkdir -p "$empty_co"
+command cp -r "$root/bin" "$root/systemd" "$root/install.sh" "$root/manifest.json" "$empty_co/"
+printf '%s  %s\n' "$(sha256sum < "$sandbox/empty.tar.gz" | cut -c1-64)" "$(basename "$matching")" > "$empty_co/prebuilt.sha256"
+check "a pinned tarball without the helper: exit 1" "$(installer="$empty_co/install.sh" run --prebuilt "$sandbox/empty.tar.gz")" 1
 check "  nothing written" "$(written)" untouched
 check "a missing tarball: exit 2" "$(run --prebuilt "$sandbox/nope.tar.gz")" 2
 check "an unknown flag: exit 2" "$(run --bogus)" 2
@@ -257,7 +279,7 @@ check "  and now points here" "$(readlink -f "$cli")" "$(readlink -f "$root/bin/
 
 # ---- another checkout's install is taken over through the shared record ----
 reset; other="$sandbox/other"; rm -rf "$other"; mkdir -p "$other"
-command cp -r "$root/bin" "$root/systemd" "$root/install.sh" "$root/manifest.json" "$other/"
+command cp -r "$root/bin" "$root/systemd" "$root/install.sh" "$root/manifest.json" "$root/prebuilt.sha256" "$other/"
 check "another checkout installs" "$(installer="$other/install.sh" run --prebuilt "$matching")" 0
 check "  its command points there" "$(readlink -f "$cli")" "$(readlink -f "$other/bin/oskar")"
 check "this checkout takes it over without --force" "$(run --prebuilt "$matching")" 0
@@ -360,7 +382,7 @@ check "  it says the truth and both ways out" "$(grep -c 'older than its install
 reset; run --prebuilt "$matching" >/dev/null
 for how in missing unreadable; do
   other="$sandbox/other"; rm -rf "$other"; mkdir -p "$other"
-  command cp -r "$root/bin" "$root/systemd" "$root/install.sh" "$root/uninstall.sh" "$root/manifest.json" "$other/"
+  command cp -r "$root/bin" "$root/systemd" "$root/install.sh" "$root/uninstall.sh" "$root/manifest.json" "$root/prebuilt.sha256" "$other/"
   reset; installer="$other/install.sh" run --prebuilt "$matching" >/dev/null; mkdir -p "$(dirname "$reg")"; ln -s "$other" "$reg"
   rsum="$(sum "$record_file")"; : > "$sandbox/systemctl.log"
   if [[ "$how" == missing ]]; then rm -f "$other/bin/oskar"; else chmod 000 "$other/bin/oskar"; fi

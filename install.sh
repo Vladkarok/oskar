@@ -93,26 +93,52 @@ for path in "$binary" "$unit" "$cli"; do
 done
 
 # ---- 1. the helper, obtained before anything outside the checkout moves ----
+version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$here/manifest.json" | head -1)"
+expected_prebuilt="oskar-daemon-$version-$(uname -m).tar.gz"
 if [[ -z "$prebuilt" ]]; then
-  for candidate in "$here"/oskar-daemon-*-"$(uname -m)".tar.gz; do
-    [[ -f "$candidate" ]] && prebuilt="$candidate"
-  done
+  candidate="$here/$expected_prebuilt"
+  [[ -f "$candidate" ]] && prebuilt="$candidate"
 fi
 
 staged=""
 if [[ -n "$prebuilt" ]]; then
-  echo "Installing the prebuilt helper from $(basename "$prebuilt")..."
-  # The tarball was built for one plugin version; a different plugin may
-  # speak a different protocol. The panel reports a mismatch on its own,
-  # so this is a warning, not a refusal — the owner of the machine may
-  # know better (a dry run from a branch, say).
-  version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$here/manifest.json" | head -1)"
-  if [[ "$(basename "$prebuilt")" != "oskar-daemon-$version-"* ]]; then
-    echo "warning: $(basename "$prebuilt") was not built for plugin version $version; the panel will say if the protocol differs" >&2
+  echo "Installing the prebuilt helper from $(basename -- "$prebuilt")..."
+  # Every prebuilt archive must match the exact SHA256 pinned in this commit's
+  # `prebuilt.sha256` before extraction — never extract an unverified or
+  # mismatched release asset, even under --force.
+  sums="$here/prebuilt.sha256"
+  if [[ ! -f "$sums" ]]; then
+    echo "install.sh: missing pinned prebuilt digest file $sums; refusing to extract an unverified archive. Nothing was changed." >&2
+    exit 1
   fi
+  expected_sum=""
+  while read -r digest file rest || [[ -n "${digest:-}" ]]; do
+    [[ -n "${digest:-}" && "${digest:0:1}" != "#" ]] || continue
+    if [[ "$file" == "$expected_prebuilt" && -z "$rest" && "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+      expected_sum="$digest"
+      break
+    fi
+  done < "$sums"
+  if [[ -z "$expected_sum" ]]; then
+    echo "install.sh: $sums has no pinned sha256 for $expected_prebuilt; refusing to extract an unverified archive. Nothing was changed." >&2
+    exit 1
+  fi
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    echo "install.sh: sha256sum is required to verify $(basename -- "$prebuilt"); nothing was changed." >&2
+    exit 1
+  fi
+  # Snapshot into a private 0700 work directory before hashing and extracting
+  # so a concurrent swap of $prebuilt (or special tar names like '-' or 'a:b')
+  # cannot divert extraction from the exact bytes verified.
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' EXIT
-  tar -xzf "$prebuilt" -C "$work"
+  cat < "$prebuilt" > "$work/prebuilt.tar.gz"
+  actual_sum="$(sha256sum < "$work/prebuilt.tar.gz" | cut -c1-64)"
+  if [[ "$actual_sum" != "$expected_sum" ]]; then
+    echo "install.sh: sha256 mismatch for $(basename -- "$prebuilt") (expected $expected_sum for $expected_prebuilt, got $actual_sum); refusing to extract. Nothing was changed." >&2
+    exit 1
+  fi
+  tar -xzf "$work/prebuilt.tar.gz" -C "$work"
   staged="$(find "$work" -type f -name oskar-daemon | head -n1)"
   [[ -n "$staged" ]] || { echo "$prebuilt holds no oskar-daemon" >&2; exit 1; }
 elif command -v cargo >/dev/null; then

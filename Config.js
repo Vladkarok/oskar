@@ -1072,14 +1072,18 @@ function fieldSelectAll(field) {
 // and fails closed (`false`) on empty, unreadable, unversioned or older text.
 function qtQuickClipboardSafe(mapsText) {
     if (typeof mapsText !== "string") return false
-    var m = /\/libQt6Quick\.so\.(\d+)\.(\d+)\.(\d+)(?:$|\s)/.exec(mapsText)
-    if (!m) return false
-    var major = parseInt(m[1], 10)
-    var minor = parseInt(m[2], 10)
-    var patch = parseInt(m[3], 10)
-    if (major !== 6) return major > 6
-    if (minor !== 12) return minor > 12
-    return patch >= 1
+    var re = /\/libQt6Quick\.so\.(\d+)\.(\d+)\.(\d+)(?:$|\s)/g
+    var found = false
+    var m
+    while ((m = re.exec(mapsText)) !== null) {
+        found = true
+        var major = parseInt(m[1], 10)
+        var minor = parseInt(m[2], 10)
+        var patch = parseInt(m[3], 10)
+        var ok = major !== 6 ? major > 6 : (minor !== 12 ? minor > 12 : patch >= 1)
+        if (!ok) return false
+    }
+    return found
 }
 
 // The known fields come from the runtime object, validated; unknown keys

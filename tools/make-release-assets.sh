@@ -31,16 +31,18 @@ arch=$(uname -m)
 name="oskar-daemon-$version-$arch"
 
 echo "Building the helper at $ref ($version, $arch)..."
-cargo build --locked --release --quiet --manifest-path "$work/daemon/Cargo.toml"
+RUSTFLAGS="--remap-path-prefix=$work=/build" \
+  cargo build --locked --release --quiet --manifest-path "$work/daemon/Cargo.toml"
 
 stage="$work/stage/$name"
 install -Dm755 "$work/daemon/target/release/oskar-daemon" "$stage/oskar-daemon"
 install -Dm644 "$work/systemd/oskar.service" "$stage/oskar.service"
 install -Dm755 "$work/bin/oskar" "$stage/oskar"
-git -C "$root" rev-parse "$ref^{commit}" > "$stage/COMMIT"
+git -C "$root" rev-parse "$ref:daemon" > "$stage/DAEMON_TREE"
 
 mkdir -p dist
-tar -czf "dist/$name.tar.gz" -C "$work/stage" "$name"
+tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner \
+  -cf - -C "$work/stage" "$name" | gzip -n > "dist/$name.tar.gz"
 (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 echo "dist/$name.tar.gz"
 /usr/bin/cat "dist/$name.tar.gz.sha256"

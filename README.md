@@ -342,8 +342,10 @@ package.
 ### Without a Rust toolchain
 
 Each release also carries `oskar-daemon-<version>-x86_64.tar.gz` (the
-helper, its unit and the `oskar` command) with a `.sha256` beside it.
-Any `install.sh` above takes it in place of the build:
+helper, its unit and the `oskar` command) with its SHA256 pinned in this
+commit's `prebuilt.sha256`. Any `install.sh` above verifies the archive's
+SHA256 against `prebuilt.sha256` before extracting anything, and refuses
+any modified or mismatched archive:
 
 ```sh
 bash install.sh --prebuilt ~/Downloads/oskar-daemon-0.3.2-x86_64.tar.gz
@@ -368,13 +370,13 @@ only the enablement links that point at OSKar's own unit, and
 `install.sh` will not shadow another program's `oskar.service` without
 `--force`.
 
-A tarball placed beside `install.sh` is picked up without the flag, and
+A matching tarball placed beside `install.sh` is picked up without the
+flag (and still verified against `prebuilt.sha256` before extraction), and
 `oskar setup --prebuilt <tarball>` / `oskar upgrade --prebuilt <tarball>`
 thread it through the lifecycle command. Without cargo and without a
 tarball, a rerun keeps the helper already installed and says how to
-update it. The version in the file name must match the plugin's; a
-mismatch is warned about, and the panel says so if the two speak
-different protocols.
+update it. Any archive whose SHA256 does not match `prebuilt.sha256` is
+refused before extraction.
 
 The panel can be toggled from a keybinding too:
 
