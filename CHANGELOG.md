@@ -3,6 +3,12 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.3.2
+
+### Fixed
+
+- Colour fields (`SettingsColorRow.qml` and `SettingsColorEditor.qml`) now stay read-only and non-focusable at runtime until `SettingsLayer.qml` verifies from `/proc/self/maps` that the running Quickshell process has loaded `libQt6Quick.so >= 6.12.1` (QTBUG-149610). Plugin-only upgrades on older Qt never expose writable `TextInput`s; visual colour picking, sliders and presets keep working normally.
+
 ## 0.3.1
 
 ### Fixed
