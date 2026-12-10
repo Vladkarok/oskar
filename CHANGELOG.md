@@ -3,6 +3,12 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.3.3
+
+### Security
+
+- Prebuilt helper archives are now pinned to the reviewed commit in `prebuilt.sha256`. `install.sh` snapshots the archive into a private `0700` work directory, verifies its SHA256 against `prebuilt.sha256`, and refuses to extract any modified, mismatched, or unverified archive (even under `--force`).
+
 ## 0.3.2
 
 ### Fixed
