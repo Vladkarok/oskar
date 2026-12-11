@@ -17,14 +17,15 @@ var PROBE_SCRIPT =
     'command -v "omarchy-dictation-$1" >/dev/null 2>&1 && ' +
     'command -v "$1" >/dev/null 2>&1'
 
-// Parse the first line of `omarchy/defaults/dictation` using the exact
-// allowlist enforced by `omarchy-default-dictation` and `dictation.lua`.
+// Parse the first line of `omarchy/defaults/dictation` strictly to match
+// `dictation.lua` (`file:read("*l")` + `^[a-z0-9][a-z0-9-]*$`) and
+// `omarchy-default-dictation`: split on LF only so CRLF or extra whitespace
+// that Omarchy's own reader rejects can never produce a broken visible chip.
 function parseBackend(raw) {
     if (typeof raw !== "string") return ""
-    var first = raw.split(/\r?\n/)[0]
-    if (typeof first !== "string") return ""
-    var trimmed = first.trim()
-    return BACKEND_RE.test(trimmed) ? trimmed : ""
+    var nl = raw.indexOf("\n")
+    var first = nl === -1 ? raw : raw.slice(0, nl)
+    return BACKEND_RE.test(first) ? first : ""
 }
 
 // Resolve `$XDG_CONFIG_HOME/omarchy/defaults/dictation`, ignoring a relative
@@ -52,6 +53,7 @@ function initial() {
     return {
         backend: "",
         available: false,
+        probed: false,
         ready: false,
         probeSeq: 0,
         probeRunSeq: 0,
@@ -67,6 +69,7 @@ function clone(s) {
     return {
         backend: s.backend,
         available: s.available,
+        probed: s.probed,
         ready: s.ready,
         probeSeq: s.probeSeq,
         probeRunSeq: s.probeRunSeq,
@@ -82,6 +85,7 @@ function startProbe(next, actions) {
     var cmd = probeCommand(next.backend)
     if (!cmd) {
         next.available = false
+        next.probed = false
         next.probeDirty = false
         return
     }
@@ -94,11 +98,11 @@ function startProbe(next, actions) {
 
 // Pure transition: `(state, event) -> { state, actions }`.
 //
-// `probing` tracks the physical probe Process slot so a second probe never
-// tries to start on top of a stopping Process; if config changes mid-probe,
-// `probeSeq` invalidates the in-flight run, `stopProbe` terminates it, and
-// `probeDirty` launches the fresh probe as soon as `probeExited` frees the
-// slot.
+// `probing` and `toggling` track the physical Process slots via `probeRunSeq`
+// and `toggleRunSeq` so a second run never starts on top of a stopping Process.
+// `probed` remembers that the current backend was already checked (available
+// or not), keeping steady-state re-opens strictly zero-process even on stock
+// Omarchy where `defaults/dictation` ships naming a backend not yet installed.
 function step(state, event) {
     var next = clone(state || initial())
     var actions = []
@@ -112,6 +116,7 @@ function step(state, event) {
         if (backend === "") {
             next.backend = ""
             next.available = false
+            next.probed = false
             next.probeDirty = false
             if (next.probing) {
                 next.probeSeq += 1
@@ -120,9 +125,11 @@ function step(state, event) {
             break
         }
         var changed = backend !== next.backend
+        var diskReprobe = event.changedOnDisk === true && !next.available
         if (changed) {
             next.backend = backend
             next.available = false
+            next.probed = false
             next.probeDirty = true
             if (next.probing) {
                 next.probeSeq += 1
@@ -130,10 +137,11 @@ function step(state, event) {
             } else if (next.ready) {
                 startProbe(next, actions)
             }
-        } else if (!next.available || next.probeDirty) {
-            // Re-probe when not yet verified available or marked dirty, unless
-            // a probe is already running (either for this backend or stopping
-            // to restart with it). Steady-state re-reads spawn nothing.
+        } else if (!next.probed || next.probeDirty || diskReprobe) {
+            // Probe on initial load, after a failed toggle, or when the
+            // defaults file was rewritten on disk while unavailable (e.g.
+            // `omarchy-dictation-use` after installing a backend). Steady-state
+            // re-reads of an already probed backend spawn nothing.
             if (!next.probing) {
                 if (next.ready) startProbe(next, actions)
                 else next.probeDirty = true
@@ -145,6 +153,7 @@ function step(state, event) {
     case "configMissing": {
         next.backend = ""
         next.available = false
+        next.probed = false
         next.probeDirty = false
         if (next.probing) {
             next.probeSeq += 1
@@ -155,7 +164,7 @@ function step(state, event) {
 
     case "opened": {
         next.ready = true
-        if (next.backend !== "" && (next.probeDirty || !next.available) && !next.probing) {
+        if (next.backend !== "" && (!next.probed || next.probeDirty) && !next.probing) {
             startProbe(next, actions)
         }
         break
@@ -167,7 +176,8 @@ function step(state, event) {
         next.probing = false
         next.probeRunSeq = 0
         if (current) {
-            next.available = event.exitCode === 0
+            next.probed = true
+            next.available = event.ok === true
         }
         if (next.ready && next.probeDirty && next.backend !== "") {
             startProbe(next, actions)
@@ -178,6 +188,7 @@ function step(state, event) {
     case "probeTimedOut": {
         if (!next.probing || event.seq !== next.probeSeq) break
         next.probeSeq += 1
+        next.probed = true
         next.available = false
         next.probeDirty = false
         actions.push({ op: "stopProbe" })
@@ -198,7 +209,7 @@ function step(state, event) {
         var toggleCurrent = event.seq === next.toggleSeq
         next.toggling = false
         next.toggleRunSeq = 0
-        if (toggleCurrent && event.exitCode !== 0) {
+        if (toggleCurrent && event.ok !== true) {
             actions.push({ op: "notifyFailed" })
             if (next.backend !== "") {
                 next.probeDirty = true
@@ -213,6 +224,10 @@ function step(state, event) {
         next.toggleSeq += 1
         actions.push({ op: "stopToggle" })
         actions.push({ op: "notifyFailed" })
+        if (next.backend !== "") {
+            next.probeDirty = true
+            if (!next.probing && next.ready) startProbe(next, actions)
+        }
         break
     }
 

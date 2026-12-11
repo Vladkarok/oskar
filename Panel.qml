@@ -1083,7 +1083,7 @@ Item {
     DictationHost {
         id: dictationHost
         active: root.panelPainted
-        onFailed: root.flashRefused(UiStrings.tr("hint.dictationFailed", root.uiLang))
+        onFailed: root.flashRefused(UiStrings.tr("hint.dictationFailed", root.uiLang), 3000)
     }
 
     // One transient channel for refused clicks and one-shot notices: a
@@ -1584,11 +1584,12 @@ Item {
 
                 // The notice group's right boundary, placed by a plain x
                 // binding at the left edge of the rightmost chip that is
-                // visible — the paste chip when it stands, else the MODE
-                // chip, left of dismiss —
+                // visible — the paste chip when it stands, else the optional
+                // dictation chip when visible, else the MODE chip, left of
+                // dismiss —
                 // minus the gap. pasteButton.x is in CARD coordinates (its
                 // parent), so dragBar.x converts it into this space;
-                // modeChip is a sibling and needs no conversion. An Item
+                // dictationBtn and modeChip are siblings and need no conversion. An Item
                 // placed by x, not an anchor line: the hint and the chips
                 // anchor to THIS sibling unconditionally, no visibility
                 // flip can retarget them, and moving the boundary
@@ -2194,10 +2195,21 @@ Item {
                 visible: root.clipboardKind !== "empty"
                 // The rest label: kind and size, never content.
                 readonly property var restLabel: ClipboardPaste.chipLabel(root.chip)
+                // Cap the centred paste chip to the symmetric room between the
+                // left cluster (gear/language) and right cluster (dictation/mode)
+                // so it elides instead of overlapping neighbours on narrow cards.
+                readonly property real maxCenterWidth: Math.max(tokens.space(30),
+                    Math.min(tokens.space(240), Math.floor(2 * Math.min(
+                        (dictationBtn.visible ? dictationBtn.x : modeChip.x)
+                            - dragBar.width / 2 - keyboard.cellGap,
+                        dragBar.width / 2
+                            - (langCtl.visible ? langCtl.x + langCtl.width
+                                : settingsGear.x + settingsGear.width)
+                            - keyboard.cellGap))))
                 width: root.clipboardKind === "text" || root.clipboardKind === "hidden"
                     ? Math.min(Math.max(tokens.space(30),
                         pasteLabel.implicitWidth + tokens.space(16)),
-                        tokens.space(240))
+                        maxCenterWidth)
                     : tokens.space(30)
                 height: tokens.space(30)
                 radius: tokens.cornerRadius

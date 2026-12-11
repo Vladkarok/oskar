@@ -83,9 +83,9 @@ var STRINGS = {
         uk: "Сюди вставляється лише текст"
     },
     "hint.dictationFailed": {
-        en: "Dictation did not start — check your dictation backend",
-        ru: "Диктовка не запустилась — проверьте настройки диктовки",
-        uk: "Диктування не запустилося — перевірте налаштування диктування"
+        en: "Dictation command failed",
+        ru: "Команда диктовки не сработала",
+        uk: "Команда диктування не спрацювала"
     },
     "hint.langMenuBlocked": {
         en: "Close the open page first — then switch language",

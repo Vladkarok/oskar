@@ -472,11 +472,14 @@ back. This list is the contract: a change that is not here is a bug.
   here" and reads nothing. Ctrl+V and Shift+Insert in a colour field are
   the chip's click, and a middle click there pastes nothing. Only content
   offered with that type is recognised as secret, and a secret that appears and is replaced again
-  between the two checks of a single read could be read. After the panel paints,
-  it also watches `$XDG_CONFIG_HOME/omarchy/defaults/dictation` and checks with
-  `command -v` whether `omarchy-dictation`, its adapter, and the named backend
-  are on `PATH`, so the optional dictation button appears only when a dictation
-  backend is installed.
+  between the two checks of a single read could be read. From the panel's first
+  paint until the shell exits, it also watches
+  `$XDG_CONFIG_HOME/omarchy/defaults/dictation` (or
+  `~/.config/omarchy/defaults/dictation`) and checks with `command -v` whether
+  `omarchy-dictation`, its adapter, and the named backend are on `PATH` — on
+  first load, when that file changes, or after a failed dictation toggle — so
+  the optional dictation button appears only when a dictation backend is
+  installed and steady-state re-opens spawn no processes.
 - **The clipboard.** An emoji pick goes through the clipboard: the emoji
   replaces what the clipboard held, and a delivered pick leaves it there.
   A pick that fails puts back what was there before, as plain text, only
@@ -539,7 +542,10 @@ back. This list is the contract: a change that is not here is a bug.
   when you click it. **Retry** starts `oskar.service` through `oskar
   start`, which starts it only when the unit systemd resolves is
   OSKar's. When Omarchy's configured dictation backend is installed,
-  the header's microphone button runs `omarchy-dictation toggle`.
+  the header's microphone button runs `omarchy-dictation toggle`, handing
+  off to Omarchy's dictation wrapper and configured backend (which manage
+  their own lock file, microphone capture, and transcript insertion — for
+  example, the Hex adapter writes the transcript through the clipboard).
 - **Not put back after a crash or `SIGKILL`.** If the helper is killed
   outright, it cannot put `kb_file` back: the compositor stays on the
   published keymap until a Hyprland reload or logout (or until a helper
