@@ -287,6 +287,16 @@ QtObject {
         var c = ConfigFile.accentInkOn(panelBackground, paintedAccent, keyForeground)
         return Qt.rgba(c.r, c.g, c.b, 1)
     }
+    // Dead-key legend ink: uses the painted accent only when it clears 4.5:1 on
+    // both resting and hovered key fills (and popupsBackground for HoldMenu);
+    // otherwise falls back to keyForeground so dead diacritics never lose contrast.
+    readonly property color deadKeyInk: {
+        var paintedAccent = ConfigFile.compositeOnto(typingKeyFill, accent)
+        var ok = ConfigFile.contrastRatio(paintedAccent, typingKeyFill) >= 4.5
+            && ConfigFile.contrastRatio(paintedAccent, keyHoverFill) >= 4.5
+            && ConfigFile.contrastRatio(paintedAccent, popupsBackground) >= 4.5
+        return ok ? Qt.rgba(paintedAccent.r, paintedAccent.g, paintedAccent.b, 1) : keyForeground
+    }
     // Omarchy horizontal bar height (0 outside a shell with Style.bar), used by
     // the settings overlay so tall popovers never climb over the top bar.
     readonly property int barHeight: (Style.bar && Style.bar.sizeHorizontal > 0)

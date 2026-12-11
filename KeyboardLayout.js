@@ -498,15 +498,23 @@ var DEAD_KEY_INFO = {
     dead_caron:       { glyph: "\u02c7", combining: "\u030c" }, // ˇ
     dead_cedilla:     { glyph: "\u00b8", combining: "\u0327" }, // ¸
     dead_ogonek:      { glyph: "\u02db", combining: "\u0328" }, // ˛
-    dead_belowdot:    { glyph: "\u25cc\u0323", combining: "\u0323" },
-    dead_belowcomma:  { glyph: "\u25cc\u0326", combining: "\u0326" },
-    dead_belowmacron: { glyph: "\u02cd", combining: "\u0331" },
-    dead_hook:        { glyph: "\u25cc\u0309", combining: "\u0309" },
-    dead_horn:        { glyph: "\u25cc\u031b", combining: "\u031b" },
-    dead_stroke:      { glyph: "\u25cc\u0337", combining: "\u0337" },
-    dead_currency:    { glyph: "\u00a4", combining: "" },
-    dead_greek:       { glyph: "\u03bc", combining: "" },
-    dead_iota:        { glyph: "\u037a", combining: "\u0345" }
+    dead_belowdot:    { glyph: "\u25cc\u0323", spacing: "", combining: "\u0323" },
+    dead_belowcomma:  { glyph: "\u25cc\u0326", spacing: "", combining: "\u0326" },
+    dead_belowmacron: { glyph: "\u02cd", spacing: "\u02cd", combining: "\u0331" },
+    dead_hook:        { glyph: "\u25cc\u0309", spacing: "", combining: "\u0309" },
+    dead_horn:        { glyph: "\u25cc\u031b", spacing: "", combining: "\u031b" },
+    dead_stroke:      { glyph: "\u25cc\u0337", spacing: "", combining: "\u0337" },
+    dead_currency:    { glyph: "\u00a4", spacing: "\u00a4", combining: "" },
+    dead_greek:       { glyph: "\u03bc", spacing: "\u03bc", combining: "" },
+    dead_iota:        { glyph: "\u037a", spacing: "\u037a", combining: "\u0345" }
+}
+
+function deadKeySpacing(sym) {
+    if (typeof sym !== "string" || sym === "") return ""
+    var info = Object.prototype.hasOwnProperty.call(DEAD_KEY_INFO, sym)
+        ? DEAD_KEY_INFO[sym] : null
+    if (!info) return ""
+    return info.spacing !== undefined ? info.spacing : info.glyph
 }
 
 function deadKeyGlyph(sym) {
@@ -539,12 +547,14 @@ function composeDeadKey(deadSym, nextChar) {
         ? DEAD_KEY_INFO[deadSym] : null
     var ch = String(nextChar === undefined || nextChar === null ? "" : nextChar)
     if (!info) return ch
-    if (ch === "" || ch === " " || ch === info.glyph) return info.glyph
+    var spacing = info.spacing !== undefined ? info.spacing : info.glyph
+    if (ch === "" || ch === " " || ch === info.glyph || (spacing !== "" && ch === spacing))
+        return spacing
     if (info.combining !== "" && typeof String.prototype.normalize === "function") {
         var combined = (ch + info.combining).normalize("NFC")
         if (combined.length === 1) return combined
     }
-    return info.glyph + ch
+    return spacing + ch
 }
 
 function deadKeyUnderModifiers(capData, capsOn, shiftOn, altgrOn) {

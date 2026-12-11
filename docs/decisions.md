@@ -462,15 +462,18 @@ lasting rules are §107.
 
 - **§126 Dead-key legends, hold-strip diacritics, and local NFC composition.**
   `daemon/src/keymap.rs` already reports XKB `dead_*` keysyms as
-  `{ none: "dead_*" }`. `KeyboardLayout.js` maps the 22 European `dead_*`
-  keysyms via `DEAD_KEY_INFO` (`levelDisplay`, `deadKeyGlyph`,
+  `{ none: "dead_*" }`. `KeyboardLayout.js` maps the 22 common European `dead_*`
+  keysyms via `DEAD_KEY_INFO` (`levelDisplay`, `deadKeyGlyph`, `deadKeySpacing`,
   `deadKeyUnderModifiers`, `composeDeadKey`) so layouts such as `de`, `fr`,
   `es`, `pl`, and `us(altgr-intl)` draw their real diacritic legends (`´`,
-  `` ` ``, `^`, `¨`, `~`, `¸`, …) tinted subtly in `safeAccentOnPanel` rather
+  `` ` ``, `^`, `¨`, `~`, `¸`, …) tinted in contrast-floored `Theme.deadKeyInk`
+  (≥4.5:1 on key rest/hover and popups, falling back to `keyForeground`) rather
   than retaining built-in US punctuation (`=/+`, `[/{`, `'/"`). `HoldColumn.js`
-  surfaces AltGr dead levels in the hold strip with `dead: true`, normal app
-  typing still sends the real XKB position/chord so clients compose natively,
-  and on-screen emoji search composes pending dead keys via Unicode NFC.
+  surfaces AltGr dead levels in the hold strip with `dead: true` (changing
+  such keys from repeat to hold-strip, matching §51), normal app typing still
+  sends the real XKB position/chord so clients compose natively, and on-screen
+  emoji search runs its pure composition state machine (`EmojiPage.deadKeyStep`)
+  with a visible preedit badge at the caret and Unicode NFC composition.
 
 ## Dead ends — do not retry
 

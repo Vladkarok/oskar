@@ -16,10 +16,9 @@
 //     letters must hold-repeat as today and the menu should light up
 //     only where the map actually carries levels 3-4. Levels 5..8 belong
 //     to the reserved symbol block and stay on the &123 page: ONE route
-//     per character, no split authority. A level that carries no
-//     drawable text is skipped, and a position left with nothing offers
-//     no column at all — such a cap keeps press-types plus the
-//     compositor's own repeat.
+//     per character, no split authority. Drawable text and recognized XKB
+//     dead_* diacritics surface in the strip; non-drawable keysyms are skipped,
+//     and a position left with nothing keeps press-types plus compositor repeat.
 //
 //   marksVariant — which caps draw the corner dot.
 

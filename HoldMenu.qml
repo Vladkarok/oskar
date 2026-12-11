@@ -36,6 +36,7 @@ Item {
     property color popupsBackground: "transparent"
     property color capEdge: "transparent"
     property color accent: "transparent"
+    property color deadInk: inkMain
     property color hoverFill: "transparent"
     property color textDim: "transparent"
     property color inkMain: "transparent"
@@ -237,7 +238,7 @@ Item {
                         text: entry.text
                         color: gated ? menu.textDim
                             : entryCard.dragActive ? menu.lockedText
-                            : entry.dead ? menu.accent : menu.inkMain
+                            : entry.dead ? menu.deadInk : menu.inkMain
                         font.family: menu.glyphTypeface
                         font.pixelSize: menu.capGlyphSize
                     }

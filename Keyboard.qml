@@ -1889,7 +1889,7 @@ Item {
                                     : (!capData.label
                                         && Layout.deadKeyUnderModifiers(capData,
                                             root.capsOn, root.shiftOn, root.altgrLayerActive) !== "")
-                                        ? root.theme.safeAccentOnPanel
+                                        ? root.theme.deadKeyInk
                                         : root.inkMain
                                 font.family: root.glyphTypeface
                                 font.pixelSize: capData.key === "emoji"
@@ -1915,7 +1915,7 @@ Item {
                                     ? !!capData.deadAltShiftSym : !!capData.deadShiftSym
                                 color: capRect.disabled ? root.textDim
                                     : root.symbolLayerHeld()
-                                        ? (isDead ? root.theme.safeAccentOnPanel : root.textHighlightColor)
+                                        ? (isDead ? root.theme.deadKeyInk : root.textHighlightColor)
                                         : root.textSecondary
                                 font.bold: root.symbolLayerHeld()
                                 font.family: root.glyphTypeface
@@ -1934,7 +1934,7 @@ Item {
                                     ? !!capData.deadAltSym : !!capData.deadBaseSym
                                 color: capRect.disabled ? root.textDim
                                     : root.symbolLayerHeld() ? root.textSecondary
-                                    : (isDead ? root.theme.safeAccentOnPanel : root.inkMain)
+                                    : (isDead ? root.theme.deadKeyInk : root.inkMain)
                                 font.family: root.glyphTypeface
                                 font.pixelSize: root.capGlyphSize
                             }
@@ -2205,6 +2205,7 @@ Item {
         popupsBackground: root.theme.popupsBackground
         capEdge: root.capEdge
         accent: root.theme.accent
+        deadInk: root.theme.deadKeyInk
         hoverFill: root.hoverFill
         textDim: root.textDim
         inkMain: root.inkMain

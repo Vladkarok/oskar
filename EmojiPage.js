@@ -6,6 +6,7 @@
 // are lone BMP scalars — one character, no sequences — delivered by the
 // clipboard transaction like every pick, the one channel.
 .import "EmojiCatalog.js" as Catalog
+.import "KeyboardLayout.js" as Layout
 .import "TextGlyphs.js" as TextGlyphs
 
 // Built once: both halves are fixed at load, and one array is also what
@@ -250,6 +251,45 @@ function nextQuery(query, action, text) {
 // into the search TextInput. Clamps indices to [0, q.length], deletes the
 // selection (or the preceding code unit on backspace), inserts at the caret,
 // and caps the resulting string to `maxLength` (default 64) when positive.
+// Pure dead-key composition transition for on-screen emoji search (decisions
+// §121, §126): turns `(pendingDeadSym, action, text)` into `{ pending, edits }`
+// where each edit is `{ action, text }` for the TextInput / fallback path.
+// Two-step sequences only: a second distinct dead key commits the first
+// spacing mark and arms the second; backspace cancels a pending dead key
+// without deleting prior text.
+function deadKeyStep(pending, action, text) {
+    var cur = String(pending || "")
+    if (action === "dead") {
+        var sym = String(text || "")
+        if (sym === "") return { pending: cur, edits: [] }
+        if (cur === "") return { pending: sym, edits: [] }
+        if (cur === sym) {
+            var same = Layout.deadKeySpacing(sym)
+            return {
+                pending: "",
+                edits: same !== "" ? [{ action: "char", text: same }] : []
+            }
+        }
+        var prev = Layout.deadKeySpacing(cur)
+        return {
+            pending: sym,
+            edits: prev !== "" ? [{ action: "char", text: prev }] : []
+        }
+    }
+    if (action === "backspace") {
+        if (cur !== "") return { pending: "", edits: [] }
+        return { pending: "", edits: [{ action: "backspace", text: "" }] }
+    }
+    if (cur !== "" && (action === "char" || action === "space")) {
+        var composed = Layout.composeDeadKey(cur, action === "space" ? " " : text)
+        return {
+            pending: "",
+            edits: composed !== "" ? [{ action: "char", text: composed }] : []
+        }
+    }
+    return { pending: cur, edits: [{ action: action, text: text }] }
+}
+
 function editQueryAt(query, selStart, selEnd, action, text, maxLength) {
     var q = String(query === undefined || query === null ? "" : query)
     var len = q.length

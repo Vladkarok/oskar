@@ -678,6 +678,27 @@ QtObject {
                 { text: "abcdef", cursor: 6 })
         })
 
+        T.test("deadKeyStep handles dead+letter, dead+same, dead+other, dead+space, dead+backspace and uncomposable", function () {
+            var armed = Page.deadKeyStep("", "dead", "dead_acute")
+            T.deepEqual(armed, { pending: "dead_acute", edits: [] })
+
+            T.deepEqual(Page.deadKeyStep("dead_acute", "char", "e"),
+                { pending: "", edits: [{ action: "char", text: "\u00e9" }] })
+            T.deepEqual(Page.deadKeyStep("dead_acute", "dead", "dead_acute"),
+                { pending: "", edits: [{ action: "char", text: "\u00b4" }] })
+            T.deepEqual(Page.deadKeyStep("dead_acute", "dead", "dead_diaeresis"),
+                { pending: "dead_diaeresis", edits: [{ action: "char", text: "\u00b4" }] })
+            T.deepEqual(Page.deadKeyStep("dead_acute", "space", " "),
+                { pending: "", edits: [{ action: "char", text: "\u00b4" }] })
+            T.deepEqual(Page.deadKeyStep("dead_acute", "backspace", ""),
+                { pending: "", edits: [] })
+            T.deepEqual(Page.deadKeyStep("dead_acute", "char", "b"),
+                { pending: "", edits: [{ action: "char", text: "\u00b4b" }] })
+            // Combining-only legends with dotted circle never leak U+25CC into search text.
+            T.deepEqual(Page.deadKeyStep("dead_belowdot", "space", " "),
+                { pending: "", edits: [] })
+        })
+
         Qt.exit(T.report("emoji page"))
     }
 }

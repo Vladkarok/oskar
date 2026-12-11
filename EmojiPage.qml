@@ -173,43 +173,11 @@ Rectangle {
         }
     }
 
-    function applyQueryEdit(action, text) {
-        if (action === "dead") {
-            var sym = String(text || "")
-            if (sym === "") return
-            if (emojiRoot.pendingDeadSym === "") {
-                emojiRoot.pendingDeadSym = sym
-                return
-            }
-            if (emojiRoot.pendingDeadSym === sym) {
-                emojiRoot.pendingDeadSym = ""
-                var glyph = Layout.deadKeyGlyph(sym)
-                if (glyph !== "") emojiRoot.applyQueryEdit("char", glyph)
-                return
-            }
-            var prevGlyph = Layout.deadKeyGlyph(emojiRoot.pendingDeadSym)
-            emojiRoot.pendingDeadSym = ""
-            if (prevGlyph !== "") emojiRoot.applyQueryEdit("char", prevGlyph)
-            emojiRoot.pendingDeadSym = sym
-            return
-        }
-        if (action === "backspace" && emojiRoot.pendingDeadSym !== "") {
-            emojiRoot.pendingDeadSym = ""
-            return
-        }
-        var effectiveAction = action
-        var effectiveText = text
-        if (emojiRoot.pendingDeadSym !== "" && (action === "char" || action === "space")) {
-            var composed = Layout.composeDeadKey(emojiRoot.pendingDeadSym,
-                action === "space" ? " " : text)
-            emojiRoot.pendingDeadSym = ""
-            effectiveAction = "char"
-            effectiveText = composed
-        }
+    function applySingleEdit(action, text) {
         if (searchInput.enabled && searchInput.text === emojiRoot.query) {
             var lo = Math.min(searchInput.selectionStart, searchInput.selectionEnd)
             var hi = Math.max(searchInput.selectionStart, searchInput.selectionEnd)
-            if (effectiveAction === "backspace") {
+            if (action === "backspace") {
                 if (lo !== hi) {
                     searchInput.remove(lo, hi)
                 } else if (lo > 0) {
@@ -226,9 +194,9 @@ Rectangle {
                 emojiRoot.query = searchInput.text
                 return
             }
-            var insert = effectiveAction === "char"
-                ? String(effectiveText === undefined || effectiveText === null ? "" : effectiveText)
-                : effectiveAction === "space" ? " " : ""
+            var insert = action === "char"
+                ? String(text === undefined || text === null ? "" : text)
+                : action === "space" ? " " : ""
             if (insert === "") return
             var room = Math.max(0, searchInput.maximumLength - (searchInput.length - (hi - lo)))
             if (insert.length > room) insert = insert.slice(0, room)
@@ -238,10 +206,17 @@ Rectangle {
             return
         }
         var step = EmojiGrid.editQueryAt(emojiRoot.query, emojiRoot.query.length,
-            emojiRoot.query.length, effectiveAction, effectiveText, 64)
+            emojiRoot.query.length, action, text, 64)
         emojiRoot.query = step.text
         if (searchInput.text !== step.text) searchInput.text = step.text
         searchInput.cursorPosition = step.cursor
+    }
+
+    function applyQueryEdit(action, text) {
+        var step = EmojiGrid.deadKeyStep(emojiRoot.pendingDeadSym, action, text)
+        emojiRoot.pendingDeadSym = step.pending
+        for (var i = 0; i < step.edits.length; i++)
+            emojiRoot.applySingleEdit(step.edits[i].action, step.edits[i].text)
     }
 
     // One intercepted keyboard cap, applied to the standing query at the
@@ -508,7 +483,7 @@ Rectangle {
                         rightMargin: tokens.space(6)
                         verticalCenter: parent.verticalCenter
                     }
-                    visible: emojiRoot.query === ""
+                    visible: emojiRoot.query === "" && emojiRoot.pendingDeadSym === ""
                     text: emojiRoot.searchArmed
                         ? UiStrings.tr("emoji.searchPlaceholder", emojiRoot.uiLang)
                         : UiStrings.tr("emoji.clickToSearch", emojiRoot.uiLang)
@@ -581,6 +556,30 @@ Rectangle {
                             return
                         }
                     }
+                    // Visible preedit cue while an on-screen dead key is armed
+                    // so pressing ´ / ^ / ¨ shows immediate feedback at the caret.
+                    Rectangle {
+                        visible: emojiRoot.pendingDeadSym !== ""
+                        x: Math.min(searchInput.width - width,
+                            Math.max(0, searchInput.cursorRectangle.x))
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(tokens.space(14), deadPreeditLabel.implicitWidth + tokens.space(6))
+                        height: tokens.space(20)
+                        radius: Math.max(2, Math.round(tokens.cornerRadius * 0.5))
+                        color: Util.alpha(tokens.accent, 0.22)
+                        border.color: tokens.accent
+                        border.width: 1
+                        Text {
+                            id: deadPreeditLabel
+                            anchors.centerIn: parent
+                            text: Layout.deadKeyGlyph(emojiRoot.pendingDeadSym)
+                            color: tokens.foreground
+                            font.family: tokens.fontFamily
+                            font.pixelSize: tokens.fontBodySmall
+                            font.bold: true
+                        }
+                    }
+
                     // Swallow middle-click primary selection paste (decisions §119).
                     MouseArea { anchors.fill: parent; acceptedButtons: Qt.MiddleButton }
                 }
