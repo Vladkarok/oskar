@@ -1074,13 +1074,40 @@ def body():
         wait_for(lambda: state()["emojiSearchActive"] is True, 5,
                  "clicking the emoji search field to arm search")
         # Prove physical keyboard input lands directly in the TextInput on a
-        # fresh session (before Settings has ever been opened), then erase it.
+        # fresh session (before Settings has ever been opened), AND that
+        # hovering over the oracle window under follow_mouse=1 does NOT
+        # disarm search while the input shield is up.
+        fm = json.loads(guest("hyprctl getoption input:follow_mouse -j").stdout)
+        if fm.get("int") != 1:
+            raise Failure(f"lab follow_mouse must be 1 for shield check, got {fm}")
+        band_top = min([r[1] for r in layers(pid).get(PANEL_NS, [])]
+                       or [screen_size()[1]])
+        oracle_pt = oracle_point(band_top)
+        move(*oracle_pt)
+        time.sleep(0.7)
+        if state()["emojiSearchActive"] is not True:
+            raise Failure("hovering the shielded oracle window disarmed "
+                          f"emoji search: {state()}")
         sendkey("x")
         wait_for(lambda: state()["query"] == "x", 5,
-                 "physical keystroke to land in Emoji TextInput on a fresh session")
+                 "physical keystroke to land in Emoji TextInput after hovering shield")
         sendkey("backspace")
         wait_for(lambda: state()["query"] == "", 5,
                  "physical backspace to clear Emoji TextInput")
+        # Clicking the shielded oracle window disarms search WITHOUT closing
+        # the emoji page and immediately restores typing to the SAME client.
+        click(oracle_pt, settle=0.4)
+        wait_for(lambda: state()["emojiSearchActive"] is False
+                 and state()["emojiOpen"] is True, 5,
+                 "clicking the background shield to disarm search while keeping emoji open")
+        sendkey("z")
+        wait_typed(lambda b: b"z" in b[len(before):], 5,
+                   "physical keystroke to reach the same background client right after shield click")
+        before = typed()
+        # Re-arm search and verify OSK caps + pick.
+        click(point_of("emojisearch", pid), settle=0.5)
+        wait_for(lambda: state()["emojiSearchActive"] is True, 5,
+                 "re-arming emoji search after shield disarm")
         for position in ("AD06", "AC01", "AD06"):
             click(point_of(f"cap:{position}", pid), settle=0.3)
         wait_for(lambda: state()["query"] == "yay", 5,
@@ -1093,9 +1120,9 @@ def body():
         smiley = "\U0001F603".encode()
         wait_typed(lambda b: smiley in b[len(before):], 8,
                    "a pick of the searched emoji")
-        ok("the emoji page opened without stealing focus; fresh-session "
-           "physical typing and OSK caps both searched 'yay' (client stayed "
-           "idle), and picking put the emoji into the client")
+        ok("the emoji page opened without stealing focus; shield kept armed "
+           "search alive across background hover, shield click disarmed back "
+           "to the same client, and OSK search + pick delivered the emoji")
         click(point_of("cap:emoji", pid), settle=0.8)
         wait_for(lambda: state()["emojiOpen"] is False, 5,
                  "the emoji key to close the page")

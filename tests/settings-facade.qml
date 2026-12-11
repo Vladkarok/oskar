@@ -243,18 +243,37 @@ QtObject {
             T.equal(u.emojiPageSolo, true)
             T.equal(u.focusMode, "none")
 
-            // Clicking the search field arms search and starts the focus prime.
+            // Clicking the search field arms search, activates the input shield,
+            // and starts the focus prime.
+            T.equal(u.emojiShield, false)
             u.armEmojiSearch()
             T.equal(u.emojiSearchActive, true)
+            T.equal(u.emojiShield, true)
             T.equal(u.focusMode, "exclusive")
             u.focusPrimeFired()
             T.equal(u.focusMode, "on-demand")
+
+            // Clicking the shield backdrop disarms search and releases focus
+            // WITHOUT closing the emoji page.
+            suite.events = []
+            u.backdropClick()
+            T.equal(u.emojiOpen, true)
+            T.equal(u.emojiSearchActive, false)
+            T.equal(u.emojiShield, false)
+            T.equal(u.focusMode, "none")
+            T.deepEqual(suite.events, ["park:popover", "prime:stop"])
+
+            // Re-arm to verify Escape-twice behaviour still holds.
+            u.armEmojiSearch()
+            u.focusPrimeFired()
+            T.equal(u.emojiShield, true)
 
             // First Escape disarms search, clears query & parks focus (page stays open, focus None).
             suite.events = []
             u.escapeEmoji()
             T.equal(u.emojiOpen, true)
             T.equal(u.emojiSearchActive, false)
+            T.equal(u.emojiShield, false)
             T.equal(u.focusMode, "none")
             T.deepEqual(suite.events, ["emoji:clear", "park:popover", "prime:stop"])
 
@@ -282,13 +301,14 @@ QtObject {
             T.equal(suite.events.indexOf("langMenu:close") >= 0, true)
             T.equal(suite.events.indexOf("park:popover") >= 0, true)
 
-            // Outside click with custom editor open closes ONLY the editor, keeping popover.
+            // Outside click (via backdropClick) with custom editor open closes ONLY the editor, keeping popover.
             u.openCustomEditor("accentColor", "Accent")
-            u.dismissOutside()
+            T.equal(u.emojiShield, false)
+            u.backdropClick()
             T.equal(u.customEditorField, "")
             T.equal(u.popoverOpen, true)
             // Next outside click closes popover.
-            u.dismissOutside()
+            u.backdropClick()
             T.equal(u.popoverOpen, false)
             T.equal(u.overlayOpen, false)
 

@@ -54,6 +54,7 @@ Item {
 
     readonly property bool overlayOpen: root.surfaces.overlayOpen
     readonly property bool emojiPageSolo: root.surfaces.emojiPageSolo
+    readonly property bool emojiShield: root.surfaces.emojiShield
     readonly property var overlayBox: SettingsPlacement.usableOutput(
         root.width, root.height, root.barPosition, root.barSize, root.barHidden)
     readonly property var bandBox: SettingsPlacement.overlayBand(
@@ -89,18 +90,33 @@ Item {
               w: root.emojiPage.width, h: root.emojiPage.height },
             root.overlayBox)
         : ({ x: 0, y: 0, w: 0, h: 0 })
+    readonly property var clippedShieldHole: root.emojiShield
+        ? SettingsPlacement.shieldHole(
+            root.settings.mode, root.overlayBox, root.bandBox)
+        : ({ x: 0, y: 0, w: 0, h: 0 })
     readonly property var clippedBaseMask: root.overlayOpen
-        ? (root.emojiPageSolo ? clippedEmojiMask
+        ? (root.emojiShield ? root.overlayBox
+            : root.emojiPageSolo ? clippedEmojiMask
             : SettingsPlacement.clipRect(root.leftoverBox, root.overlayBox))
         : ({ x: 0, y: 0, w: 0, h: 0 })
 
     // The input mask the window binds: clipped to `overlayBox` so no overlay or
-    // dismiss area ever swallows clicks meant for the Omarchy bar.
+    // dismiss area ever swallows clicks meant for the Omarchy bar. While armed
+    // emoji search is shielded, the keyboard band is subtracted FIRST and the
+    // emoji page combined AFTER so dragged pages overlapping the band stay
+    // clickable while the rest of the screen blocks follow_mouse focus loss.
     readonly property Region inputMask: Region {
         x: root.clippedBaseMask.x
         y: root.clippedBaseMask.y
         width: root.clippedBaseMask.w
         height: root.clippedBaseMask.h
+        Region {
+            x: root.clippedShieldHole.x
+            y: root.clippedShieldHole.y
+            width: root.clippedShieldHole.w
+            height: root.clippedShieldHole.h
+            intersection: Intersection.Subtract
+        }
         Region {
             x: root.clippedPopoverMask.x
             y: root.clippedPopoverMask.y
@@ -124,13 +140,20 @@ Item {
         }
     }
 
+    readonly property var backdropBox: root.emojiShield
+        ? root.overlayBox : root.leftoverBox
+
     MouseArea {
-        x: root.leftoverBox.x
-        y: root.leftoverBox.y
-        width: root.overlayOpen ? root.leftoverBox.w : 0
-        height: root.overlayOpen ? root.leftoverBox.h : 0
+        x: root.backdropBox.x
+        y: root.backdropBox.y
+        width: root.overlayOpen ? root.backdropBox.w : 0
+        height: root.overlayOpen ? root.backdropBox.h : 0
         enabled: root.overlayOpen
+        acceptedButtons: root.emojiShield ? Qt.AllButtons : Qt.LeftButton
         z: 0
+        onWheel: {
+            if (root.emojiShield) root.surfaces.backdropClick()
+        }
         onClicked: function (mouse) {
             if (settingsPopover.visible
                 && mouse.x + x >= settingsPopover.x
@@ -150,7 +173,7 @@ Item {
                 && mouse.y + y >= root.emojiPage.y
                 && mouse.y + y <= root.emojiPage.y + root.emojiPage.height)
                 return
-            root.surfaces.dismissOutside()
+            root.surfaces.backdropClick()
         }
     }
 

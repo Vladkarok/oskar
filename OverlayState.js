@@ -44,6 +44,14 @@ function emojiPageSolo(state) {
     return !!(state && state.emojiOpen && !state.popoverOpen && state.customEditorField === "")
 }
 
+/// True while the solo emoji page's search field is armed: SettingsLayer
+/// expands its input shield across the usable output (with the keyboard band
+/// cut out) so hovering across the gap to OSK keys never triggers Hyprland
+/// `follow_mouse` focus loss, while clicking the shield disarms search.
+function emojiShield(state) {
+    return emojiPageSolo(state) && !!(state && state.emojiSearchArmed)
+}
+
 /// Desired `WlrKeyboardFocus` mode for the settings overlay window:
 /// "none" | "exclusive" | "on-demand".
 function focusMode(state) {
@@ -256,6 +264,14 @@ function dismissOutside(state) {
     next.popoverOpen = false
     next.emojiOpen = false
     return finalize(state, next, actions)
+}
+
+/// Click on the settings overlay backdrop: while the armed emoji shield is up,
+/// only disarms search (keeping the emoji page open); otherwise delegates to
+/// `dismissOutside`.
+function backdropClick(state) {
+    if (emojiShield(state)) return disarmEmojiSearch(state, false)
+    return dismissOutside(state)
 }
 
 /// Panel hidden: close every surface, end hex edit, disarm reset-all and language menu.

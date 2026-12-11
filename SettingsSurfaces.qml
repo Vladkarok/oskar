@@ -28,6 +28,7 @@ QtObject {
     readonly property string customEditorLabel: overlay.customEditorLabel
     readonly property bool overlayOpen: OverlayState.overlayOpen(overlay)
     readonly property bool emojiPageSolo: OverlayState.emojiPageSolo(overlay)
+    readonly property bool emojiShield: OverlayState.emojiShield(overlay)
     readonly property string focusMode: OverlayState.focusMode(overlay)
 
     // Snapshot of the effective colour at open — the editor's "old".
@@ -104,6 +105,7 @@ QtObject {
     }
     function escapeEmoji() { step(OverlayState.escapeEmoji(overlay)) }
     function dismissOutside() { step(OverlayState.dismissOutside(overlay)) }
+    function backdropClick() { step(OverlayState.backdropClick(overlay)) }
     function panelClosed() { step(OverlayState.panelClosed(overlay)) }
     function focusPrimeFired() { step(OverlayState.focusPrimeFired(overlay)) }
     function pasteCurrentContent() { surfaces.pasteRequested() }

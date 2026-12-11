@@ -57,6 +57,20 @@ function overlayBand(mode, overlay, card) {
     }
 }
 
+// Cut-out rectangle punched from the armed emoji-search shield so the keyboard
+// stays clickable while the rest of the usable output absorbs pointer hover
+// and click-to-disarm. Docked spans the full overlay width across the band row
+// (card.x is panel-local, so a left-side bar would otherwise leave a strip of
+// shield over the rightmost keys); floating punches the card rect exactly.
+function shieldHole(mode, overlay, band) {
+    if (!validBox(overlay) || !band || !isFinite(band.y) || !isFinite(band.h)
+            || band.h <= 0)
+        return { x: 0, y: 0, w: 0, h: 0 }
+    if (mode === "docked")
+        return clipRect({ x: overlay.x, y: band.y, w: overlay.w, h: band.h }, overlay)
+    return clipRect(band, overlay)
+}
+
 // Full-width leftover strip: the larger of the regions above and below
 // the band's vertical span. Equal heights prefer above (docked default).
 // A band that fills the output falls back to the output itself.

@@ -786,54 +786,16 @@ Rectangle {
             readonly property real actionHeight: InputProfile.touchTarget(
                 tokens.space(28), editor.touchMode ? tokens.space(34) : 0)
 
-            Rectangle {
-                id: applyButton
-                readonly property bool canApply: !!(editor.settings
-                    && editor.settings.healthy && !editor.invalid)
-                width: applyLabel.implicitWidth + tokens.space(18)
-                height: parent.actionHeight
-                radius: tokens.cornerRadius
-                color: !canApply
-                    ? Util.alpha(tokens.foreground, tokens.normalFillAlpha)
-                    : applyArea.pressed ? Util.alpha(tokens.accent, 0.85)
-                    : applyArea.containsMouse ? Util.alpha(tokens.accent, 0.92)
-                    : tokens.accent
-                border.color: canApply ? tokens.accent
-                    : Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
-                border.width: Math.max(1, tokens.normalBorderWidth)
-                opacity: canApply ? 1 : 0.45
-
-                Text {
-                    id: applyLabel
-                    anchors.centerIn: parent
-                    text: "\u2713 " + UiStrings.tr("color.editor.apply",
-                        editor.settings && editor.settings.uiLang)
-                    color: applyButton.canApply ? tokens.lockedInk : tokens.muted
-                    font.family: tokens.fontFamily
-                    font.pixelSize: tokens.fontBodySmall
-                    font.bold: true
-                }
-
-                MouseArea {
-                    id: applyArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    enabled: applyButton.canApply
-                    preventStealing: true
-                    Accessible.role: Accessible.Button
-                    Accessible.name: UiStrings.tr("color.editor.confirm",
-                        editor.settings && editor.settings.uiLang, [editor.labelText])
-                    onClicked: editor.applyDraft()
-                }
-                HoverTooltip {
-                    text: UiStrings.tr("color.editor.confirm",
-                        editor.settings && editor.settings.uiLang, [editor.labelText])
-                    hovered: surfaces && surfaces.inputAfford
-                        ? applyArea.containsMouse
-                            && surfaces.inputAfford.tooltipHoverShows
-                        : applyArea.containsMouse
-                }
+            SettingsConfirmChip {
+                tokens: editor.tokens
+                surfaces: editor.surfaces
+                enabled: editor.settings && editor.settings.healthy
+                    && !editor.invalid
+                labelText: UiStrings.tr("color.editor.apply",
+                    editor.settings && editor.settings.uiLang)
+                accessName: UiStrings.tr("color.editor.confirm",
+                    editor.settings && editor.settings.uiLang, [editor.labelText])
+                onConfirmed: editor.applyDraft()
             }
 
             Rectangle {

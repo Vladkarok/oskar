@@ -228,10 +228,19 @@ lasting rules are §107.
   on release (75 ms Exclusive prime, then OnDemand) with §119 bounded paste and
   §120 runtime `readOnly` guards, giving native caret editing, dead keys, and
   IME alongside undo-preserving on-screen key insertion (and a non-TextInput
-  `FocusScope` fallback on Qt < 6.12.1). Escape while armed (outside an active
-  IME preedit) disarms, clears, and returns input to the app; every disarm or
-  close clears `emojiSearchArmed` and parks Qt focus, and a pick disarms before
-  it delivers.
+  `FocusScope` fallback on Qt < 6.12.1). While armed (`OverlayState.emojiShield`),
+  the settings layer expands its input shield across `usableOutput` minus the
+  keyboard cut-out (`SettingsPlacement.shieldHole`, matching §29): hovering
+  across the gap to OSK keys or beside a floating card never triggers Hyprland
+  `follow_mouse = 1` `rawSurfaceFocus` back to the background window, and any
+  click or wheel scroll on the shield disarms search without closing the drawer
+  (`backdropClick`), restoring focus to the last-focused window via Hyprland's
+  `refocusLastWindow` (click-free dwell users disarm via OSK Escape, a pick, or
+  `☺`). `EmojiPage.disarmIfFocusLost` acts as a backstop for
+  real compositor focus transfers (hotkey layers, other monitors). Escape while
+  armed (outside an active IME preedit) disarms, clears, and returns input to
+  the app; every disarm or close clears `emojiSearchArmed` and parks Qt focus,
+  and a pick disarms before it delivers.
 - **§53 Settle guard.** For 10 s after a new helper connection, an
   uncommanded group flip is held until it stays for 1 s; the user's click is
   never held (`SettleGuard.js`; amended by §115).
@@ -545,3 +554,11 @@ lasting rules are §107.
 - Delivering the block to Wine or Proton: Wine knows only Windows VK plus
   modifiers (§33).
 - Recommending `grp:caps_toggle`: it breaks layout switching behind fcitx5.
+- Disarming armed emoji search on Qt `activeFocus` loss without an overlay
+  input shield: under Hyprland `follow_mouse = 1`, simply moving the pointer
+  across the gap toward the OSK keys hovers the background window, causing
+  `rawSurfaceFocus` to pull keyboard focus off the OnDemand layer mid-hover (§52).
+- Keeping `WlrKeyboardFocus.Exclusive` for the whole armed emoji search:
+  Hyprland `FocusState::rawWindowFocus` refuses window switches while an
+  Exclusive layer exists, blocking hotkey launchers, workspace switches, and
+  `refocusLastWindow` (§52).

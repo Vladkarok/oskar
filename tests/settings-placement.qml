@@ -171,6 +171,37 @@ QtObject {
             T.equal(pos.y + 220 <= shortOut.y + shortOut.h, true)
         })
 
+        T.test("shieldHole cuts out the keyboard band for docked (including left bar) and floating", function () {
+            var leftOut = Place.usableOutput(1920, 1080, "left", 40, false)
+            // Docked panel card.x is panel-local (0), while overlay starts at x=40.
+            var dockedBand = Place.overlayBand("docked", leftOut,
+                { x: 0, y: 0, w: 1880, h: 300 })
+            T.deepEqual(Place.shieldHole("docked", leftOut, dockedBand),
+                { x: 40, y: 780, w: 1880, h: 300 })
+            // Floating cuts out only the floating card itself so exposed wings
+            // remain shielded against follow_mouse (and clips to the bar).
+            var floatOut = Place.usableOutput(1920, 1080, "top", 34, false)
+            var floatBand = Place.overlayBand("floating", floatOut,
+                { x: 400, y: 600, w: 800, h: 280 })
+            T.deepEqual(Place.shieldHole("floating", floatOut, floatBand),
+                { x: 400, y: 600, w: 800, h: 280 })
+            var clippedFloat = Place.overlayBand("floating", floatOut,
+                { x: 400, y: 10, w: 800, h: 280 })
+            T.deepEqual(Place.shieldHole("floating", floatOut, clippedFloat),
+                { x: 400, y: 34, w: 800, h: 256 })
+            // Bottom and right bars clip docked shieldHole to usableOutput.
+            var bottomOut = Place.usableOutput(1920, 1080, "bottom", 34, false)
+            var bottomBand = Place.overlayBand("docked", bottomOut,
+                { x: 0, y: 0, w: 1920, h: 300 })
+            T.deepEqual(Place.shieldHole("docked", bottomOut, bottomBand),
+                { x: 0, y: 746, w: 1920, h: 300 })
+            var rightOut = Place.usableOutput(1920, 1080, "right", 40, false)
+            var rightBand = Place.overlayBand("docked", rightOut,
+                { x: 0, y: 0, w: 1880, h: 300 })
+            T.deepEqual(Place.shieldHole("docked", rightOut, rightBand),
+                { x: 0, y: 780, w: 1880, h: 300 })
+        })
+
         Qt.exit(T.report("settings-placement"))
     }
 }
