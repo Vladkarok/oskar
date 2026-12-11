@@ -68,6 +68,27 @@ daemon's own sloppy writes.
   `permissions: contents: read`, and persists no credentials; the
   panel no longer falls back to a predictable `/tmp` sound file.
 
+**Later hardening (0.3.1–0.4.0):**
+
+- **Qt clipboard read-on-change guard (QTBUG-149610)** — `install.sh`
+  and `oskar setup`/`upgrade` require `qt6-declarative >= 6.12.1` via
+  `pacman -T` before touching any file or service, and at runtime every
+  Qt `TextInput` (colour fields and emoji search) stays read-only and
+  non-focusable until `SettingsLayer.qml` verifies `libQt6Quick.so >=
+  6.12.1` from `/proc/self/maps`. Paste chords (`Ctrl+V`, `Shift+Insert`)
+  route through the bounded reader; middle-click paste stays disabled.
+- **Pinned prebuilt helper verification** — `prebuilt.sha256` pins each
+  release's prebuilt helper archive to its commit. `install.sh
+  --prebuilt` snapshots the archive into a private `0700` work
+  directory, verifies its SHA256 against `prebuilt.sha256`, and refuses
+  to extract any modified, mismatched, or unverified archive (even
+  under `--force`).
+- **Optional dictation hand-off** — `DictationHost.qml` validates the
+  backend name against Omarchy's own pattern, passes it only as `$1`
+  after `--` during availability probes, spawns zero processes on
+  steady-state panel re-opens, and triggers toggling only through the
+  fixed argv `["omarchy-dictation", "toggle"]`.
+
 **What OSKar changes outside its own directories** — installed files,
 settings files, the clipboard, Hyprland runtime settings — what it puts
 back, and what a crash leaves behind, is listed in README.md, "What

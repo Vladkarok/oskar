@@ -28,9 +28,9 @@ switching for every client behind fcitx5 (decisions.md has the detail).
 
 | piece | what it does |
 |---|---|
-| `Panel.qml`, `BarWidget.qml` | the floating or docked window and the bar toggle; saves in `PrivateSaves.qml`, clipboard and emoji delivery in `ClipboardHost.qml`, settings in `SettingsLayer.qml` |
+| `Panel.qml`, `BarWidget.qml` | the floating or docked window and the bar toggle; saves in `PrivateSaves.qml`, clipboard and emoji delivery in `ClipboardHost.qml`, optional dictation in `DictationHost.qml`, click-free chrome dwell in `DwellTrigger.qml`, settings and emoji overlay in `SettingsLayer.qml` |
 | `Keyboard.qml` | key grid, layout tracking, keycap pipeline; the reply dispatch in `HelperReplies.js` (pure), the socket client in `HelperLink.qml`, paste chords in `PasteChords.qml`, the hold menu in `HoldMenu.qml` |
-| `*.js` (thirty-one pure modules, plus three generated emoji-data files) | every decision the panel makes — rows and keysyms, modifiers, emoji search, config validation, device choice, settle windows; each has an offscreen suite under `tests/` |
+| `*.js` (thirty-two pure modules, plus three generated emoji-data files) | every decision the panel makes — rows and keysyms, dead keys, modifiers, dwell and touch, dictation, emoji search, config validation, device choice, settle windows; each has an offscreen suite under `tests/` |
 | `daemon/src/` | the Rust helper owning one `zwp_virtual_keyboard_v1`: `protocol.rs` (wire format), `server.rs` (socket, handshake), `events.rs` (the shared writer, pushed events), `apply.rs` (commands), `claims.rs` (who holds which key), `deadlines.rs` (a connection's limits), `keymap.rs`, `custody.rs` (`input:kb_file`: record, share, restore), `seat.rs` (the `SeatBackend` trait), `hyprland.rs` (its Hyprland IPC implementation), `json.rs`, `state.rs`, `main.rs` |
 | `systemd/oskar.service` | user unit, tied to `graphical-session.target` |
 | `bin/oskar` | the lifecycle command: setup / upgrade / status / doctor / teardown |

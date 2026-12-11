@@ -61,9 +61,9 @@ are under [Other ways to install](#other-ways-to-install).
 |---|---|
 | <img src="assets/screenshots/hero-docked.png" width="480" alt="Docked mode"> <br>**Docked** — flush along the bottom edge, full width | <img src="assets/screenshots/layout-ukrainian.png" width="480" alt="Ukrainian layout"> <br>**Caps follow the seat** — Ukrainian drawn and named Українська |
 | <img src="assets/screenshots/language-menu.png" width="480" alt="Language chooser with endonyms"> <br>**Languages named in their own language** — English, Українська, Italiano; picking one moves the whole seat | <img src="assets/screenshots/hold-column-ukrainian.png" width="480" alt="Hold strip on a Ukrainian key"> <br>**Hold a key** — its extra levels open in a horizontal strip above the key |
-| <img src="assets/screenshots/symbols-ukrainian.png" width="480" alt="Symbols page"> <br>**?123 symbols** — currency and punctuation on every layout | <img src="assets/screenshots/emoji-page.png" width="480" alt="Emoji page"> <br>**Emoji page** — categories, recents, the panel's own grid |
-| <img src="assets/screenshots/emoji-search.png" width="480" alt="Emoji search"> <br>**Emoji search** — type a query, pick from the matches | <img src="assets/screenshots/settings.png" width="480" alt="Settings popover"> <br>**Settings** — mode, size, interface language, input profile |
-| <img src="assets/screenshots/appearance-theme.png" width="480" alt="Appearance editor with a custom navy-and-teal theme"> <br>**Appearance** — radius and colours, applied live | |
+| <img src="assets/screenshots/symbols-ukrainian.png" width="480" alt="Symbols page"> <br>**&123 symbols** — currency and punctuation on every layout | <img src="assets/screenshots/emoji-page.png" width="480" alt="Emoji page"> <br>**Emoji page** — categories, recents, the panel's own grid |
+| <img src="assets/screenshots/emoji-search.png" width="480" alt="Emoji search"> <br>**Emoji search** — click to focus, type with physical or on-screen keys (with dead-key compose) | <img src="assets/screenshots/settings.png" width="480" alt="Settings popover"> <br>**Settings** — section tabs, mode, size, language, input profile, Dwell v2 |
+| <img src="assets/screenshots/appearance-theme.png" width="480" alt="Appearance editor with a custom colour theme"> <br>**Appearance** — typing & control colours, radii and border, applied live | |
 
 ## Modes and configuration
 
@@ -146,26 +146,32 @@ theme, whatever look the keyboard has.
 ## Input profile (mouse and touch)
 
 **Touch is beta.** OSKar's design centre is the mouse; the touch
-profile is new and usable but not yet polished — expect small targets
-in the emoji and settings chrome. It is opt-in: the default profile is
-Mouse, and nothing switches until you choose Auto or Touch in Settings.
+profile scales targets across the keyboard, emoji page, settings
+popover, colour editor and language chooser, and is usable end to end,
+though it has not been tested on real touchscreen hardware yet. It is
+opt-in: the default profile is Mouse, and nothing switches until you
+choose Auto or Touch in Settings.
 
 One setting, three values (**Mouse** by default; **Auto** or **Touch**
 opt in):
 
 - **Mouse** (the design centre): hover tooltips everywhere,
-  dwell-to-type (rest on a cap and it types — the accessibility
-  slice), hold-a-key column menus, press-typing with the compositor's
-  own key repeat.
+  **Dwell v2** (full click-free operation — rest on any key, hold-strip
+  variant, modifier latch, chrome chip at 1.5× delay, language entry,
+  emoji tile or settings control, with anti-lockout guards on the dwell
+  toggle and its reset chip), hold-a-key horizontal menus, press-typing
+  with the compositor's own key repeat.
 - **Touch** re-answers what a finger cannot do: a touch cannot hover,
   so dwell never arms and tooltips show on touch-and-hold
   (gear/close/paste) or stay hidden where a label already states the
   thing; fingers drift, so character caps **type on release** and
-  sliding off cancels; long-press opens the same hold-column menus
-  (the mobile idiom); chrome hit areas grow toward comfortable size
-  where the geometry allows; Space/BackSpace keep press semantics, so
-  holding BackSpace repeats exactly as on a hardware keyboard, and
-  the close cap answers a release like every character cap.
+  sliding off cancels; long-press opens the same hold-strip menus
+  (the mobile idiom); chrome, emoji, settings, colour-editor and
+  language-menu targets scale up to comfortable touch sizes (≥ 44 px),
+  steppers support hold-to-repeat, and the colour editor guards scroll
+  vs drag; Space/BackSpace keep press semantics, so holding BackSpace
+  repeats exactly as on a hardware keyboard, and the close cap answers
+  a release like every character cap.
 - **Auto** observes the pointer's source: the first touch-drawn event
   switches to the touch affordances **for that summon** (a hidden
   panel forgets), and the settings row says `Auto (touch)` while it
@@ -173,11 +179,10 @@ opt in):
   is absolute: with **dwell enabled, auto never flips** — a chosen
   access method is not disarmed by a stray touch.
 
-Known rough edges, named: the emoji group tabs and settings segments
-remain small targets; pen input is untested (a pen receives the touch
-affordances); the observation is panel-wide — a touch on one monitor
-switches the caps on all of them until the panel hides. Touch is
-proven against an emulated multitouch device end to end (evdev →
+Known rough edges, named: pen input is untested (a pen receives the
+touch affordances); the observation is panel-wide — a touch on one
+monitor switches the caps on all of them until the panel hides. Touch
+is proven against an emulated multitouch device end to end (evdev →
 libinput → the compositor's wl_touch) and Qt's own touch synthesis on
 the shipping Qt version; real-finger hardware has not been in our
 hands yet.
@@ -187,15 +192,17 @@ hands yet.
 One product, four languages, each with a job:
 
 - **QML** (the Quickshell panel) — what the panel is and where it draws.
-- **JavaScript** (twenty-nine pure modules beside the QML, plus three
+- **JavaScript** (thirty-two pure modules beside the QML, plus three
   generated emoji-data files) — every decision
   the panel makes: what each keycap types, which modifiers a
-  hold-column pick needs, how the emoji search ranks, whether the panel
-  follows a layout-group change. Pure, stateless, and covered by 650
-  offscreen test cases — the repo's main regression net.
+  hold-column pick needs, how dead keys compose, how the emoji search
+  ranks, how dwell and touch behave, whether the panel follows a
+  layout-group change. Pure, stateless, and covered by 786 offscreen
+  test cases plus 13 Qt Quick Tests and 325 install-check tests — the
+  repo's main regression net.
 - **Rust** (the `oskar-daemon` helper) — everything at the seat: it
   compiles and mirrors the XKB keymap, owns the virtual keyboard, and
-  speaks the versioned socket protocol. 86 unit tests.
+  speaks the versioned socket protocol. 137 unit tests.
 - **Python and one C file** (`tools/integration/`) — not part of the
   product: the lab harness that drives a real panel with real pointer
   events inside a throwaway VM, and a tiny Wayland client that spies on
@@ -203,23 +210,24 @@ One product, four languages, each with a job:
 
 ## Compatibility
 
-- **Desktop**: Omarchy (tested against Omarchy 4.0.x with its own
-  `omarchy`/`omarchy-dev` packages; the shell's plugin surface is a
-  moving target — current as of Quickshell 0.3.1 and Hyprland 0.56.2,
-  both pinned by nothing more than Omarchy's own versions). Wayland
-  only; there is no Xorg, GNOME or KDE host, and GTK/KDE portability is
-  explicitly post-release.
-- **Typed-into consumers, verified**: native Wayland clients (foot),
-  XWayland windows (wine/Proton get the paced plain Ctrl+V paste), and
-  Chromium-family editors (Electron receives supplementary-plane emoji
-  byte-exact through the clipboard transaction — the one channel, §91).
-  Other toolkits are
-  untested.
-- **Language coupling**: any number of configured XKB layouts; typing
-  and the caps follow the compositor's layout state in both directions.
-  The UI ships in English, Russian and Ukrainian, following the active
-  layout (a settings override pins one); the emoji search understands
-  English, Russian and Ukrainian keywords.
+- **Desktop**: Omarchy (tested against Omarchy 4.6.1 with its own
+  `omarchy` package; current as of Quickshell 0.3.2, Hyprland 0.57.2
+  and `qt6-declarative` 6.12.1, with live `shell.bar` inset tracking
+  across top, bottom, left, right and hidden bars). Wayland only; there
+  is no Xorg, GNOME or KDE host, and GTK/KDE portability is explicitly
+  post-release.
+- **Typed-into consumers, verified**: native Wayland clients (foot,
+  kitty), XWayland windows (wine/Proton get the paced plain Ctrl+V
+  paste), and Chromium-family editors (Electron receives
+  supplementary-plane emoji byte-exact through the clipboard
+  transaction — the one channel, §91). Other toolkits are untested.
+- **Language coupling**: any number of configured XKB layouts, including
+  `dead_*` keys and diacritic composition (both on keycaps/hold strips
+  and via NFC compose inside emoji search); typing and the caps follow
+  the compositor's layout state in both directions. The UI ships in
+  English, Russian and Ukrainian, following the active layout (a
+  settings override pins one); the emoji search understands English,
+  Russian and Ukrainian keywords.
 - **Not tested**: real-hardware sleep/wake (the lab VM cannot suspend);
   real touchscreen hardware (the touch profile is emulator- and
   Qt-synthesis-proven; see
@@ -616,10 +624,13 @@ explains why it works that way.
 | path | what it is |
 |---|---|
 | `manifest.json` | plugin manifest (`io.github.vladkarok.oskar`) |
-| `Panel.qml` | the keyboard window: a docked full-width strip or a floating overlay |
+| `Panel.qml`, `ChromeChip.qml` | the keyboard window (docked strip or floating overlay) and the shared header/chrome chip interaction model |
 | `Keyboard.qml` + the extracted seams (`HelperLink.qml`, `PasteChords.qml`, `HoldMenu.qml`) | key grid, layout tracking, reply dispatch, keycap pipeline; the socket client and paste chords live in their seams (§105–§106) |
-| `KeyboardLayout.js` | key rows, keysym tables, xkb position mapping |
-| `EmojiPage.qml`, `EmojiCatalog.js` | the panel's own emoji page over the keys; catalogue generated from vendored Unicode data (`third_party/emoji/`) |
+| `KeyboardLayout.js`, `CapPress.js`, `HoldColumn.js` | key rows, keysym and dead-key tables, XKB position mapping, press/touch/dwell cap state machine, and hold-strip variants |
+| `Dwell.js`, `DwellTrigger.qml`, `InputProfile.js` | Dwell v2 click-free state machine, reusable dwell trigger for chrome/overlays, and mouse/touch/auto pointer profile |
+| `EmojiPage.qml`, `EmojiPage.js`, `EmojiCatalog.js` | the panel's own emoji page with click-to-focus search and NFC dead-key composition; catalogue generated from vendored Unicode data (`third_party/emoji/`) |
+| `SettingsLayer.qml`, `SettingsPopover.qml`, `SettingsColorEditor.qml`, `OverlayState.js`, `SettingsPlacement.js` | overlay window host (including the `follow_mouse=1` emoji search input shield and live `shell.bar` inset), settings popover, colour editor, and overlay placement |
+| `UiStrings.js` | English, Russian and Ukrainian UI string tables |
 | `ClipboardPaste.js` | the emoji delivery transaction (a failed pick puts the previous text back) and the paste chip's target rule (colour field, emoji search, external client) |
 | `Dictation.js`, `DictationHost.qml` | optional header dictation chip: checks Omarchy's configured dictation backend (`omarchy/defaults/dictation`) and toggles it via `omarchy-dictation toggle` |
 | `ChordAcks.js` | reply correlation: every command one queue slot, every reply pops it — the paste chord's verdict is its own final line's ack |

@@ -58,11 +58,12 @@ Both worlds never coexist silently — see `setup --migrate-source`.
 ## Dependency contract
 
 Hard: `omarchy` (the shell this panel is built for), `hyprland`,
-`quickshell`, `jq`, `util-linux` (`setpriv` ends the clipboard watcher
-with the shell), `wl-clipboard` (the paste chip and every emoji
-pick's clipboard transaction execute `wl-copy`/`wl-paste`),
-`libxkbcommon` (the helper links it), `gcc-libs`, `glibc`. Optional:
-`qt6-multimedia` and `ffmpeg` together provide the key-click sound.
+`quickshell`, `qt6-declarative>=6.12.1`, `jq`, `util-linux` (`setpriv`
+ends the clipboard watcher with the shell), `wl-clipboard` (the paste
+chip and every emoji pick's clipboard transaction execute
+`wl-copy`/`wl-paste`), `libxkbcommon` (the helper links it), `gcc-libs`,
+`glibc`. Optional: `qt6-multimedia` and `ffmpeg` together provide the
+key-click sound.
 
 ## Proven
 
