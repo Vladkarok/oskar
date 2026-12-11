@@ -114,11 +114,10 @@ function commandRow(pageLabel) {
 // falls mid-key of the neighbouring rows — rows 1 and 3 land their
 // boundaries on whole units, rows 2 and 4 on half units, and the command
 // row is whole across its left block and half across its right block.
-// Consequences: Caps Lock spans exactly Ctrl+Fn, ↑ sits exactly above ↓
+// Consequences: Caps Lock spans exactly Ctrl+&123, ↑ sits exactly above ↓
 // (12.5 units left of each — see the fourth row), Enter's left edge
 // (2 + 11 = 13.0) lands exactly at ↑/↓'s middle, and the 2-unit right Shift
-// here, like symbols Enter on the other page, spans exactly → plus the page
-// key.
+// spans exactly → plus Fn.
 var rows = [
     [
         { label: "Esc", key: "Escape", w: 1.0 },
@@ -142,18 +141,17 @@ var rows = [
     ),
     [
         // Alignment invariant shared with the symbols page: the units left of
-        // ↑ (2.5 Shift + 10 letters here; 2.5 Shift + 8 punctuation + PgUp +
-        // PgDn there) come to 12.5, and so do the units left of ↓ on the
-        // command row (Ctrl+Fn+Super+Alt+emoji = 5, Space 4.5, AltGr + Ctrl +
-        // ← = 3). Under the panel's one shared cell pitch a cap's x depends
+        // ↑ (2.5 Shift + 10 letters here; 2.5 Shift + 5 glyph pairs + 5 nav
+        // caps there) come to 12.5, and so do the units left of ↓ on the
+        // command row (Ctrl+&123+☺+Super+Alt = 5, Space 5.5, AltGr + ← = 2).
+        // Under the panel's one shared cell pitch a cap's x depends
         // only on the cumulative units before it, so ↑ sits exactly above ↓
         // at every preset by arithmetic rather than by tuning.
         { label: "Shift", key: "shift", w: 2.5 },
     ].concat(
         typedRow("z x c v b n m ,< .> /?", 3),
         [{ label: "↑", key: "Up" }],
-        // Spans exactly → plus the page key on the row below (see the lattice
-        // note above).
+        // Spans exactly → plus Fn on the row below (see the lattice note above).
         { label: "Shift", key: "shift", w: 2.0 }
     ),
     commandRow("&123")
@@ -281,9 +279,10 @@ var FN_NAV_SWAPS = {
     Delete: { label: "Ins", key: "Insert" }
 }
 
-function withFnOverlay(sourceRows) {
+function withFnOverlay(sourceRows, mapNav) {
     return sourceRows.map(function (row, r) {
         if (r === 0) return functionRow
+        if (mapNav === false) return row
         return row.map(function (cap) {
             var swap = cap.key && FN_NAV_SWAPS[cap.key]
             if (!swap) return cap
@@ -294,8 +293,10 @@ function withFnOverlay(sourceRows) {
     })
 }
 
+// On the symbols page Row 3 already carries Home/End/Ins/PgUp/PgDn natively,
+// so Fn swaps only Row 0 to F1–F12 without duplicating navigation keys.
 function symbolFunctionRows(pageLabel) {
-    return withFnOverlay(symbolRows(pageLabel))
+    return withFnOverlay(symbolRows(pageLabel), false)
 }
 
 
@@ -472,14 +473,12 @@ function charUnderModifiers(capData, capsOn, shiftOn, altgrOn) {
         return (capData.dual === true && shiftOn && capData.chrShift)
             ? capData.chrShift : (capData.chr || "")
     }
+    var effectiveShift = isLetterKey(capData) ? (capsOn !== shiftOn) : shiftOn
     if (altgrOn === true) {
-        if (shiftOn && capData.chrAltShift) return capData.chrAltShift
-        if (!shiftOn && capData.chrAlt) return capData.chrAlt
+        if (effectiveShift && capData.chrAltShift) return capData.chrAltShift
+        if (!effectiveShift && capData.chrAlt) return capData.chrAlt
     }
-    if (isLetterKey(capData)) {
-        return capsOn !== shiftOn && capData.chrShift ? capData.chrShift : capData.chr
-    }
-    return shiftOn && capData.chrShift ? capData.chrShift : capData.chr
+    return effectiveShift && capData.chrShift ? capData.chrShift : capData.chr
 }
 
 /// What the compiled keymap has to say about one cap, expressed as the fields

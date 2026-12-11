@@ -442,8 +442,8 @@ QtObject {
             }
         })
 
-        T.test("Fn swaps Row 0 to Esc(1.5)+F1..F12+⌫(2.0) and maps arrows/Del to nav on both pages", function () {
-            var fnMain = Layout.withFnOverlay(Layout.rows)
+        T.test("Fn swaps Row 0 to Esc(1.5)+F1..F12+⌫(2.0) and maps arrows/Del to nav on main only", function () {
+            var fnMain = Layout.withFnOverlay(Layout.rows, true)
             var fnSym = Layout.symbolFunctionRows("ABC")
             T.deepEqual(fnMain[0], Layout.functionRow)
             T.deepEqual(fnSym[0], Layout.functionRow)
@@ -453,14 +453,17 @@ QtObject {
             T.equal(fnMain[0][12].key, "F12")
             T.equal(fnMain[0][13].w, 2.0)
             T.equal(Math.abs(rowSum(fnMain[0]) - 15.5) < 0.01, true)
-            // Del -> Ins, Up -> PgUp, Left -> Home, Down -> PgDn, Right -> End
+            // Main page: Del -> Ins, Up -> PgUp, Left -> Home, Down -> PgDn, Right -> End
             T.equal(fnMain[1][fnMain[1].length - 1].key, "Insert")
             T.equal(fnMain[3][fnMain[3].length - 2].key, "Prior")
             T.equal(unitsLeftOf(fnMain[4], "Home"), 11.5)
             T.equal(unitsLeftOf(fnMain[4], "Next"), 12.5)
             T.equal(unitsLeftOf(fnMain[4], "End"), 13.5)
-            // Symbols Row 3 keeps its glyph caps and Home/End intact.
+            // Symbols page already carries Home/End/Ins/PgUp/PgDn on Row 3, so
+            // arrows stay arrows and no duplicate PgUp/Home/End appears.
             T.equal(fnSym[3][1].glyph, "£")
+            T.equal(fnSym[3][fnSym[3].length - 2].key, "Up")
+            T.equal(unitsLeftOf(fnSym[4], "Left"), 11.5)
             T.equal(Math.abs(rowSum(fnSym[3]) - 15.5) < 0.01, true)
         })
 
@@ -488,11 +491,13 @@ QtObject {
             T.equal(Math.abs(rowSum(itRows[3]) - 15.5) < 0.01, true)
         })
 
-        T.test("charUnderModifiers reflects AltGr levels 3-4 when present", function () {
+        T.test("charUnderModifiers reflects AltGr levels 3-4 with Caps XOR Shift on letters", function () {
             var e = { chr: "e", chrShift: "E", chrAlt: "€", chrAltShift: "¢" }
             T.equal(Layout.charUnderModifiers(e, false, false, false), "e")
             T.equal(Layout.charUnderModifiers(e, false, false, true), "€")
             T.equal(Layout.charUnderModifiers(e, false, true, true), "¢")
+            T.equal(Layout.charUnderModifiers(e, true, false, true), "¢")
+            T.equal(Layout.charUnderModifiers(e, true, true, true), "€")
         })
 
         // ---- the Super cap's mark is a setting ----

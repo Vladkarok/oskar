@@ -374,7 +374,7 @@ function restMenu(state, actions, facts) {
     var next = dropRest(state, actions)
     if (!rest.cap || !rest.delegate) return { state: next, actions: actions }
     var entries = facts.columnFor(rest.cap)
-    if (!Array.isArray(entries) || entries.length === 0)
+    if (!HoldColumn.marksVariant(rest.cap, entries))
         return { state: next, actions: actions }
     next = dropHold(next, actions)
     actions.push({ type: "openMenu", cap: rest.cap, delegate: rest.delegate })

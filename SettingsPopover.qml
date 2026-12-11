@@ -491,7 +491,8 @@ Rectangle {
                 Text {
                     anchors.centerIn: parent
                     text: "\u00d7"
-                    color: settingsCloseHit.containsMouse ? tokens.urgent : tokens.foreground
+                    color: settingsCloseHit.pressed ? tokens.background
+                        : settingsCloseHit.containsMouse ? tokens.urgent : tokens.foreground
                     font.family: tokens.fontFamily
                     font.pixelSize: tokens.fontBody
                 }
@@ -503,14 +504,20 @@ Rectangle {
                     Accessible.role: Accessible.Button
                     Accessible.name: UiStrings.tr("action.close", popoverRoot.lang)
                     onClicked: {
-                        if (popoverRoot.surfaces) popoverRoot.surfaces.closePopover()
+                        if (!popoverRoot.surfaces) return
+                        if (popoverRoot.surfaces.customEditorField !== "")
+                            popoverRoot.surfaces.closeCustomEditor()
+                        popoverRoot.surfaces.closePopover()
                     }
                 }
             }
         }
 
         // Quick jump bar so Appearance and Dwell are always 1 click away.
+        // Hidden on ultra-cramped viewports so the scroll area always keeps
+        // room to reach Size and other controls.
         Flow {
+            visible: popoverRoot.height >= tokens.space(180)
             width: parent.width
             spacing: tokens.space(4)
 

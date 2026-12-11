@@ -252,8 +252,13 @@ QtObject {
         ConfigFile.keyPressMix(pressedFillAlpha,
             ConfigFile.keyHoverMix(hoverFillAlpha)))
     // Primary action / page-switch landmarks (Enter, &123/ABC) carry a quiet
-    // accent wash over the recessed control surface.
+    // accent wash over the recessed control surface, kept across hover/press.
     readonly property color landmarkKeyFill: mixColor(controlKeyFill, accent, 0.14)
+    readonly property color landmarkKeyHoverFill: mixColor(landmarkKeyFill, keyForeground,
+        ConfigFile.keyHoverMix(hoverFillAlpha))
+    readonly property color landmarkKeyActiveFill: mixColor(landmarkKeyFill, keyForeground,
+        ConfigFile.keyPressMix(pressedFillAlpha,
+            ConfigFile.keyHoverMix(hoverFillAlpha)))
     readonly property color keyForeground: textColor
 
     // Opaque mix of `base` toward `target` at `amount`. Popover chrome still

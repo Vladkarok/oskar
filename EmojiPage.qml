@@ -564,7 +564,8 @@ Rectangle {
                 Text {
                     anchors.centerIn: parent
                     text: "\u00d7"
-                    color: emojiCloseArea.containsMouse ? tokens.urgent : tokens.foreground
+                    color: emojiCloseArea.pressed ? tokens.background
+                        : emojiCloseArea.containsMouse ? tokens.urgent : tokens.foreground
                     font.family: tokens.fontFamily
                     font.pixelSize: tokens.fontBody
                 }
@@ -600,7 +601,7 @@ Rectangle {
             readonly property var tabModel: [{ value: "__usage__", label: "🕘" }].concat(
                 EmojiGrid.tabs(EmojiGrid.allGroups()))
             readonly property real tabWidth: tabModel.length > 0
-                ? Math.max(tokens.space(24),
+                ? Math.max(tokens.space(16),
                     Math.floor((width - (tabModel.length - 1) * spacing) / tabModel.length))
                 : tokens.space(28)
 

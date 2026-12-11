@@ -154,8 +154,12 @@ Item {
         // (and falls below only on Row 0 where there is no room above the grid),
         // with an elevated popup surface and accent outline so it never melts
         // into the caps underneath.
+        // Keep `gap <= cellGap / 2` so no sliver of a neighbouring cap's
+        // expanded hover target can sit between the held cap and the strip
+        // (which would dismiss the strip as a dwell pointer crosses over).
         readonly property real pad: Math.max(3, Math.round(menu.cellGap * 0.55))
-        readonly property real gap: Math.max(3, Math.round(menu.cellGap * 0.55))
+        readonly property real gap: Math.min(Math.floor(menu.cellGap / 2),
+            Math.max(2, Math.round(menu.cellGap * 0.45)))
         readonly property real aboveY: menu.capTop - height - gap
         readonly property real belowY: menu.capBottom + gap
         x: Math.max(menu.cellGap,

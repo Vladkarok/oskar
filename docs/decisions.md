@@ -416,6 +416,23 @@ lasting rules are §107.
   `["omarchy-dictation", "toggle"]` through `DictationHost.qml` +
   `Dictation.js`, keeping OSKar decoupled from any specific STT backend
   (Superwhisper, Voxtype, Hex, or future adapters) and adding zero dependencies.
+- **§124 Ergonomics overhaul from 5-model blind UX review (supersedes §22's
+  bottom-right page slot and Symbols-only Fn media swap).** Keeps the `15.5u`
+  half-unit lattice and `↑`/`↓` alignment at `12.5u`: drops the duplicate right
+  `Ctrl`, widens `Space` to `5.5u` dead-centre flanked by `Alt`/`AltGr`, moves
+  `&123`/`ABC` and `☺` to the bottom-left beside `Ctrl`, and moves `Fn` to the
+  bottom-right. Mirrors main Row 0 on `&123` (`~/\``, `!1..)0`, `_-`, `+=`),
+  restores `Caps Lock` + `≤/≥` + `∞/¬` on Symbols Row 2, drops the stray `` `~ ``
+  from `functionRow` (`Esc 1.5 + F1..F12 + ⌫ 2.0`), maps `Fn`+arrows/`Del` to
+  `Home`/`End`/`PgUp`/`PgDn`/`Ins` on the main page (Row 0 only on Symbols so
+  nav caps never duplicate), exposes ISO `LSGT` via `Shift(1.5)+LSGT(1.0)` when
+  its base character is absent from ANSI levels 1–2, updates legends under
+  `AltGr` (`Caps XOR Shift` for letters), adds tonal hierarchy (`typingKeyFill`,
+  `controlKeyFill` with optional `control_key_background` override,
+  `landmarkKeyFill`), clamps docked header clusters to the grid width, converts
+  `HoldMenu` to an elevated horizontal strip with press-slide-release, ranks
+  exact emoji names first, and adds a sticky Settings header with `×` and
+  section jumps.
 
 ## Dead ends — do not retry
 

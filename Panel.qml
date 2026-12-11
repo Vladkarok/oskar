@@ -1785,7 +1785,13 @@ Item {
                             width: Math.max(3, Math.round(gearGlyph.width * 0.34))
                             height: width
                             radius: width / 2
-                            color: settingsGear.color
+                            // Opaque composited chip surface so the gear's axle
+                            // cutout stays visible at rest and hover (translucent
+                            // settingsGear.color over solid ink composites away).
+                            color: gearArea.pressed ? tokens.accent
+                                : tokens.tintTowardForeground(tokens.panelBackground,
+                                    settingsLayerHost.popoverVisible || gearArea.containsMouse
+                                        ? tokens.hoverFillAlpha : tokens.normalFillAlpha)
                         }
                     }
 
@@ -1868,11 +1874,13 @@ Item {
                                 keyboard.stepLayout()
                                 return
                             }
-                            // If Settings is open, close it and hand over to the
-                            // chooser instead of refusing; keep working when
-                            // Emoji Page is open so 3+ layout users can switch
-                            // search languages just like 2-layout users.
-                            if (settingsSurfaces.popoverVisible)
+                            // Close Settings and/or the custom colour editor
+                            // cleanly before opening the chooser; keep working
+                            // when Emoji Page is open so 3+ layout users can
+                            // switch search languages just like 2-layout users.
+                            if (settingsSurfaces.customEditorField !== "")
+                                settingsSurfaces.closeCustomEditor()
+                            if (settingsSurfaces.popoverOpen)
                                 settingsSurfaces.closePopover()
                             languageMenu.open()
                         }
@@ -2346,16 +2354,20 @@ Item {
                             y: Math.round(parent.height * 0.36)
                             width: Math.max(4, Math.round(parent.width * 0.52))
                             height: Math.max(1, tokens.normalBorderWidth)
-                            color: pasteArea.containsMouse && root.pasteEnabled
-                                ? tokens.accent : tokens.foreground
+                            color: pasteArea.pressed && root.pasteEnabled
+                                ? tokens.background
+                                : pasteArea.containsMouse && root.pasteEnabled
+                                    ? tokens.accent : tokens.foreground
                         }
                         Rectangle {
                             anchors.horizontalCenter: parent.horizontalCenter
                             y: Math.round(parent.height * 0.62)
                             width: Math.max(3, Math.round(parent.width * 0.40))
                             height: Math.max(1, tokens.normalBorderWidth)
-                            color: pasteArea.containsMouse && root.pasteEnabled
-                                ? tokens.accent : tokens.foreground
+                            color: pasteArea.pressed && root.pasteEnabled
+                                ? tokens.background
+                                : pasteArea.containsMouse && root.pasteEnabled
+                                    ? tokens.accent : tokens.foreground
                         }
                     }
                     Rectangle {
@@ -2419,6 +2431,7 @@ Item {
                     // ran while it stood closed must not leave a stale list,
                     // and the active flag is the group at open time.
                     rowWidth = tokens.space(110)
+                    langFlickable.contentY = 0
                     entries = LanguageControl.menuEntries(
                         keyboard.layoutCodes, keyboard.layoutTitles,
                         keyboard.groupCursor)
@@ -2439,16 +2452,21 @@ Item {
                 // outside the mask, so its rows cannot even be clicked.
                 y: dragBar.height + keyboard.cellGap
                 // Precompute full-width row width from the longest label so
-                // every row fills the menu edge-to-edge with no dead clicks.
+                // every row fills the menu edge-to-edge with no dead clicks,
+                // clamped to the card width so long names never overflow.
                 property real rowWidth: tokens.space(110)
-                width: rowWidth + keyboard.cellGap * 4
-                height: Math.min(menuList.childrenRect.height, tokens.space(30) * 6 + keyboard.cellGap * 3) + keyboard.cellGap * 2
+                width: Math.min(rowWidth + keyboard.cellGap * 4,
+                    Math.max(tokens.space(110), parent.width - keyboard.cellGap * 2))
+                height: Math.min(menuList.childrenRect.height,
+                    tokens.space(32) * 6 + Math.round(keyboard.cellGap * 2.5))
+                    + keyboard.cellGap * 2
                 radius: tokens.cornerRadius
                 color: tokens.popupsBackground
                 border.color: Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
                 border.width: tokens.normalBorderWidth
 
                 Flickable {
+                    id: langFlickable
                     anchors {
                         fill: parent
                         leftMargin: keyboard.cellGap * 2
@@ -2508,18 +2526,23 @@ Item {
                                         verticalCenter: parent.verticalCenter
                                         left: parent.left
                                         leftMargin: keyboard.cellGap
+                                        right: parent.right
+                                        rightMargin: keyboard.cellGap
                                     }
                                     text: entry.title
+                                    elide: Text.ElideRight
                                     color: current ? tokens.background
                                         : tokens.foreground
                                     font.family: tokens.fontFamily
                                     font.pixelSize: tokens.fontBodySmall
                                     font.bold: current
-                                    onImplicitWidthChanged: {
+                                    function growMenu() {
                                         var needed = Math.ceil(implicitWidth + keyboard.cellGap * 3)
                                         if (needed > languageMenu.rowWidth)
                                             languageMenu.rowWidth = needed
                                     }
+                                    Component.onCompleted: growMenu()
+                                    onImplicitWidthChanged: growMenu()
                                 }
                             }
                         }

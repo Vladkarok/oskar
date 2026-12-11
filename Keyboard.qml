@@ -224,6 +224,8 @@ Item {
     readonly property color controlHoverFill: root.theme.controlKeyHoverFill
     readonly property color controlPressFill: root.theme.controlKeyActiveFill
     readonly property color landmarkKeyBg: root.theme.landmarkKeyFill
+    readonly property color landmarkHoverFill: root.theme.landmarkKeyHoverFill
+    readonly property color landmarkPressFill: root.theme.landmarkKeyActiveFill
     readonly property color capEdge: Util.alpha(root.theme.foreground, root.theme.pressedFillAlpha)
     readonly property color landmarkEdge: Util.alpha(root.theme.accent, 0.5)
     readonly property color accentColor: Util.alpha(root.theme.accent, root.theme.pressedFillAlpha)
@@ -467,11 +469,13 @@ Item {
     }
 
     function pageRows() {
-        var rows = page === "symbols"
-            ? Layout.symbolRows(pageLabel())
-            : Layout.mainRows(capsFacts)
-        if (!modifierState.fn) return rows
-        return Layout.withFnOverlay(rows)
+        if (page === "symbols") {
+            return modifierState.fn
+                ? Layout.symbolFunctionRows(pageLabel())
+                : Layout.symbolRows(pageLabel())
+        }
+        var rows = Layout.mainRows(capsFacts)
+        return modifierState.fn ? Layout.withFnOverlay(rows, true) : rows
     }
 
     // `rowModel` is the Repeater's model, and reassigning it destroys and
@@ -1828,8 +1832,10 @@ Item {
                             color: disabled ? restFill
                                 : (locked || toggleOn) ? root.lockedFill
                                 : latched ? root.latchedFill
-                                : capHit.pressed ? (isControl ? root.controlPressFill : root.pressFill)
-                                : capHit.containsMouse ? (isControl ? root.controlHoverFill : root.hoverFill)
+                                : capHit.pressed ? (isLandmark ? root.landmarkPressFill
+                                    : isControl ? root.controlPressFill : root.pressFill)
+                                : capHit.containsMouse ? (isLandmark ? root.landmarkHoverFill
+                                    : isControl ? root.controlHoverFill : root.hoverFill)
                                 : restFill
                             border.color: (latched || locked || toggleOn) ? root.theme.accent
                                 : isLandmark && !disabled ? root.landmarkEdge
@@ -1904,7 +1910,7 @@ Item {
                             Text {
                                 visible: capRect.stacked
                                 text: capRect.altLayerShown
-                                    ? (capData.chrAlt || "")
+                                    ? (capData.chrAlt || capData.chr || "")
                                     : (capData.chr || "")
                                 anchors { bottom: parent.bottom }
                                 anchors.bottomMargin: root.cellGap
@@ -2062,7 +2068,7 @@ Item {
                                 // it is the hold's own and types nothing,
                                 // leaving the menu standing for its pick.
                                 onPositionChanged: (mouse) => {
-                                    if (holdMenu.menuOpen && holdMenu.delegate === capDelegate) {
+                                    if (capHit.pressed && holdMenu.menuOpen && holdMenu.delegate === capDelegate) {
                                         holdMenu.updateDrag(capHit.mapToItem(holdMenu, mouse.x, mouse.y))
                                     }
                                 }
