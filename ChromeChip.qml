@@ -31,6 +31,11 @@ MouseArea {
     property bool hoverShows: true
     property bool holdHelp: true
     property bool holdActsOnRelease: true
+    // Optional dwell activation (decisions §54, §128): 1.5x typing delay with
+    // leave-before-rearm latch and quiet bottom progress bar.
+    property bool dwellActive: false
+    property int dwellDelayMs: 800
+    property color dwellAccent: "#88c0d0"
     // The help host, for the lab canary and the Quick Test to read.
     readonly property alias tooltip: help
 
@@ -47,7 +52,10 @@ MouseArea {
     hoverEnabled: true
     property bool touchHeld: false
     property bool _heldGesture: false
-    onPressed: function (mouse) { chip.sourceObserved(mouse.source) }
+    onPressed: function (mouse) {
+        dwellTrigger.cancel()
+        chip.sourceObserved(mouse.source)
+    }
     onPressAndHold: {
         _heldGesture = true
         if (chip.holdHelp) {
@@ -75,6 +83,21 @@ MouseArea {
     onClicked: function (mouse) { chip.activated(mouse.source) }
     Accessible.role: Accessible.Button
     Accessible.name: chip.text
+
+    DwellTrigger {
+        id: dwellTrigger
+        anchors.fill: undefined
+        x: chip.grow.left
+        y: chip.grow.up
+        width: Math.max(0, chip.width - chip.grow.left - chip.grow.right)
+        height: Math.max(0, chip.height - chip.grow.up - chip.grow.down)
+        active: chip.dwellActive
+        hovered: chip.containsMouse
+        canTrigger: chip.enabled && !chip.pressed
+        delayMs: chip.dwellDelayMs
+        accentColor: chip.dwellAccent
+        onTriggered: chip.activated(Qt.MouseEventNotSynthesized)
+    }
 
     HoverTooltip {
         id: help

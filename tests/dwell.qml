@@ -37,16 +37,20 @@ QtObject {
             T.equal(Dwell.delayFor(812.6), 813)
         })
 
-        T.test("the menu window rides the hold threshold, never drifts from it", function () {
-            // Dwell-past opens the column menu; the window between the type
-            // and the menu is hold-column's own hold window by design (one
-            // hold vocabulary), and it is DERIVED, not copied — the module reads
-            // HoldColumn's constant so the two cannot disagree.
+        T.test("the menu window scales with dwell delay above the hold threshold floor", function () {
             T.equal(Dwell.MENU_WINDOW_MS, HoldColumn.HOLD_THRESHOLD_MS)
-            T.equal(Dwell.menuDelayFor(800), 800 + HoldColumn.HOLD_THRESHOLD_MS)
-            // A clamped delay takes its menu deadline with it.
-            T.equal(Dwell.menuDelayFor(10),
-                400 + HoldColumn.HOLD_THRESHOLD_MS)
+            // 400ms * 0.6 = 240 -> floored at HOLD_THRESHOLD_MS (320)
+            T.equal(Dwell.menuWindowFor(400), HoldColumn.HOLD_THRESHOLD_MS)
+            T.equal(Dwell.menuDelayFor(10), 400 + HoldColumn.HOLD_THRESHOLD_MS)
+            // 800ms * 0.6 = 480
+            T.equal(Dwell.menuWindowFor(800), 480)
+            T.equal(Dwell.menuDelayFor(800), 1280)
+            // 1400ms * 0.6 = 840
+            T.equal(Dwell.menuWindowFor(1400), 840)
+            // Chrome and command caps dwell at 1.5x typing delay
+            T.equal(Dwell.chromeDelayFor(800), 1200)
+            T.equal(Dwell.capDelayFor({ key: "page" }, 800), 1200)
+            T.equal(Dwell.capDelayFor({ chr: "q" }, 800), 800)
         })
 
         // ---- the machine: two thresholds, one injected clock ----
@@ -56,7 +60,7 @@ QtObject {
         // reads Date.now() — that absence is what makes this a seam.
 
         var DELAY = 800
-        var MENU = DELAY + Dwell.MENU_WINDOW_MS
+        var MENU = Dwell.menuDelayFor(DELAY)
 
         T.test("a rest under the delay types nothing", function () {
             var s = Dwell.enter(5000, DELAY, MENU, false)
@@ -88,27 +92,25 @@ QtObject {
             T.equal(Dwell.tick(fired.state, DELAY + 60000).action, "none")
         })
 
-        T.test("a column cap's continued rest opens the menu at the second boundary", function () {
-            // The 37 interplay, the dwell side: dwell-through types,
-            // dwell-PAST opens the column menu rather than typing again.
+        T.test("a column cap marks ready at delay without double-typing, then opens menu at menuDelay", function () {
+            // Dwell v2 (D3): resting on a column cap reaches "pending" at delay
+            // without typing the base letter yet; leaving commits the base once,
+            // while continuing to rest opens the hold strip cleanly (never "eé").
             var s = Dwell.enter(0, DELAY, MENU, true)
-            var typed = Dwell.tick(s, DELAY)
-            T.equal(typed.action, "press")
-            T.equal(typed.state.phase, "spent")
-            T.equal(Dwell.tick(typed.state, MENU - 1).action, "none")
-            var opened = Dwell.tick(typed.state, MENU)
+            var ready = Dwell.tick(s, DELAY)
+            T.equal(ready.action, "ready")
+            T.equal(ready.state.phase, "pending")
+            T.equal(Dwell.tick(ready.state, MENU - 1).action, "none")
+            var opened = Dwell.tick(ready.state, MENU)
             T.equal(opened.action, "menu")
             T.equal(opened.state.phase, "done")
         })
 
-        T.test("the spent phase keeps its own deadline from the enter, not the fire", function () {
-            // menuDelay is elapsed-from-enter (t0), so a tick delivered
-            // late still opens the menu exactly once and never before the
-            // designed window has passed.
+        T.test("the pending phase keeps its own deadline from the enter, not the ready tick", function () {
             var s = Dwell.enter(100, DELAY, MENU, true)
-            var typed = Dwell.tick(s, 100 + DELAY)
-            T.equal(typed.action, "press")
-            var late = Dwell.tick(typed.state, 100 + MENU + 250)
+            var ready = Dwell.tick(s, 100 + DELAY)
+            T.equal(ready.action, "ready")
+            var late = Dwell.tick(ready.state, 100 + MENU + 250)
             T.equal(late.action, "menu")
             T.equal(Dwell.tick(late.state, 100 + MENU + 500).action, "none")
         })
@@ -127,13 +129,11 @@ QtObject {
             T.equal(Dwell.tick(left.state, DELAY).action, "none")
         })
 
-        T.test("leaving after the type cancels the pending menu arm", function () {
-            // The character is already out (it typed at the delay); what
-            // dies on leave is the menu the continued rest was arming.
+        T.test("leaving during pending commits the base cap and cancels the menu arm", function () {
             var s = Dwell.enter(0, DELAY, MENU, true)
-            var typed = Dwell.tick(s, DELAY)
-            var left = Dwell.leave(typed.state)
-            T.equal(left.action, "cancel")
+            var ready = Dwell.tick(s, DELAY)
+            var left = Dwell.leave(ready.state)
+            T.equal(left.action, "commit")
             T.equal(left.state, null)
             T.equal(Dwell.tick(left.state, MENU).action, "none")
         })
@@ -217,9 +217,9 @@ QtObject {
             // 1120 menu leaves 70.
             var s = Dwell.enter(0, DELAY, MENU, true)
             T.equal(Dwell.nextArmMs(s, 750), 50)
-            var typed = Dwell.tick(s, DELAY)
-            T.equal(typed.action, "press")
-            T.equal(Dwell.nextArmMs(typed.state, 1050), 70)
+            var ready = Dwell.tick(s, DELAY)
+            T.equal(ready.action, "ready")
+            T.equal(Dwell.nextArmMs(ready.state, MENU - 70), 70)
             // A nonzero enter keeps the same arithmetic — elapsed is
             // always measured from t0, not from zero.
             var late = Dwell.enter(1000, DELAY, MENU, true)
@@ -255,18 +255,11 @@ QtObject {
             T.equal(Dwell.nextArmMs(opened.state, MENU + 1), null)
         })
 
-        T.test("a double-crossing delivery still converges: press then 1ms then menu", function () {
-            // The wiring's one-delivery reality (`repeat: false`): a
-            // single very late fire can cross the type deadline AND the
-            // whole menu window before the machine has been told
-            // anything. tick answers the FIRST crossing (press, spent);
-            // nextArmMs answers 1 — the floor, not a negative wait — and
-            // that soonest re-arm hands over the second crossing. No rest
-            // is lost and none is invented.
+        T.test("a double-crossing delivery still converges: ready then 1ms then menu", function () {
             var s = Dwell.enter(0, DELAY, MENU, true)
             var first = Dwell.tick(s, MENU + 80)
-            T.equal(first.action, "press")
-            T.equal(first.state.phase, "spent")
+            T.equal(first.action, "ready")
+            T.equal(first.state.phase, "pending")
             T.equal(Dwell.nextArmMs(first.state, MENU + 80), 1)
             var second = Dwell.tick(first.state, MENU + 81)
             T.equal(second.action, "menu")
@@ -290,15 +283,13 @@ QtObject {
                 { chr: " ", label: "", w: 4.5, xkb: "SPCE" }, false, true), true)
         })
 
-        T.test("search never dwells: the emoji page is excluded chrome", function () {
-            // The chrome decision, one edge of it: while the emoji page
-            // stands, its search arm is immediate by contract (hold-column
-            // refuses the defer for the same reason) and the page itself
-            // — cells, categories, its pick targets — is a picker
-            // surface, not a typing surface. A dwell user cannot pick an
-            // emoji by dwelling either, so letting the query fill by
-            // rest would promise a journey with no destination.
-            T.equal(Dwell.eligible({ chr: "q", xkb: "AD01" }, true, true), false)
+        T.test("emoji search dwells character caps, BackSpace, Escape, and command caps locally (D5)", function () {
+            T.equal(Dwell.eligible({ chr: "q", xkb: "AD01" }, true, true), true)
+            T.equal(Dwell.eligible({ chr: "q", xkb: "AD01" }, true, false), true)
+            T.equal(Dwell.eligible({ key: "BackSpace", label: "⌫" }, true, false), true)
+            T.equal(Dwell.eligible({ key: "Escape", label: "Esc" }, true, false), true)
+            T.equal(Dwell.eligible({ key: "Return", label: "Enter" }, true, true), false)
+            T.equal(Dwell.eligible({ key: "Left", label: "←" }, true, true), false)
         })
 
         T.test("sticky modifiers dwell-press exactly like a click", function () {
@@ -324,23 +315,13 @@ QtObject {
             }
         })
 
-        T.test("the panel's command caps and chrome never dwell", function () {
-            // The chrome decision, pinned: dwell is an INPUT affordance.
-            // The panel's own surfaces — the gear, the language chip, the
-            // paste chip, the emoji page's cells — are not caps and never
-            // route through this rule at all; the grid's own command
-            // caps (close, page, emoji, fn, caps) ARE caps and are named
-            // here so the exclusion is a decision, not an accident.
-            // Resting the pointer while traversing the board must never
-            // close the panel, flip the page, open a picker, or toggle a
-            // semantic layer under the pointer's feet; those actions all
-            // re-render or destroy the surface the pointer is resting
-            // on. The list restates triggerSpecial's fixed cases, the
-            // HoldColumn "restated, not re-derived" discipline.
+        T.test("command caps dwell even when disconnected; null/spacer/unavailable never dwell (§54 amended)", function () {
             var commands = ["close", "page", "emoji", "fn", "caps"]
             for (var i = 0; i < commands.length; i++) {
                 T.equal(Dwell.eligible(
-                    { key: commands[i], label: commands[i] }, false, true), false)
+                    { key: commands[i], label: commands[i] }, false, true), true)
+                T.equal(Dwell.eligible(
+                    { key: commands[i], label: commands[i] }, false, false), true)
             }
             T.equal(Dwell.eligible(null, false, true), false)
             T.equal(Dwell.eligible({ spacer: true, w: 1 }, false, true), false)

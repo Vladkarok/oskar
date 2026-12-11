@@ -1248,6 +1248,27 @@ QtObject {
                 { ctrl: false, shift: true, position: "INS" })
         })
 
+        T.test("explicit lock event locks Shift regardless of prior click history", function () {
+            // Sequence: locked -> unlocked (click) -> latched (click) -> explicit lock.
+            // doubleClick would see prevClick.before === "locked" and unlock;
+            // explicit lock always locks Shift cleanly.
+            var s = Reducer.reduce(Reducer.initialState(), { type: "lock", modifier: "shift" })
+            T.equal(s.state.shift, "locked")
+            T.deepEqual(s.lines, ["down LFSH"])
+            var unlocked = Reducer.reduce(s.state, { type: "click", modifier: "shift" })
+            T.equal(unlocked.state.shift, "idle")
+            T.deepEqual(unlocked.lines, ["up LFSH"])
+            var latched = Reducer.reduce(unlocked.state, { type: "click", modifier: "shift" })
+            T.equal(latched.state.shift, "latched")
+            var relocked = Reducer.reduce(latched.state, { type: "lock", modifier: "shift" })
+            T.equal(relocked.state.shift, "locked")
+            T.deepEqual(relocked.lines, ["down LFSH"])
+            // Non-shift modifiers ignore lock.
+            var ctrl = Reducer.reduce(Reducer.initialState(), { type: "lock", modifier: "ctrl" })
+            T.equal(ctrl.state.ctrl, "idle")
+            T.deepEqual(ctrl.lines, [])
+        })
+
         Qt.exit(T.report("modifier reducer"))
     }
 }

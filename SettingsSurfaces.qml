@@ -12,6 +12,8 @@ QtObject {
     property var inputAfford: ({})
     property bool touchObserved: false
     property var colorSwatches: []
+    property bool dwellActive: false
+    property int dwellDelayMs: 800
 
     // ---- unified overlay state ----
     property var overlay: OverlayState.initial()

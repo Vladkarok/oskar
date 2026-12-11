@@ -59,6 +59,17 @@ Item {
             resetChip.resetClicked()
         }
     }
+    DwellTrigger {
+        active: !!(surfaces && surfaces.dwellActive)
+        hovered: resetChipArea.containsMouse
+        canTrigger: resetChipArea.enabled && !resetChipArea.pressed
+        delayMs: surfaces ? surfaces.dwellDelayMs : 800
+        accentColor: tokens.accent
+        onTriggered: {
+            settings.clearOverride(resetChip.overrideName)
+            resetChip.resetClicked()
+        }
+    }
     HoverTooltip {
         text: UiStrings.tr("access.resetSetting", settings.uiLang)
         // Text chrome: hidden under touch (tooltipTextChrome enforced).

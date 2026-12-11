@@ -156,6 +156,8 @@ function reduce(state, event) {
         return click(state, event.modifier)
     case "doubleClick":
         return doubleClick(state, event.modifier)
+    case "lock":
+        return lockModifier(state, event.modifier)
     case "press":
         return press(state, event)
     case "release":
@@ -315,6 +317,17 @@ function doubleClick(state, modifier) {
     var out = transition(state, modifier, origin === "locked" ? "idle" : "locked")
     // The gesture is spent. Leaving it behind would let the next single click
     // roll back to it instead of acting on what is actually on screen.
+    out.state.lastClick = null
+    out.state.prevClick = null
+    return out
+}
+
+// Explicit lock transition used by Dwell v2 when resting a second time on a
+// latched Shift cap: ignores prior click history so lock/unlock never depends
+// on earlier clicks.
+function lockModifier(state, modifier) {
+    if (modifier !== "shift") return unchanged(state)
+    var out = transition(state, modifier, "locked")
     out.state.lastClick = null
     out.state.prevClick = null
     return out

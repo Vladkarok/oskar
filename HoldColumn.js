@@ -80,3 +80,19 @@ function marksVariant(capData, entries) {
     if (!capData.xkb) return false
     return Array.isArray(entries) && entries.length > 0
 }
+
+/// Prepend the base cap as entry 0 when dwell opens the hold strip, so a user
+/// who paused past the menu deadline while wanting the plain letter can still
+/// pick it directly without leaving and re-entering.
+function withBaseEntry(baseText, entries, deadSym) {
+    var list = Array.isArray(entries) ? entries.slice() : []
+    var text = baseText ? String(baseText) : ""
+    if (text === "") return list
+    var base = { level: 1, text: text, isBase: true }
+    if (deadSym) {
+        base.dead = true
+        base.deadSym = String(deadSym)
+    }
+    list.unshift(base)
+    return list
+}

@@ -43,10 +43,21 @@ var DELAY_MIN_MS = 400
 var DELAY_MAX_MS = 2000
 var DELAY_DEFAULT_MS = 800
 
-/// How long the continued rest after a type keeps arming the column menu.
-/// Read from HoldColumn so it stays that window by construction — see the
-/// module header.
+/// How long the continued rest after reaching the base delay keeps arming the
+/// column menu: at least HoldColumn.HOLD_THRESHOLD_MS, scaling with delay
+/// (60% of delay) so slow-dwell users have ample time to move off a column cap
+/// before the hold strip pops open.
 var MENU_WINDOW_MS = HoldColumn.HOLD_THRESHOLD_MS
+var MENU_WINDOW_SCALE = 0.6
+/// Chrome and command caps dwell at 1.5x the typing delay so brushing across
+/// the panel never closes it, flips pages, or toggles settings by accident.
+var CHROME_DELAY_SCALE = 1.5
+/// Diagonal approach grace (ms) after dwell opens the hold strip: clipping a
+/// neighbouring cap en route to the strip does not dismiss it.
+var MENU_APPROACH_GRACE_MS = 350
+/// Pointer movement threshold (px) after picking from a hold strip before a
+/// newly revealed cap underneath can arm a fresh dwell.
+var POST_PICK_MOVE_PX = 6
 
 /// The caps that are the panel's own commands rather than input. This
 /// restates triggerSpecial's fixed cases (close, emoji, page, fn, caps),
@@ -54,6 +65,7 @@ var MENU_WINDOW_MS = HoldColumn.HOLD_THRESHOLD_MS
 /// discipline; everything else carrying a `key` is a modifier or a keysym
 /// cap, and both are input.
 var COMMAND_CAPS = { close: true, page: true, emoji: true, fn: true, caps: true }
+var SEARCH_KEYS = { BackSpace: true, Escape: true, space: true }
 
 /// Clamp a delay into the designed window. Validation owns the file
 /// (Config.js); this owns the timer, for whatever the QML boundary hands
@@ -66,22 +78,45 @@ function delayFor(value) {
     return Math.round(n)
 }
 
-/// The menu deadline for a delay: the delay plus the hold window.
-function menuDelayFor(delay) {
-    return delayFor(delay) + MENU_WINDOW_MS
+function menuWindowFor(delay) {
+    return Math.max(MENU_WINDOW_MS, Math.round(delayFor(delay) * MENU_WINDOW_SCALE))
 }
 
-/// Whether a cap dwells at all — see the module header for the whole
-/// rule. `capData` is the resolved cap, `searchMode` the keyboard's search
-/// interception state, `inputReady` its typing gate.
+/// The menu deadline for a delay: the delay plus the scaled menu window.
+function menuDelayFor(delay) {
+    return delayFor(delay) + menuWindowFor(delay)
+}
+
+/// Chrome and command-cap dwell delay (1.5x typing delay).
+function chromeDelayFor(delay) {
+    return Math.round(delayFor(delay) * CHROME_DELAY_SCALE)
+}
+
+function isCommandCap(capData) {
+    return !!(capData && capData.key && COMMAND_CAPS[capData.key] === true)
+}
+
+function capDelayFor(capData, delay) {
+    return isCommandCap(capData) ? chromeDelayFor(delay) : delayFor(delay)
+}
+
+/// Whether a cap dwells at all (decisions §54 amended by §128).
+/// - Command caps (close, page, emoji, fn, caps) dwell at chromeDelayFor even
+///   when the helper is disconnected, behind a leave-before-rearm latch.
+/// - During emoji search, character caps plus BackSpace/Escape/space dwell
+///   locally without requiring helper readiness.
+/// - Normal input caps require inputReady.
 function eligible(capData, searchMode, inputReady) {
-    if (inputReady !== true) return false
-    if (searchMode === true) return false
     if (!capData) return false
     if (capData.spacer === true) return false
     if (capData.unavailable === true) return false
-    if (!capData.key) return true
-    return COMMAND_CAPS[capData.key] !== true
+    if (isCommandCap(capData)) return true
+    if (searchMode === true) {
+        if (!capData.key) return true
+        return SEARCH_KEYS[capData.key] === true
+    }
+    if (inputReady !== true) return false
+    return true
 }
 
 /// Arm a rest. `now` is the caller's clock; `delay`/`menuDelay` come from
@@ -99,25 +134,35 @@ function enter(now, delay, menuDelay, hasColumn) {
     }
 }
 
-/// One deadline crossing. Actions: "press" (the cap types — press+release
-/// as one click), "menu" (the continued rest opens the hold column menu),
-/// "none". Phases: "armed" (below the delay), "spent" (typed, menu arming
-/// — only reachable for a column cap), "done" (nothing further will ever
-/// fire; the wiring drops the state on leave).
+/// One deadline crossing.
+/// - Columnless cap at `delay`: emits "press" and enters "done".
+/// - Column cap at `delay`: enters "pending" and emits "ready" WITHOUT typing
+///   the base letter yet, preventing "eé" double-output when the user keeps
+///   resting for a variant; leaving during [delay, menuDelay) commits the base
+///   cap via leave() -> "commit".
+/// - Column cap at `menuDelay`: emits "menu" and enters "done".
 function tick(state, now) {
     if (!state) return { action: "none", state: state }
     var elapsed = now - state.t0
     if (state.phase === "armed" && elapsed >= state.delay) {
+        if (state.hasColumn) {
+            return {
+                action: "ready",
+                state: {
+                    t0: state.t0, delay: state.delay, menuDelay: state.menuDelay,
+                    hasColumn: true, phase: "pending"
+                }
+            }
+        }
         return {
             action: "press",
             state: {
                 t0: state.t0, delay: state.delay, menuDelay: state.menuDelay,
-                hasColumn: state.hasColumn,
-                phase: state.hasColumn ? "spent" : "done"
+                hasColumn: false, phase: "done"
             }
         }
     }
-    if (state.phase === "spent" && elapsed >= state.menuDelay) {
+    if (state.phase === "pending" && elapsed >= state.menuDelay) {
         return {
             action: "menu",
             state: {
@@ -131,19 +176,11 @@ function tick(state, now) {
 
 /// Milliseconds from `now` to the live state's NEXT deadline — the type
 /// deadline (t0 + delay) while "armed", the menu deadline (t0 + menuDelay)
-/// once "spent" — restating tick's own two comparisons so the wiring's
-/// re-arm and the machine's crossing cannot drift. Floored at
-/// 1 because the answer is a timer interval: a deadline already reached
-/// or passed at the moment of asking — the wiring's one-delivery reality,
-/// where a single late fire can cross a threshold nobody re-armed for —
-/// still owes exactly one more tick to notice, and 1ms is the soonest
-/// rest, never 0 or negative. null when nothing is live to arm: a dead
-/// state or a finished one. The wiring owns delivery timing (restart);
-/// this owns the phase-to-deadline arithmetic.
+/// once "pending". null when dead or finished.
 function nextArmMs(state, now) {
     if (!state) return null
     if (state.phase === "done") return null
-    var deadline = state.phase === "spent"
+    var deadline = state.phase === "pending"
         ? state.t0 + state.menuDelay
         : state.t0 + state.delay
     return Math.max(1, deadline - now)
@@ -158,14 +195,15 @@ function move(state, now) {
     return { action: "none", state: state }
 }
 
-/// The pointer left the cap. "cancel" while anything is still pending —
-/// the rest below the delay, or the menu arm above it (the character a
-/// spent rest already typed is out and stays out); "none" once nothing is
-/// owed. A cancel carries a DEAD state (null): the machine owns the
-/// transition, so a late timer tick after a leave cannot fire — the wiring
-/// stops the timer, but the seam does not trust that.
+/// The pointer left the cap.
+/// - While "armed": "cancel" (left before the delay).
+/// - While "pending" (column cap crossed `delay` and left before `menuDelay`):
+///   "commit" so the base character types cleanly without opening the strip.
+/// - Once "done" or null: "none".
 function leave(state) {
-    if (state && (state.phase === "armed" || state.phase === "spent"))
+    if (state && state.phase === "pending")
+        return { action: "commit", state: null }
+    if (state && state.phase === "armed")
         return { action: "cancel", state: null }
     return { action: "none", state: state }
 }

@@ -41,7 +41,13 @@
 //   fill{delegate, ms} · stopFill{delegate}
 
 function initial() {
-    return { hold: null, rest: null }
+    return {
+        hold: null,
+        rest: null,
+        latchedDelegate: null,
+        postPickGuard: null,
+        menuGraceUntil: 0
+    }
 }
 
 // ---- the one defer decision ----
@@ -114,8 +120,24 @@ function actsOnClick(cap) {
     return !!(cap && cap.key && !keyActsOnPress(cap.key))
 }
 
-function withState(state, hold, rest) {
-    return { hold: hold, rest: rest }
+function withState(state, hold, rest, extra) {
+    var base = state || initial()
+    var next = {
+        hold: hold,
+        rest: rest,
+        latchedDelegate: base.latchedDelegate || null,
+        postPickGuard: base.postPickGuard || null,
+        menuGraceUntil: base.menuGraceUntil || 0
+    }
+    if (extra) {
+        if (Object.prototype.hasOwnProperty.call(extra, "latchedDelegate"))
+            next.latchedDelegate = extra.latchedDelegate
+        if (Object.prototype.hasOwnProperty.call(extra, "postPickGuard"))
+            next.postPickGuard = extra.postPickGuard
+        if (Object.prototype.hasOwnProperty.call(extra, "menuGraceUntil"))
+            next.menuGraceUntil = extra.menuGraceUntil
+    }
+    return next
 }
 
 // Ends the rest, whatever phase it is in: the underline stops with it (it
@@ -154,7 +176,8 @@ function producesInput(cap) {
 /// the helper is not ready, an unavailable mark) starts nothing more.
 function press(state, cap, delegate, facts) {
     var actions = []
-    var next = dropRest(state, actions)
+    var next = withState(dropRest(state, actions), state ? state.hold : null, null,
+        { postPickGuard: null, menuGraceUntil: 0 })
     if (!cap || cap.unavailable === true
             || (facts.inputReady !== true && producesInput(cap)))
         return { state: next, actions: actions }
@@ -257,36 +280,68 @@ function cancel(state, cap, delegate, facts) {
 }
 
 /// The pointer entered a cap's hit area. A previous rest dies (a new
-/// enter always supersedes). A standing menu folds when a rest arms
-/// anywhere — its other dismissals are all clicks, and a lingering rest
-/// is this audience's cadence. Then eligibility is Dwell's, and the rest
-/// arms with the live column, the one the hold menu would read.
+/// enter always supersedes). Respects:
+/// - D10 diagonal approach grace: entering a neighbouring cap while moving
+///   toward a dwell-opened hold strip does not close the strip or arm the cap.
+/// - D6 post-pick stationary guard: after a hold-strip pick closes the strip,
+///   a newly revealed cap underneath will not arm until pointerMoved observes
+///   >= POST_PICK_MOVE_PX motion.
+/// - Leave-before-rearm latch: a command cap or modifier that just fired stays
+///   latched until the pointer leaves that delegate.
 function enter(state, cap, delegate, facts, now) {
     var actions = []
-    var next = dropRest(state, actions)
-    if (!dwellArms(facts)) return { state: next, actions: actions }
+    var s = state || initial()
+    if (!dwellArms(facts)) return { state: dropRest(s, actions), actions: actions }
+    if (facts.menuOpen === true && s.menuGraceUntil > 0 && now < s.menuGraceUntil)
+        return { state: s, actions: actions }
+    var next = withState(dropRest(s, actions), s.hold, null, { menuGraceUntil: 0 })
+    if (next.postPickGuard && next.postPickGuard.active)
+        return { state: next, actions: actions }
+    if (next.latchedDelegate && next.latchedDelegate === delegate)
+        return { state: next, actions: actions }
     if (facts.menuOpen === true) actions.push({ type: "closeMenu" })
     if (!Dwell.eligible(cap, facts.searchMode, facts.inputReady))
         return { state: next, actions: actions }
-    var delay = Dwell.delayFor(facts.delayMs)
-    var entries = facts.columnFor(cap)
-    var clock = Dwell.enter(now, delay, Dwell.menuDelayFor(delay),
-        HoldColumn.marksVariant(cap, entries))
+    var delay = Dwell.capDelayFor(cap, facts.delayMs)
+    var hasColumn = facts.searchMode !== true && !Dwell.isCommandCap(cap)
+        && HoldColumn.marksVariant(cap, facts.columnFor(cap))
+    var clock = Dwell.enter(now, delay, Dwell.menuDelayFor(delay), hasColumn)
     next = armRest(next, { clock: clock, cap: cap, entry: null,
         delegate: delegate }, delay, actions)
     return { state: next, actions: actions }
 }
 
-/// The pointer entered a hold-menu entry. A pure-dwell user opened the
-/// menu by resting, and needing a click to pick would break the
-/// click-free promise, so entries are rest targets too. An entry is not
-/// a cap: its rule is the dwell gate plus the pick's own gate (a gated
-/// entry refuses its click, and its rest refuses identically), and its
-/// rest has no second threshold — the pick is the destination. The menu
-/// itself never folds here: this rest lives on it.
+/// Pointer motion in keyboard coordinates: clears the post-pick stationary
+/// guard once the pointer moves at least Dwell.POST_PICK_MOVE_PX px from its
+/// first post-pick sample.
+function pointerMoved(state, x, y) {
+    var s = state || initial()
+    var g = s.postPickGuard
+    if (!g || !g.active) return { state: s, cleared: false }
+    if (g.x === null || g.y === null) {
+        return {
+            state: withState(s, s.hold, s.rest, { postPickGuard: { active: true, x: x, y: y } }),
+            cleared: false
+        }
+    }
+    var dx = x - g.x
+    var dy = y - g.y
+    if (Math.sqrt(dx * dx + dy * dy) >= Dwell.POST_PICK_MOVE_PX) {
+        return {
+            state: withState(s, s.hold, s.rest, { postPickGuard: null }),
+            cleared: true
+        }
+    }
+    return { state: s, cleared: false }
+}
+
+/// The pointer entered a hold-menu entry. Clears diagonal approach grace and
+/// any post-pick guard immediately so the entry arms without delay.
 function enterEntry(state, entry, delegate, facts, now) {
     var actions = []
-    var next = dropRest(state, actions)
+    var s = state || initial()
+    var next = withState(dropRest(s, actions), s.hold, null,
+        { menuGraceUntil: 0, postPickGuard: null })
     if (!entry || !dwellArms(facts)) return { state: next, actions: actions }
     if (facts.searchMode === true || facts.inputReady !== true)
         return { state: next, actions: actions }
@@ -297,14 +352,27 @@ function enterEntry(state, entry, delegate, facts, now) {
     return { state: next, actions: actions }
 }
 
-/// The pointer left a cap or an entry: its rest dies, menu arm included.
-/// A leave from a delegate that is not the rested one is a rebuild's
-/// stray signal and changes nothing.
-function leave(state, delegate) {
-    if (!state.rest || state.rest.delegate !== delegate)
-        return { state: state, actions: [] }
+/// The pointer left a cap or an entry: clears any leave-before-rearm latch on
+/// that delegate, cancels an armed rest, or commits a column cap whose rest
+/// reached `delay` ("pending") and departed before `menuDelay`.
+function leave(state, delegate, facts) {
+    var s = state || initial()
     var actions = []
-    return { state: dropRest(state, actions), actions: actions }
+    var next = s
+    if (s.latchedDelegate && s.latchedDelegate === delegate)
+        next = withState(next, next.hold, next.rest, { latchedDelegate: null })
+    if (!next.rest || next.rest.delegate !== delegate)
+        return { state: next, actions: actions }
+    var rest = next.rest
+    var left = Dwell.leave(rest.clock)
+    next = dropRest(next, actions)
+    if (left.action === "commit" && rest.cap && facts
+            && facts.inputReady === true && facts.searchMode !== true
+            && rest.cap.unavailable !== true) {
+        actions.push({ type: "typeCap", cap: rest.cap })
+        actions.push({ type: "releaseKey" })
+    }
+    return { state: next, actions: actions }
 }
 
 /// A timer fired: "hold" (the hold threshold) or "dwell" (a rest's
@@ -350,57 +418,82 @@ function restDeadline(state, facts, now) {
         actions.push({ type: "arm", timer: "dwell",
             ms: Dwell.nextArmMs(clock, now) })
     }
+    if (crossed.action === "ready") {
+        actions.push({ type: "fillReady", delegate: rest.delegate })
+        return { state: next, actions: actions }
+    }
     if (crossed.action === "press")
         return restFire(next, actions, facts)
     if (crossed.action === "menu")
-        return restMenu(next, actions, facts)
+        return restMenu(next, actions, facts, now)
     return { state: next, actions: actions }
 }
 
-// The type deadline. Readiness, search and availability are re-checked
-// because they can drop while the pointer rests: a rest that cannot type
-// sends nothing and sounds nothing, and ends. An entry rest is spent by
-// its pick. A cap rest stays (its menu arm, or a finished rest that only
-// a leave ends), but the underline stops: it is progress, never state,
-// on every cap alike.
+// The type deadline. Re-checks eligibility against live facts:
+// - Entry rest: picks the entry and arms the post-pick stationary guard (D6).
+// - Command cap: acts even when !inputReady, latches delegate until leave.
+// - Shift modifier while already latched: promotes to explicit lock (D2).
+// - Search mode: character caps + BackSpace/Escape/space type locally (D5).
 function restFire(state, actions, facts) {
     var rest = state.rest
-    var gated = facts.inputReady !== true || facts.searchMode === true
     if (rest.entry) {
         var entry = rest.entry
-        var dropped = dropRest(state, actions)
-        if (!gated) actions.push({ type: "pickEntry", entry: entry })
+        var dropped = withState(dropRest(state, actions), state.hold, null,
+            { postPickGuard: { active: true, x: null, y: null }, menuGraceUntil: 0 })
+        if (facts.inputReady === true && facts.searchMode !== true)
+            actions.push({ type: "pickEntry", entry: entry })
         return { state: dropped, actions: actions }
     }
     var cap = rest.cap
-    if (!cap || gated || cap.unavailable === true)
+    if (!cap || !Dwell.eligible(cap, facts.searchMode, facts.inputReady))
         return { state: dropRest(state, actions), actions: actions }
     actions.push({ type: "stopFill", delegate: rest.delegate })
+    var next = state
+    if (Dwell.isCommandCap(cap)) {
+        next = withState(state, state.hold, state.rest,
+            { latchedDelegate: rest.delegate })
+        actions.push({ type: "special", cap: cap })
+        return { state: next, actions: actions }
+    }
     if (!cap.key) {
         actions.push({ type: "typeCap", cap: cap })
-        actions.push({ type: "releaseKey" })
-        return { state: state, actions: actions }
+        if (facts.searchMode !== true) actions.push({ type: "releaseKey" })
+        return { state: next, actions: actions }
     }
-    // The release half goes to exactly the caps whose physical release
-    // sends one: a keysym cap lifts, a modifier's click is self-contained.
+    if (cap.key === "shift" && typeof facts.modifierStateFor === "function"
+            && facts.modifierStateFor(cap) === "latched") {
+        next = withState(state, state.hold, state.rest,
+            { latchedDelegate: rest.delegate })
+        actions.push({ type: "special", cap: cap, lockShift: true })
+        return { state: next, actions: actions }
+    }
+    if (Modifiers.isModifier(cap.key)) {
+        next = withState(state, state.hold, state.rest,
+            { latchedDelegate: rest.delegate })
+    }
     actions.push({ type: "special", cap: cap })
-    if (Layout.positionForKeysym(cap.key)) actions.push({ type: "releaseKey" })
-    return { state: state, actions: actions }
+    if (facts.searchMode !== true && Layout.positionForKeysym(cap.key))
+        actions.push({ type: "releaseKey" })
+    return { state: next, actions: actions }
 }
 
-// The menu deadline: the continued rest opens the hold menu over the
-// rested cap. The column is re-read from the live facts: a keymap that
-// stopped carrying one mid-rest ends the rest quietly and leaves no
-// phantom hold behind (whose release would type on the next click).
-function restMenu(state, actions, facts) {
+// The menu deadline: continued rest opens the hold strip with the base letter
+// as entry 0 (so the user never gets "eé" and is never trapped) and arms the
+// diagonal approach grace window (D10).
+function restMenu(state, actions, facts, now) {
     var rest = state.rest
     var next = dropRest(state, actions)
-    if (!rest.cap || !rest.delegate) return { state: next, actions: actions }
+    if (!rest.cap || !rest.delegate || facts.searchMode === true
+            || facts.inputReady !== true)
+        return { state: next, actions: actions }
     var entries = facts.columnFor(rest.cap)
     if (!HoldColumn.marksVariant(rest.cap, entries))
         return { state: next, actions: actions }
     next = dropHold(next, actions)
-    actions.push({ type: "openMenu", cap: rest.cap, delegate: rest.delegate })
+    next = withState(next, next.hold, next.rest,
+        { menuGraceUntil: (isFinite(now) ? now : 0) + Dwell.MENU_APPROACH_GRACE_MS })
+    actions.push({ type: "openMenu", cap: rest.cap, delegate: rest.delegate,
+        includeBase: true })
     return { state: next, actions: actions }
 }
 
@@ -435,7 +528,10 @@ function invalidate(state, reason) {
         next = dropHold(next, actions)
     if (reason === "search" || reason === "closing" || reason === "facts")
         actions.push({ type: "closeMenu" })
-    next = dropRest(next, actions)
+    next = withState(dropRest(next, actions), next.hold, null,
+        { menuGraceUntil: 0,
+          postPickGuard: reason === "closing" || reason === "search" ? null : next.postPickGuard,
+          latchedDelegate: reason === "closing" || reason === "rows" ? null : next.latchedDelegate })
     if (reason === "rows") actions.push({ type: "releaseKey" })
     return { state: next, actions: actions }
 }
@@ -537,7 +633,7 @@ function resolveHoldEntry(cap, entry, ctx) {
 
 /// Translate a non-character `key` cap (command, semantic toggle, modifier,
 /// or keysym) into ordered actions for Keyboard.qml.
-function resolveSpecial(capData, doubleClick, ctx) {
+function resolveSpecial(capData, doubleClick, ctx, lockShift) {
     if (!capData || !capData.key) return []
     switch (capData.key) {
     case "close": return [{ op: "dismiss" }]
@@ -555,6 +651,12 @@ function resolveSpecial(capData, doubleClick, ctx) {
         ]
     }
     if (Modifiers.isModifier(capData.key)) {
+        if (lockShift && capData.key === "shift") {
+            return [
+                { op: "sound" },
+                { op: "modifierEvent", event: { type: "lock", modifier: "shift" } }
+            ]
+        }
         var actions = []
         if (!doubleClick) actions.push({ op: "sound" })
         actions.push({

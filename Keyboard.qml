@@ -1398,7 +1398,8 @@ Item {
             delayMs: dwellDelayMs,
             columnFor: capHoldColumn,
             menuOpen: holdMenu.menuOpen,
-            menuDelegate: holdMenu.menuOpen ? holdMenu.delegate : null
+            menuDelegate: holdMenu.menuOpen ? holdMenu.delegate : null,
+            modifierStateFor: (cap) => root.keyModifierState(cap)
         }
     }
 
@@ -1414,8 +1415,8 @@ Item {
             var timer = a.timer === "hold" ? capHoldTimer : dwellTimer
             if (a.type === "typeCap") typeCap(a.cap)
             else if (a.type === "releaseKey") releaseKey()
-            else if (a.type === "special") triggerSpecial(a.cap, false)
-            else if (a.type === "openMenu") holdMenu.open(a.cap, a.delegate)
+            else if (a.type === "special") triggerSpecial(a.cap, false, !!a.lockShift)
+            else if (a.type === "openMenu") holdMenu.open(a.cap, a.delegate, !!a.includeBase)
             else if (a.type === "closeMenu") closeHoldMenu()
             else if (a.type === "pickEntry") pickHoldEntry(a.entry)
             else if (a.type === "arm") {
@@ -1423,6 +1424,7 @@ Item {
                 timer.restart()
             } else if (a.type === "disarm") timer.stop()
             else if (a.type === "fill") capFill(a.delegate, a.ms)
+            else if (a.type === "fillReady") capFillReady(a.delegate)
             else if (a.type === "stopFill") capStopFill(a.delegate)
         }
         return result
@@ -1432,6 +1434,9 @@ Item {
     // methods are gone; the underline must survive it.
     function capFill(delegate, ms) {
         try { delegate.startDwellFill(ms) } catch (error) {}
+    }
+    function capFillReady(delegate) {
+        try { delegate.holdDwellReady() } catch (error) {}
     }
     function capStopFill(delegate) {
         try { delegate.stopDwellFill() } catch (error) {}
@@ -1455,12 +1460,17 @@ Item {
         capPressRun(CapPress.enter(capPress, capData, delegate, capPressFacts(),
             Date.now()))
     }
+    function capPointerMoved(capData, delegate, x, y) {
+        var moved = CapPress.pointerMoved(capPress, x, y)
+        capPress = moved.state
+        if (moved.cleared) capEntered(capData, delegate)
+    }
     function entryEntered(entry, delegate) {
         capPressRun(CapPress.enterEntry(capPress, entry, delegate,
             capPressFacts(), Date.now()))
     }
     function capExited(delegate) {
-        capPressRun(CapPress.leave(capPress, delegate))
+        capPressRun(CapPress.leave(capPress, delegate, capPressFacts()))
     }
     function capPressTick(timer) {
         capPressRun(CapPress.tick(capPress, timer, capPressFacts(), Date.now()))
@@ -1491,6 +1501,13 @@ Item {
     function pickHoldEntry(entry) {
         var cap = holdMenu.cap
         closeHoldMenu()
+        if (entry && entry.isBase) {
+            if (cap && root.inputReady && !root.searchMode) {
+                typeCap(cap)
+                releaseKey()
+            }
+            return
+        }
         runCapDispatch(CapPress.resolveHoldEntry(cap, entry, {
             inputReady: root.inputReady,
             searchMode: root.searchMode,
@@ -1519,11 +1536,11 @@ Item {
         applyModifierEvent({ type: "release" })
     }
 
-    function triggerSpecial(capData, doubleClick) {
+    function triggerSpecial(capData, doubleClick, lockShift) {
         runCapDispatch(CapPress.resolveSpecial(capData, doubleClick, {
             searchMode: root.searchMode,
             configureStamp: session.sends
-        }))
+        }, !!lockShift))
     }
 
     /// Caps and Fn have "off"/"on"; the real modifiers have "idle", "latched"
@@ -1690,6 +1707,11 @@ Item {
                 dwellFillAnim.duration = Math.max(1, delay)
                 dwellFillAnim.restart()
             }
+            function holdReady() {
+                dwellFillAnim.stop()
+                dwellUnderline.visible = true
+                dwellUnderline.width = dwellHost.width
+            }
             function stopFill() {
                 dwellFillAnim.stop()
                 dwellUnderline.width = 0
@@ -1783,6 +1805,9 @@ Item {
                         // binding could only ever drain.
                         function startDwellFill(delay) {
                             if (dwellLoader.item) dwellLoader.item.startFill(delay)
+                        }
+                        function holdDwellReady() {
+                            if (dwellLoader.item) dwellLoader.item.holdReady()
                         }
                         function stopDwellFill() {
                             if (dwellLoader.item) dwellLoader.item.stopFill()
@@ -2088,6 +2113,10 @@ Item {
                                 onPositionChanged: (mouse) => {
                                     if (capHit.pressed && holdMenu.menuOpen && holdMenu.delegate === capDelegate) {
                                         holdMenu.updateDrag(capHit.mapToItem(holdMenu, mouse.x, mouse.y))
+                                    } else if (!capHit.pressed && root.capPress.postPickGuard
+                                            && root.capPress.postPickGuard.active) {
+                                        var pt = capHit.mapToItem(root, mouse.x, mouse.y)
+                                        root.capPointerMoved(capData, capDelegate, pt.x, pt.y)
                                     }
                                 }
                                 onReleased: (mouse) => {
@@ -2218,6 +2247,10 @@ Item {
         // The column facts (capHoldColumn), so the menu's content and
         // the caps' corner dot read one lookup.
         columnFor: (cap) => root.capHoldColumn(cap)
+        baseDisplayFor: (cap) => ({
+            text: root.charUnderModifiers(cap),
+            deadSym: Layout.deadKeyUnderModifiers(cap, root.capsOn, root.shiftOn, root.altgrLayerActive)
+        })
         // The pick's dispatch to typing — the chord is the keyboard's.
         pickEntry: (entry) => root.pickHoldEntry(entry)
         // The dwell machine's entry arm: the machine and the fire path

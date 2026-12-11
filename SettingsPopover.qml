@@ -41,6 +41,10 @@ Rectangle {
     property real fullOverlayHeight: 0
     readonly property bool touchMode: !!(surfaces && surfaces.inputAfford
         && surfaces.inputAfford.minChromeTargetPx > 0)
+    readonly property bool dwellPossible: !surfaces || !surfaces.inputAfford
+        || surfaces.inputAfford.dwellPossible !== false
+    readonly property bool dwellActive: !!(surfaces && surfaces.dwellActive)
+    readonly property int dwellDelayMs: surfaces ? surfaces.dwellDelayMs : 800
     readonly property real chipSize: InputProfile.touchTarget(tokens.space(24),
         touchMode ? tokens.space(34) : 0)
     readonly property real rowHeight: InputProfile.touchTarget(tokens.space(28),
@@ -312,6 +316,7 @@ Rectangle {
     // one pad left of the column). Refuses clicks while a malformed file
     // stands.
     component SettingsSwitch: ToggleSwitch {
+        id: sw
         x: popoverRoot.controlColumnX - cursorPad
         foreground: tokens.foreground
         accent: tokens.accent
@@ -319,6 +324,14 @@ Rectangle {
         // The ring's pad is part of the geometry above; it stays while the
         // switch refuses clicks.
         cursorRing: true
+        DwellTrigger {
+            active: popoverRoot.dwellActive
+            hovered: sw.containsMouse
+            canTrigger: sw.interactive && !sw.busy
+            delayMs: popoverRoot.dwellDelayMs
+            accentColor: tokens.accent
+            onTriggered: sw.toggled()
+        }
     }
 
     // The shell's pick-one chips. Never a Tab stop: this surface takes no
@@ -328,8 +341,31 @@ Rectangle {
     // and the static check gates on exactly that message.
     component SettingsChoice: ButtonGroup {
         id: choice
+        property int dwellHoverIndex: -1
+        property int dwellLatchedIndex: -1
         signal picked(string value)
-        Component.onCompleted: choice.changed.connect(choice.picked)
+        Component.onCompleted: {
+            choice.changed.connect(choice.picked)
+            choice.hovered.connect(function (idx, isHovered) {
+                if (isHovered) {
+                    choice.dwellHoverIndex = idx
+                    choice.armDwell()
+                } else if (choice.dwellHoverIndex === idx) {
+                    choice.dwellHoverIndex = -1
+                    choice.dwellLatchedIndex = -1
+                    choiceDwellTimer.stop()
+                }
+            })
+        }
+        function armDwell() {
+            choiceDwellTimer.stop()
+            if (!popoverRoot.dwellActive || !choice.enabled) return
+            if (choice.dwellHoverIndex < 0 || choice.dwellHoverIndex >= choice.options.length) return
+            if (choice.dwellHoverIndex === choice.dwellLatchedIndex) return
+            if (choice.optionValue(choice.options[choice.dwellHoverIndex]) === choice.value) return
+            choiceDwellTimer.interval = Math.max(1, Dwell.chromeDelayFor(popoverRoot.dwellDelayMs))
+            choiceDwellTimer.restart()
+        }
         x: popoverRoot.controlColumnX
         focusable: false
         spacing: tokens.space(4)
@@ -338,6 +374,17 @@ Rectangle {
         fontFamily: tokens.fontFamily
         fontSize: tokens.fontBody
         enabled: settings.healthy
+        Timer {
+            id: choiceDwellTimer
+            repeat: false
+            onTriggered: {
+                if (!popoverRoot.visible || !popoverRoot.dwellActive || !choice.enabled) return
+                if (choice.dwellHoverIndex < 0 || choice.dwellHoverIndex >= choice.options.length) return
+                var v = choice.optionValue(choice.options[choice.dwellHoverIndex])
+                choice.dwellLatchedIndex = choice.dwellHoverIndex
+                if (v !== choice.value) choice.picked(v)
+            }
+        }
     }
 
     // One step button of the stepper: bordered chip, dimmed at the end it
@@ -413,6 +460,14 @@ Rectangle {
                 }
                 stepButton.stepRequested()
             }
+        }
+        DwellTrigger {
+            active: popoverRoot.dwellActive
+            hovered: stepArea.containsMouse
+            canTrigger: stepButton.enabled && stepButton.canStep && !stepArea.pressed
+            delayMs: popoverRoot.dwellDelayMs
+            accentColor: tokens.accent
+            onTriggered: stepButton.stepRequested()
         }
         Timer {
             id: repeatDelay
@@ -607,6 +662,19 @@ Rectangle {
                         popoverRoot.surfaces.closePopover()
                     }
                 }
+                DwellTrigger {
+                    active: popoverRoot.dwellActive
+                    hovered: settingsCloseHit.containsMouse
+                    canTrigger: !settingsCloseHit.pressed
+                    delayMs: popoverRoot.dwellDelayMs
+                    accentColor: tokens.urgent
+                    onTriggered: {
+                        if (!popoverRoot.surfaces) return
+                        if (popoverRoot.surfaces.customEditorField !== "")
+                            popoverRoot.surfaces.closeCustomEditor()
+                        popoverRoot.surfaces.closePopover()
+                    }
+                }
             }
         }
 
@@ -656,6 +724,14 @@ Rectangle {
                         Accessible.role: Accessible.Button
                         Accessible.name: jumpLabel.text
                         onClicked: popoverRoot.jumpToSection(jumpItem.target)
+                    }
+                    DwellTrigger {
+                        active: popoverRoot.dwellActive
+                        hovered: jumpHit.containsMouse
+                        canTrigger: !jumpHit.pressed
+                        delayMs: popoverRoot.dwellDelayMs
+                        accentColor: tokens.accent
+                        onTriggered: popoverRoot.jumpToSection(jumpItem.target)
                     }
                 }
             }
@@ -1179,7 +1255,7 @@ Rectangle {
             Item {
                 width: parent.width
                 height: popoverRoot.rowHeight
-                opacity: settings.healthy ? 1 : 0.55
+                opacity: settings.healthy && popoverRoot.dwellPossible ? 1 : 0.55
 
                 SettingsRowLabel {
                     id: dwellRowLabel
@@ -1189,6 +1265,7 @@ Rectangle {
                 SettingsSwitch {
                     id: dwellSwitch
                     anchors.verticalCenter: parent.verticalCenter
+                    interactive: settings.healthy && popoverRoot.dwellPossible
                     checked: settings.dwellEnabled
                     Accessible.role: Accessible.CheckBox
                     Accessible.name: dwellRowLabel.text
@@ -1206,16 +1283,22 @@ Rectangle {
                     settings: popoverRoot.settings
                     surfaces: popoverRoot.surfaces
                     overrideName: "dwellEnabled"
+                    active: popoverRoot.dwellPossible
                 }
             }
 
-            // The delay means nothing while dwell typing is off: the row
-            // dims and takes no writes, like the border colour with the
-            // border off.
+            SettingsHint {
+                visible: !popoverRoot.dwellPossible
+                text: UiStrings.tr("settings.hint.dwellTouchDisabled", popoverRoot.lang)
+            }
+
+            // The delay means nothing while dwell typing is off (or paused by
+            // touch): the row dims and takes no writes.
             Item {
                 width: parent.width
                 height: popoverRoot.rowHeight
-                opacity: settings.healthy && settings.dwellEnabled ? 1 : 0.55
+                opacity: settings.healthy && settings.dwellEnabled
+                    && popoverRoot.dwellPossible ? 1 : 0.55
 
                 SettingsRowLabel {
                     text: UiStrings.tr("settings.row.dwellDelay", popoverRoot.lang)
@@ -1229,7 +1312,7 @@ Rectangle {
                     minimum: Dwell.DELAY_MIN_MS
                     maximum: Dwell.DELAY_MAX_MS
                     step: 100
-                    writable: settings.dwellEnabled
+                    writable: settings.dwellEnabled && popoverRoot.dwellPossible
                     onStepped: function (value) {
                         settings.setOverride("dwellDelayMs", value)
                     }
@@ -1245,7 +1328,7 @@ Rectangle {
                     settings: popoverRoot.settings
                     surfaces: popoverRoot.surfaces
                     overrideName: "dwellDelayMs"
-                    active: settings.dwellEnabled
+                    active: settings.dwellEnabled && popoverRoot.dwellPossible
                 }
             }
 

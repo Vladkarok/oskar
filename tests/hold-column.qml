@@ -170,6 +170,21 @@ QtObject {
             T.equal(HoldColumn.marksVariant({ xkb: "AC11", chr: "'", chrShift: "\"" }, entries), true)
         })
 
+        T.test("withBaseEntry prepends the base cap as entry 0 for dwell-opened strips", function () {
+            var entries = [{ level: 3, text: "§" }, { level: 4, text: "₴" }]
+            var withBase = HoldColumn.withBaseEntry("3", entries, "")
+            T.equal(withBase.length, 3)
+            T.deepEqual(withBase[0], { level: 1, text: "3", isBase: true })
+            T.equal(withBase[1].text, "§")
+            // Does not mutate input array.
+            T.equal(entries.length, 2)
+            // Preserves dead metadata when base itself is a dead key.
+            var deadBase = HoldColumn.withBaseEntry("\u00b4", entries, "dead_acute")
+            T.deepEqual(deadBase[0], { level: 1, text: "\u00b4", isBase: true, dead: true, deadSym: "dead_acute" })
+            // Empty base returns a copy of entries unchanged.
+            T.equal(HoldColumn.withBaseEntry("", entries, "").length, 2)
+        })
+
         Qt.exit(T.report("hold column"))
     }
 }

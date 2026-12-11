@@ -12,7 +12,7 @@ import "harness.js" as T
 QtObject {
     Component.onCompleted: {
         var DELAY = 800
-        var MENU = DELAY + Dwell.MENU_WINDOW_MS
+        var MENU = Dwell.menuDelayFor(DELAY)
         var HOLD = HoldColumn.HOLD_THRESHOLD_MS
 
         // Fixtures in the shapes the keyboard really hands over: a
@@ -345,17 +345,33 @@ QtObject {
             T.equal(left.state.rest, null)
         })
 
-        T.test("dwell to menu: a column cap types, re-arms, then opens the menu", function () {
+        T.test("dwell to menu: column cap defers base until leave or opens menu with base entry (no eé bug)", function () {
             var f = dwellFacts({})
             var e = CapPress.enter(CapPress.initial(), columnCap(), capA, f, 0)
-            var fire = CapPress.tick(e.state, "dwell", f, DELAY)
-            T.deepEqual(kinds(fire), ["arm:dwell", "stopFill", "typeCap", "releaseKey"])
-            T.equal(action(fire, "arm").ms, MENU - DELAY)
-            var menu = CapPress.tick(fire.state, "dwell", f, MENU)
+            var ready = CapPress.tick(e.state, "dwell", f, DELAY)
+            // At DELAY: enters pending + fillReady WITHOUT typing base yet.
+            T.deepEqual(kinds(ready), ["arm:dwell", "fillReady"])
+            T.equal(action(ready, "arm").ms, MENU - DELAY)
+            // Leaving during pending commits the base cap once.
+            var committed = CapPress.leave(ready.state, capA, f)
+            T.deepEqual(kinds(committed), ["stopFill", "disarm:dwell", "typeCap", "releaseKey"])
+            // Continuing to rest until MENU opens the strip with includeBase: true
+            // and NEVER emits a stray base keystroke.
+            var menu = CapPress.tick(ready.state, "dwell", f, MENU)
             T.deepEqual(kinds(menu), ["stopFill", "disarm:dwell", "disarm:hold", "openMenu"])
             T.equal(action(menu, "openMenu").delegate, capA)
+            T.equal(action(menu, "openMenu").includeBase, true)
             T.equal(menu.state.rest, null)
             T.equal(menu.state.hold, null)
+            // D10 diagonal approach grace: entering a neighbour cap within
+            // MENU_APPROACH_GRACE_MS does NOT fold the menu or arm the neighbour.
+            var menuOpenF = dwellFacts({ menuOpen: true, menuDelegate: capA })
+            var clipped = CapPress.enter(menu.state, letterCap(), capB, menuOpenF, MENU + 100)
+            T.deepEqual(kinds(clipped), [])
+            // Past grace window, entering a neighbour folds the menu and arms.
+            var pastGrace = CapPress.enter(menu.state, letterCap(), capB, menuOpenF,
+                MENU + Dwell.MENU_APPROACH_GRACE_MS + 1)
+            T.deepEqual(kinds(pastGrace), ["disarm:dwell", "closeMenu", "arm:dwell", "fill"])
         })
 
         T.test("a menu deadline after the column vanished ends the rest quietly", function () {
@@ -382,24 +398,52 @@ QtObject {
             T.equal(gated.state.rest, null)
         })
 
-        T.test("a rest folds a standing menu; command caps and search never dwell", function () {
+        T.test("command caps dwell at 1.5x delay with leave-before-rearm latch; emoji search dwells locally", function () {
             var e = CapPress.enter(CapPress.initial(), letterCap(), capB,
                 dwellFacts({ menuOpen: true, menuDelegate: capA }), 0)
             T.deepEqual(kinds(e), ["disarm:dwell", "closeMenu", "arm:dwell", "fill"])
-            T.deepEqual(kinds(CapPress.enter(CapPress.initial(),
-                { key: "close", label: "x" }, capA, dwellFacts({}), 0)), ["disarm:dwell"])
-            T.deepEqual(kinds(CapPress.enter(CapPress.initial(), letterCap(), capA,
-                dwellFacts({ searchMode: true }), 0)), ["disarm:dwell"])
+            // Command cap dwells at 1.5x delay even when inputReady is false.
+            var cmd = { key: "page", label: "&123" }
+            var cEnter = CapPress.enter(CapPress.initial(), cmd, capA,
+                dwellFacts({ inputReady: false }), 0)
+            T.equal(action(cEnter, "arm").ms, Dwell.chromeDelayFor(DELAY))
+            var cFire = CapPress.tick(cEnter.state, "dwell",
+                dwellFacts({ inputReady: false }), Dwell.chromeDelayFor(DELAY))
+            T.deepEqual(sends(cFire), ["special"])
+            // Latched until leave: re-entering same delegate does not re-arm.
+            var blocked = CapPress.enter(cFire.state, cmd, capA,
+                dwellFacts({ inputReady: false }), Dwell.chromeDelayFor(DELAY) + 50)
+            T.deepEqual(kinds(blocked), ["stopFill", "disarm:dwell"])
+            var left = CapPress.leave(cFire.state, capA, dwellFacts({ inputReady: false }))
+            var rearmed = CapPress.enter(left.state, cmd, capA,
+                dwellFacts({ inputReady: false }), Dwell.chromeDelayFor(DELAY) + 100)
+            T.equal(action(rearmed, "arm").ms, Dwell.chromeDelayFor(DELAY))
+            // Emoji search dwells letters and BackSpace locally (no hold column).
+            var sEnter = CapPress.enter(CapPress.initial(), columnCap(), capA,
+                dwellFacts({ searchMode: true, inputReady: false }), 0)
+            T.equal(action(sEnter, "arm").ms, DELAY)
+            var sFire = CapPress.tick(sEnter.state, "dwell",
+                dwellFacts({ searchMode: true, inputReady: false }), DELAY)
+            T.deepEqual(sends(sFire), ["typeCap"])
         })
 
-        T.test("a dwelled modifier latches like a click; a keysym cap also lifts", function () {
+        T.test("a dwelled Shift latches, then locks on a second dwell after leave (D2)", function () {
             var shift = { key: "shift", label: "Shift" }
-            var e = CapPress.enter(CapPress.initial(), shift, capA, dwellFacts({}), 0)
-            T.deepEqual(sends(CapPress.tick(e.state, "dwell", dwellFacts({}), DELAY)),
-                ["special"])
+            var e1 = CapPress.enter(CapPress.initial(), shift, capA,
+                dwellFacts({ modifierStateFor: function () { return "idle" } }), 0)
+            var f1 = CapPress.tick(e1.state, "dwell",
+                dwellFacts({ modifierStateFor: function () { return "idle" } }), DELAY)
+            T.deepEqual(sends(f1), ["special"])
+            T.equal(!!action(f1, "special").lockShift, false)
+            var left = CapPress.leave(f1.state, capA, dwellFacts({}))
+            var e2 = CapPress.enter(left.state, shift, capA,
+                dwellFacts({ modifierStateFor: function () { return "latched" } }), DELAY + 100)
+            var f2 = CapPress.tick(e2.state, "dwell",
+                dwellFacts({ modifierStateFor: function () { return "latched" } }), DELAY * 2 + 100)
+            T.equal(action(f2, "special").lockShift, true)
             var bs = { key: "BackSpace", label: "⌫" }
-            var e2 = CapPress.enter(CapPress.initial(), bs, capA, dwellFacts({}), 0)
-            T.deepEqual(sends(CapPress.tick(e2.state, "dwell", dwellFacts({}), DELAY)),
+            var e3 = CapPress.enter(CapPress.initial(), bs, capA, dwellFacts({}), 0)
+            T.deepEqual(sends(CapPress.tick(e3.state, "dwell", dwellFacts({}), DELAY)),
                 ["special", "releaseKey"])
         })
 
@@ -436,6 +480,20 @@ QtObject {
             T.deepEqual(kinds(fire), ["stopFill", "disarm:dwell", "pickEntry"])
             T.equal(action(fire, "pickEntry").entry, entry)
             T.equal(fire.state.rest, null)
+            // D6 post-pick stationary guard: newly revealed cap underneath does
+            // not arm until pointer moves >= POST_PICK_MOVE_PX px.
+            var suppressed = CapPress.enter(fire.state, letterCap(), capB,
+                dwellFacts({}), DELAY + 10)
+            T.deepEqual(kinds(suppressed), ["disarm:dwell"])
+            var m1 = CapPress.pointerMoved(suppressed.state, 100, 100)
+            T.equal(m1.cleared, false)
+            var m2 = CapPress.pointerMoved(m1.state, 103, 102)
+            T.equal(m2.cleared, false)
+            var m3 = CapPress.pointerMoved(m2.state, 107, 100)
+            T.equal(m3.cleared, true)
+            var armed = CapPress.enter(m3.state, letterCap(), capB,
+                dwellFacts({}), DELAY + 50)
+            T.deepEqual(kinds(armed), ["disarm:dwell", "arm:dwell", "fill"])
         })
 
         T.test("entry dwell refuses where the pick would, and re-targets on a new enter", function () {
@@ -470,22 +528,22 @@ QtObject {
             var early = CapPress.tick(e.state, "dwell", f, 782)
             T.deepEqual(kinds(early), ["arm:dwell"])
             T.equal(action(early, "arm").ms, DELAY - 782)
-            var fire = CapPress.tick(early.state, "dwell", f, DELAY)
-            T.deepEqual(sends(fire), ["typeCap", "releaseKey"])
-            var earlyMenu = CapPress.tick(fire.state, "dwell", f, MENU - 9)
+            var ready = CapPress.tick(early.state, "dwell", f, DELAY)
+            T.deepEqual(kinds(ready), ["arm:dwell", "fillReady"])
+            var earlyMenu = CapPress.tick(ready.state, "dwell", f, MENU - 9)
             T.deepEqual(kinds(earlyMenu), ["arm:dwell"])
             T.equal(action(earlyMenu, "arm").ms, 9)
             T.equal(action(CapPress.tick(earlyMenu.state, "dwell", f, MENU), "openMenu")
                 .delegate, capA)
         })
 
-        T.test("a late delivery past both deadlines still converges: type, 1ms, menu", function () {
+        T.test("a late delivery past both deadlines still converges: ready, 1ms, menu", function () {
             var f = dwellFacts({})
             var e = CapPress.enter(CapPress.initial(), columnCap(), capA, f, 0)
-            var fire = CapPress.tick(e.state, "dwell", f, MENU + 50)
-            T.equal(action(fire, "arm").ms, 1)
-            T.deepEqual(sends(fire), ["typeCap", "releaseKey"])
-            T.equal(!!action(CapPress.tick(fire.state, "dwell", f, MENU + 51), "openMenu"),
+            var ready = CapPress.tick(e.state, "dwell", f, MENU + 50)
+            T.equal(action(ready, "arm").ms, 1)
+            T.deepEqual(kinds(ready), ["arm:dwell", "fillReady"])
+            T.equal(!!action(CapPress.tick(ready.state, "dwell", f, MENU + 51), "openMenu"),
                 true)
         })
 

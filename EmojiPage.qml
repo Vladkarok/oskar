@@ -43,6 +43,8 @@ Rectangle {
     property real hostHeight: 0
     property real fullOverlayHeight: 0
     property real minTargetPx: 0
+    property bool dwellActive: false
+    property int dwellDelayMs: 800
     readonly property bool touchMode: minTargetPx > 0
 
     // The free-drag affordance, wired from the
@@ -496,6 +498,21 @@ Rectangle {
                         }
                     }
                 }
+                DwellTrigger {
+                    anchors.fill: undefined
+                    anchors.left: parent.left
+                    anchors.right: clearChip.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    active: emojiRoot.dwellActive && !emojiRoot.searchArmed
+                    hovered: searchArmOverlay.containsMouse
+                    canTrigger: searchArmOverlay.enabled && !searchArmOverlay.pressed
+                    delayMs: emojiRoot.dwellDelayMs
+                    accentColor: tokens.accent
+                    onTriggered: {
+                        if (!emojiRoot.searchArmed) emojiRoot.searchArmRequested()
+                    }
+                }
 
                 Text {
                     id: searchPlaceholder
@@ -626,6 +643,7 @@ Rectangle {
                     }
                     z: 2
                     enabled: !emojiRoot.searchArmed || !searchInput.enabled
+                    hoverEnabled: true
                     cursorShape: Qt.IBeamCursor
                     Accessible.ignored: searchInput.enabled
                     Accessible.role: Accessible.Button
@@ -644,6 +662,21 @@ Rectangle {
                                 Math.max(0, Math.min(searchInput.width, mouse.x - searchInput.x)),
                                 Math.max(0, Math.min(searchInput.height, mouse.y - searchInput.y)))
                         }
+                    }
+                }
+                DwellTrigger {
+                    anchors.fill: undefined
+                    anchors.left: parent.left
+                    anchors.right: clearChip.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    active: emojiRoot.dwellActive && !emojiRoot.searchArmed
+                    hovered: searchArmOverlay.containsMouse
+                    canTrigger: searchArmOverlay.enabled && !searchArmOverlay.pressed
+                    delayMs: emojiRoot.dwellDelayMs
+                    accentColor: tokens.accent
+                    onTriggered: {
+                        if (!emojiRoot.searchArmed) emojiRoot.searchArmRequested()
                     }
                 }
 
@@ -680,6 +713,17 @@ Rectangle {
                         Accessible.name: UiStrings.tr("emoji.clearSearch", emojiRoot.uiLang)
                         onClicked: function (mouse) {
                             emojiRoot.pointerSourceObserved(mouse.source)
+                            emojiRoot.pendingDeadSym = ""
+                            emojiRoot.query = ""
+                        }
+                    }
+                    DwellTrigger {
+                        active: emojiRoot.dwellActive && clearChip.visible
+                        hovered: clearArea.containsMouse
+                        canTrigger: !clearArea.pressed
+                        delayMs: emojiRoot.dwellDelayMs
+                        accentColor: tokens.accent
+                        onTriggered: {
                             emojiRoot.pendingDeadSym = ""
                             emojiRoot.query = ""
                         }
@@ -726,6 +770,9 @@ Rectangle {
                         emojiRoot.minTargetPx)
                     hoverShows: emojiRoot.tooltipHoverShows
                     holdActsOnRelease: false
+                    dwellActive: emojiRoot.dwellActive
+                    dwellDelayMs: emojiRoot.dwellDelayMs
+                    dwellAccent: tokens.accent
                     onSourceObserved: function (source) {
                         emojiRoot.pointerSourceObserved(source)
                     }
@@ -772,6 +819,9 @@ Rectangle {
                         emojiRoot.pageMargin, emojiRoot.contentSpacing,
                         emojiRoot.minTargetPx)
                     hoverShows: emojiRoot.tooltipHoverShows
+                    dwellActive: emojiRoot.dwellActive
+                    dwellDelayMs: emojiRoot.dwellDelayMs
+                    dwellAccent: tokens.urgent
                     onSourceObserved: function (source) {
                         emojiRoot.pointerSourceObserved(source)
                     }
@@ -853,6 +903,18 @@ Rectangle {
                             // standing search yields, or the pick would look
                             // dead — the ranked results outrank the slice
                             // while the query stands.
+                            emojiRoot.pendingDeadSym = ""
+                            emojiRoot.query = ""
+                            emojiRoot.activeGroup = parent.groupValue
+                        }
+                    }
+                    DwellTrigger {
+                        active: emojiRoot.dwellActive
+                        hovered: tabArea.containsMouse
+                        canTrigger: !tabArea.pressed
+                        delayMs: emojiRoot.dwellDelayMs
+                        accentColor: tokens.accent
+                        onTriggered: {
                             emojiRoot.pendingDeadSym = ""
                             emojiRoot.query = ""
                             emojiRoot.activeGroup = parent.groupValue
@@ -962,6 +1024,15 @@ Rectangle {
                                         emojiRoot.emojiChosen(modelData, false)
                                     }
                                 }
+                                DwellTrigger {
+                                    active: emojiRoot.dwellActive
+                                    hovered: frequentArea.containsMouse
+                                    canTrigger: !frequentArea.pressed
+                                    delayMs: emojiRoot.dwellDelayMs
+                                    chromeScale: false
+                                    accentColor: tokens.accent
+                                    onTriggered: emojiRoot.emojiChosen(modelData, false)
+                                }
                                 HoverTooltip {
                                     text: modelData.name
                                     hovered: frequentArea.containsMouse
@@ -1014,6 +1085,20 @@ Rectangle {
                         onClicked: function (mouse) {
                             if (!entry) return
                             emojiRoot.pointerSourceObserved(mouse.source)
+                            emojiRoot.emojiChosen(entry,
+                                EmojiGrid.appliesTone(emojiRoot.searching,
+                                    emojiRoot.activeGroup))
+                        }
+                    }
+                    DwellTrigger {
+                        active: emojiRoot.dwellActive && !!entry
+                        hovered: cellArea.containsMouse
+                        canTrigger: !cellArea.pressed
+                        delayMs: emojiRoot.dwellDelayMs
+                        chromeScale: false
+                        accentColor: tokens.accent
+                        onTriggered: {
+                            if (!entry) return
                             emojiRoot.emojiChosen(entry,
                                 EmojiGrid.appliesTone(emojiRoot.searching,
                                     emojiRoot.activeGroup))
@@ -1121,6 +1206,17 @@ Rectangle {
                         }
                         onClicked: function (mouse) {
                             emojiRoot.pointerSourceObserved(mouse.source)
+                            emojiRoot.skinToneChosen(modelData.value)
+                            emojiRoot.tonePickerOpen = false
+                        }
+                    }
+                    DwellTrigger {
+                        active: emojiRoot.dwellActive && emojiRoot.tonePickerOpen
+                        hovered: toneChoiceArea.containsMouse
+                        canTrigger: !toneChoiceArea.pressed
+                        delayMs: emojiRoot.dwellDelayMs
+                        accentColor: tokens.accent
+                        onTriggered: {
                             emojiRoot.skinToneChosen(modelData.value)
                             emojiRoot.tonePickerOpen = false
                         }

@@ -114,9 +114,9 @@ def main():
             time.sleep(DELAY_S + 1.0)
             pc._guest("grim -g '0,779 1892x301' /tmp/osk-dwell-menu.png")
             time.sleep(1.5)
-            expect("3 a column cap types once, then opens its menu "
+            expect("3 a column cap opens its menu without stray base output "
                    "(screenshot: /tmp/osk-dwell-menu.png in the guest)",
-                   pc._strace_presses() - before, 1)
+                   pc._strace_presses() - before, 0)
             move(*points["park"])
 
         framed(points, dwell_on)

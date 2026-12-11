@@ -236,8 +236,10 @@ lasting rules are §107.
   uncommanded group flip is held until it stays for 1 s; the user's click is
   never held (`SettleGuard.js`; amended by §115).
 - **§54 Dwell.** Off by default, 400–2000 ms, default 800. It types through
-  the cap's own click path, once per rest, and cancels on leave. Command
-  caps and chrome never dwell; hold-menu entries do.
+  the cap's own click path, once per rest, and cancels on leave. Originally
+  excluded command caps and chrome; amended by §128 so click-free users can
+  operate the whole panel, overlays, and recovery path behind a 1.5× chrome
+  delay and leave-before-rearm latch.
 - **§55 UI words live in `UiStrings.js`.** en/ru/uk. The language follows the
   active layout (ua → uk, ru → ru, anything else → en) unless `ui_language`
   pins one the seat has a layout for (English is always offered). An unknown id throws, and the suite
@@ -497,6 +499,26 @@ lasting rules are §107.
   `usableOutput` below the Omarchy bar) while both `SettingsPopover` and
   `SettingsColorEditor` add horizontal scroll fallback when narrower than their
   natural width.
+
+- **§128 Dwell v2: complete click-free operation (amends §54).**
+  Dwell users previously could not close the panel, switch layouts, open
+  Settings, retry a stopped helper, lock Shift, or pick a hold-strip accent
+  without double-typing (`"eé"`). `Dwell.js` now scales `menuWindowFor(delay)`
+  with `max(HOLD_THRESHOLD_MS, round(delay * 0.6))`, enters `"pending"` at
+  `delay` on column caps without emitting the base key yet (leaving during
+  `[delay, menuDelay)` commits the base once; continuing to `menuDelay` opens
+  `HoldMenu` with `HoldColumn.withBaseEntry` as entry 0 so picking a variant
+  never double-types), and exposes `chromeDelayFor(delay) = round(delay * 1.5)`.
+  `CapPress.js` adds a leave-before-rearm `latchedDelegate` for command caps
+  and modifiers, explicit Shift lock (`ModifierReducer` `"lock"` event) when
+  dwelling an already-latched Shift after leave, local dwell in emoji search
+  (characters + `BackSpace` + `Escape`), `MENU_APPROACH_GRACE_MS = 350` ms
+  diagonal approach grace when moving to a dwell-opened strip, and a
+  `POST_PICK_MOVE_PX = 6` px stationary-pointer guard after picking an entry.
+  Reusable `DwellTrigger.qml` (no `MouseArea`) extends latched 1.5× dwell to
+  `ChromeChip`, `Retry`/`Copy`, `LanguageMenu`, `EmojiPage`, `SettingsPopover`,
+  and `SettingsResetChip`. `SettingsPopover` dims the Dwell controls with an
+  explanatory hint while Touch input profile is active (`dwellPossible === false`).
 
 ## Dead ends — do not retry
 

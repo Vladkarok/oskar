@@ -157,6 +157,8 @@ Item {
         root.inputProfile, root.touchObserved, root.dwellEnabled)
     readonly property var inputAfford: InputProfile.affordances(
         root.effectiveInputProfile)
+    readonly property bool chromeDwellActive: root.dwellEnabled
+        && root.inputAfford.dwellPossible === true
 
     // Chrome hit targets: invisible growth toward the profile's 44px touch
     // floor (zero in mouse mode, byte-identical to shipped geometry). Under
@@ -429,6 +431,8 @@ Item {
         inputAfford: root.inputAfford
         touchObserved: root.touchObserved
         colorSwatches: root.colorSwatches
+        dwellActive: root.chromeDwellActive
+        dwellDelayMs: root.dwellDelayMs
         onFocusParkRequested: function (inEditor) {
             if (inEditor) editorFocusSink.forceActiveFocus()
             else popoverFocusSink.forceActiveFocus()
@@ -1747,6 +1751,7 @@ Item {
                         MouseArea {
                             id: copyArea
                             anchors { fill: parent }
+                            hoverEnabled: true
                             // The 28px failure-path chips grow
                             // like the standing chrome (zero in mouse).
                             anchors.leftMargin: -root.chromeHitGrow28.left
@@ -1757,6 +1762,14 @@ Item {
                                 root.observePointerSource(mouse.source)
                                 root.copyInstallCommand()
                             }
+                        }
+                        DwellTrigger {
+                            active: root.chromeDwellActive
+                            hovered: copyArea.containsMouse
+                            canTrigger: copyArea.enabled && !copyArea.pressed
+                            delayMs: root.dwellDelayMs
+                            accentColor: tokens.accent
+                            onTriggered: root.copyInstallCommand()
                         }
                     }
 
@@ -1782,6 +1795,7 @@ Item {
                         MouseArea {
                             id: retryArea
                             anchors { fill: parent }
+                            hoverEnabled: true
                             // Growth + observation, copyArea's
                             // own rule.
                             anchors.leftMargin: -root.chromeHitGrow28.left
@@ -1792,6 +1806,14 @@ Item {
                                 root.observePointerSource(mouse.source)
                                 root.retryService()
                             }
+                        }
+                        DwellTrigger {
+                            active: root.chromeDwellActive
+                            hovered: retryArea.containsMouse
+                            canTrigger: retryArea.enabled && !retryArea.pressed
+                            delayMs: root.dwellDelayMs
+                            accentColor: tokens.accent
+                            onTriggered: root.retryService()
                         }
                     }
                 }
@@ -1869,6 +1891,9 @@ Item {
                         text: UiStrings.tr("tooltip.settings", root.uiLang)
                         grow: root.chromeHitGrow30
                         hoverShows: root.inputAfford.tooltipHoverShows
+                        dwellActive: root.chromeDwellActive
+                        dwellDelayMs: root.dwellDelayMs
+                        dwellAccent: tokens.accent
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             settingsSurfaces.toggleGear()
@@ -1958,6 +1983,9 @@ Item {
                         grow: root.chromeHitGrow30
                         hoverShows: false
                         holdHelp: false
+                        dwellActive: root.chromeDwellActive
+                        dwellDelayMs: root.dwellDelayMs
+                        dwellAccent: tokens.accent
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             if (langCtl.shape !== "menu") {
@@ -2070,6 +2098,9 @@ Item {
                         grow: root.chromeHitGrow30
                         enabled: !dictationHost.busy
                         hoverShows: root.inputAfford.tooltipHoverShows
+                        dwellActive: root.chromeDwellActive
+                        dwellDelayMs: root.dwellDelayMs
+                        dwellAccent: tokens.accent
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             dictationHost.toggle()
@@ -2164,6 +2195,9 @@ Item {
                         hoverShows: root.inputAfford.tooltipHoverShows
                         holdHelp: false
                         cursorShape: Qt.PointingHandCursor
+                        dwellActive: root.chromeDwellActive
+                        dwellDelayMs: root.dwellDelayMs
+                        dwellAccent: tokens.accent
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             settingsFacade.setMode(
@@ -2204,6 +2238,9 @@ Item {
                         text: UiStrings.tr("tooltip.closeKeyboard", root.uiLang)
                         grow: root.chromeHitGrow30
                         hoverShows: root.inputAfford.tooltipHoverShows
+                        dwellActive: root.chromeDwellActive
+                        dwellDelayMs: root.dwellDelayMs
+                        dwellAccent: tokens.urgent
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             root.close()  // dismiss
@@ -2487,6 +2524,9 @@ Item {
                     grow: root.chromeHitGrow30
                     enabled: root.pasteEnabled
                     hoverShows: root.inputAfford.tooltipHoverShows
+                    dwellActive: root.chromeDwellActive
+                    dwellDelayMs: root.dwellDelayMs
+                    dwellAccent: tokens.accent
                     // On touch a hold peeks and releasing it pastes nothing;
                     // in mouse mode hover peeks and a long press still pastes.
                     readonly property bool holdPeeks: !root.inputAfford.tooltipHoverShows
@@ -2632,6 +2672,18 @@ Item {
                                             keyboard.switchToGroup(entry.group)
                                     }
                                 }
+                                DwellTrigger {
+                                    active: root.chromeDwellActive && languageMenu.opened
+                                    hovered: menuRowHit.containsMouse
+                                    canTrigger: !menuRowHit.pressed
+                                    delayMs: root.dwellDelayMs
+                                    accentColor: current ? tokens.background : tokens.accent
+                                    onTriggered: {
+                                        languageMenu.close()
+                                        if (!current)
+                                            keyboard.switchToGroup(entry.group)
+                                    }
+                                }
                                 Text {
                                     id: menuRowLabel
                                     anchors {
@@ -2766,6 +2818,8 @@ Item {
             layoutCode: keyboard.activeLayoutCode
             tooltipHoverShows: root.inputAfford.tooltipHoverShows === true
             minTargetPx: root.inputAfford.minChromeTargetPx || 0
+            dwellActive: root.chromeDwellActive
+            dwellDelayMs: root.dwellDelayMs
             uiLang: root.uiLang
             hostWidth: settingsLayerHost.leftoverBox.w
             hostHeight: settingsLayerHost.leftoverBox.h

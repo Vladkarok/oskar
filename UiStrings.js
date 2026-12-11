@@ -422,9 +422,14 @@ var STRINGS = {
         uk: "Затримка вводу"
     },
     "settings.hint.dwellDelay": {
-        en: "Hold the pointer over a key for this long (ms) and it types. Keep holding to open the key's extra characters",
-        ru: "Задержите указатель на клавише на это время (мс), и она нажмётся. Держите дольше, чтобы открыть дополнительные символы",
-        uk: "Затримайте вказівник на клавіші на цей час (мс), і вона натиснеться. Тримайте довше, щоб відкрити додаткові символи"
+        en: "Hold the pointer over a key for this long (ms) to type; keep holding on marked keys to open extra characters. Chrome controls dwell at 1.5× delay",
+        ru: "Задержите указатель на клавише на это время (мс) для ввода; держите дольше на отмеченных клавишах для доп. символов. Кнопки панели срабатывают за 1.5× задержки",
+        uk: "Затримайте вказівник на клавіші на цей час (мс) для вводу; тримайте довше на позначених клавішах для дод. символів. Кнопки панелі спрацьовують за 1.5× затримки"
+    },
+    "settings.hint.dwellTouchDisabled": {
+        en: "Paused while Touch input profile is active",
+        ru: "Приостановлено, пока активен сенсорный профиль ввода",
+        uk: "Призупинено, доки активний сенсорний профіль вводу"
     },
     "settings.section.appearance": {
         en: "APPEARANCE",

@@ -1,4 +1,5 @@
 import QtQuick
+import "HoldColumn.js" as HoldColumn
 
 Item {
     id: menu
@@ -51,6 +52,9 @@ Item {
     // The column lookup (capHoldColumn), on the live caps facts:
     // (cap) => entries.
     property var columnFor: null
+    // Base-cap glyph lookup used when dwell opens the hold strip (entry 0):
+    // (cap) => { text, deadSym }.
+    property var baseDisplayFor: null
     // The pick's dispatch to typing (pickHoldEntry): (entry) => void.
     property var pickEntry: null
     // The entry rest (the keyboard's entryEntered/capExited/
@@ -125,9 +129,14 @@ Item {
     /// deferred press can come, and no character was typed by the hold
     /// itself either way. The return says whether the menu opened, so
     /// the caller keeps its hold pending exactly when it did not.
-    function open(cap, delegate) {
+    function open(cap, delegate, includeBase) {
         var entries = columnFor(cap)
         if (entries.length === 0) return false
+        if (includeBase === true && typeof baseDisplayFor === "function") {
+            var baseInfo = baseDisplayFor(cap)
+            if (baseInfo && baseInfo.text)
+                entries = HoldColumn.withBaseEntry(baseInfo.text, entries, baseInfo.deadSym)
+        }
         var point = delegate.mapToItem(menu, 0, 0)
         menu.cap = cap
         menu.delegate = delegate
