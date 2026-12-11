@@ -217,12 +217,13 @@ Item {
     // background override pins the resting fill, and hover/press are a
     // modest mix of that resting cap toward the theme foreground either
     // way (Theme.qml owns that derivation and the precedence).
-    readonly property color keyBg: root.theme.keyFill
+    readonly property color keyBg: root.theme.typingKeyFill
     readonly property color hoverFill: root.theme.keyHoverFill
     readonly property color pressFill: root.theme.keyActiveFill
     readonly property color controlKeyBg: root.theme.controlKeyFill
     readonly property color controlHoverFill: root.theme.controlKeyHoverFill
     readonly property color controlPressFill: root.theme.controlKeyActiveFill
+    readonly property color landmarkKeyBg: root.theme.landmarkKeyFill
     readonly property color capEdge: Util.alpha(root.theme.foreground, root.theme.pressedFillAlpha)
     readonly property color landmarkEdge: Util.alpha(root.theme.accent, 0.5)
     readonly property color accentColor: Util.alpha(root.theme.accent, root.theme.pressedFillAlpha)
@@ -1812,8 +1813,9 @@ Item {
                             readonly property bool altLayerShown: root.altgrOn
                                 && !capData.exact
                                 && !!(capData.chrAlt || capData.chrAltShift)
-                            readonly property color restFill: isControl
-                                ? root.controlKeyBg : root.keyBg
+                            readonly property color restFill: isLandmark && !disabled
+                                ? root.landmarkKeyBg
+                                : isControl ? root.controlKeyBg : root.keyBg
                             // One ink binding for every Super-mark arm
                             //: the cap's own state machine —
                             // disabled dims, locked/on knocks out, otherwise

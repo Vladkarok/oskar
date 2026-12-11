@@ -225,19 +225,27 @@ QtObject {
     // colour override is the path that must stay a key of the current
     // theme; a pinned key-background uses the same mix so hover cannot
     // get worse than follow-theme.
-    readonly property color keyHoverFill: mixColor(keyFill, keyForeground,
+    // Typing keys lift slightly above the shell's faint resting wash when
+    // following the theme so letters/digits/Space read as crisp keycaps; an
+    // explicit custom `keyBackground` is honoured verbatim.
+    readonly property color typingKeyFill: hasOverride("keyBackground")
+        ? keyFill : mixColor(keyFill, keyForeground, 0.06)
+    readonly property color keyHoverFill: mixColor(typingKeyFill, keyForeground,
         ConfigFile.keyHoverMix(hoverFillAlpha))
-    readonly property color keyActiveFill: mixColor(keyFill, keyForeground,
+    readonly property color keyActiveFill: mixColor(typingKeyFill, keyForeground,
         ConfigFile.keyPressMix(pressedFillAlpha,
             ConfigFile.keyHoverMix(hoverFillAlpha)))
-    // Control/modifier/navigation keys step subtly toward the panel surface so
-    // functional landmarks separate from typing keys across every theme.
-    readonly property color controlKeyFill: mixColor(keyFill, panelBackground, 0.35)
+    // Control/modifier/navigation keys step clearly toward the panel surface so
+    // functional chrome separates from typing keys at a glance on every theme.
+    readonly property color controlKeyFill: mixColor(keyFill, panelBackground, 0.65)
     readonly property color controlKeyHoverFill: mixColor(controlKeyFill, keyForeground,
         ConfigFile.keyHoverMix(hoverFillAlpha))
     readonly property color controlKeyActiveFill: mixColor(controlKeyFill, keyForeground,
         ConfigFile.keyPressMix(pressedFillAlpha,
             ConfigFile.keyHoverMix(hoverFillAlpha)))
+    // Primary action / page-switch landmarks (Enter, &123/ABC) carry a quiet
+    // accent wash over the recessed control surface.
+    readonly property color landmarkKeyFill: mixColor(controlKeyFill, accent, 0.14)
     readonly property color keyForeground: textColor
 
     // Opaque mix of `base` toward `target` at `amount`. Popover chrome still
