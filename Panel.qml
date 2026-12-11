@@ -397,7 +397,8 @@ Item {
         id: settingsFacade
         layoutCodes: keyboard.layoutCodes
         activeLayoutCode: keyboard.activeLayoutCode
-        keyBackground: tokens.keyFill
+        keyBackground: tokens.typingKeyFill
+        controlKeyBackground: tokens.controlKeyFill
         panelBackground: tokens.panelBackground
         textColor: tokens.textColor
         accentColor: tokens.accent

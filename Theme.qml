@@ -236,8 +236,16 @@ QtObject {
         ConfigFile.keyPressMix(pressedFillAlpha,
             ConfigFile.keyHoverMix(hoverFillAlpha)))
     // Control/modifier/navigation keys step clearly toward the panel surface so
-    // functional chrome separates from typing keys at a glance on every theme.
-    readonly property color controlKeyFill: mixColor(keyFill, panelBackground, 0.65)
+    // functional chrome separates from typing keys at a glance on every theme;
+    // an explicit custom `controlKeyBackground` override is honoured verbatim.
+    readonly property color controlKeyFill: {
+        if (hasOverride("controlKeyBackground")) {
+            var stacked = ConfigFile.compositeOnto(
+                panelBackground, overrides.controlKeyBackground)
+            return Qt.rgba(stacked.r, stacked.g, stacked.b, 1)
+        }
+        return mixColor(keyFill, panelBackground, 0.65)
+    }
     readonly property color controlKeyHoverFill: mixColor(controlKeyFill, keyForeground,
         ConfigFile.keyHoverMix(hoverFillAlpha))
     readonly property color controlKeyActiveFill: mixColor(controlKeyFill, keyForeground,

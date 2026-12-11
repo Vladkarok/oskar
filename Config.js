@@ -56,6 +56,7 @@ var CONFIG_FIELDS = [
     { file: "key_radius", value: "capCorner" },
     { file: "panel_radius", value: "panelRadius" },
     { file: "key_background", value: "keyBackground" },
+    { file: "control_key_background", value: "controlKeyBackground" },
     { file: "panel_background", value: "panelBackground" },
     { file: "text_color", value: "textColor" },
     { file: "accent_color", value: "accentColor" },
@@ -69,7 +70,8 @@ var CONFIG_FIELDS = [
 // answers every one of them and a stored override is dormant; setting one
 // through the panel turns following off (withOverride).
 var APPEARANCE_FIELDS = ["capCorner", "panelRadius", "keyBackground",
-    "panelBackground", "textColor", "accentColor", "borderColor", "panelBorder"]
+    "controlKeyBackground", "panelBackground", "textColor", "accentColor",
+    "borderColor", "panelBorder"]
 
 function maintainerDefaults() {
     return {
@@ -107,6 +109,7 @@ function maintainerDefaults() {
         capCorner: 8,
         panelRadius: 12,
         keyBackground: "#303030",
+        controlKeyBackground: "#252525",
         panelBackground: "#202020",
         textColor: "#f5f5f5",
         accentColor: "#7aa2f7",
@@ -418,7 +421,8 @@ function validFieldValue(field, value) {
         return INPUT_PROFILES.indexOf(value) !== -1
     if (field.file === "key_radius" || field.file === "panel_radius")
         return isRadius(value)
-    if (field.file === "key_background" || field.file === "panel_background"
+    if (field.file === "key_background" || field.file === "control_key_background"
+        || field.file === "panel_background"
         || field.file === "text_color" || field.file === "accent_color"
         || field.file === "border_color")
         return isColor(value)

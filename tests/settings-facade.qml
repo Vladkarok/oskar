@@ -18,6 +18,7 @@ QtObject {
 
     property SettingsFacade facade: SettingsFacade {
         keyBackground: "#112233"
+        controlKeyBackground: "#101820"
         panelBackground: "#445566"
         textColor: "#ffffff"
         accentColor: "#ff8800"
@@ -86,6 +87,7 @@ QtObject {
 
         T.test("effectiveColor is the one field-to-colour mapping", function () {
             T.equal(Config.toHex(f.effectiveColor("keyBackground")), "#112233")
+            T.equal(Config.toHex(f.effectiveColor("controlKeyBackground")), "#101820")
             T.equal(Config.toHex(f.effectiveColor("panelBackground")), "#445566")
             T.equal(Config.toHex(f.effectiveColor("textColor")), "#ffffff")
             T.equal(Config.toHex(f.effectiveColor("accentColor")), "#ff8800")

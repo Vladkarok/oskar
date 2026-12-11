@@ -1106,7 +1106,8 @@ def body():
         click(point_of("confirm", pid), settle=0.8)
         config = disk("config/oskar/config.json") or {}
         colours = {k: v for k, v in config.items()
-                   if k in ("key_background", "panel_background", "text_color",
+                   if k in ("key_background", "control_key_background",
+                            "panel_background", "text_color",
                             "accent_color", "border_color")}
         if not colours:
             raise Failure(f"applying a swatch wrote no colour: {config}")

@@ -99,6 +99,7 @@ untouched while the panel keeps the last valid runtime value.
 | `key_radius` | whole-pixel integer ≥ 0, 0–24 relative to M | `8` |
 | `panel_radius` | whole-pixel integer ≥ 0 | `12` |
 | `key_background` | hex colour (`#RGB`, `#RGBA`, `#RRGGBB`, `#AARRGGBB`) | `#303030` |
+| `control_key_background` | hex colour (`#RGB`, `#RGBA`, `#RRGGBB`, `#AARRGGBB`) | `#252525` (derived from `key_background` and `panel_background` unless overridden) |
 | `panel_background` | hex colour (`#RGB`, `#RGBA`, `#RRGGBB`, `#AARRGGBB`) | `#202020` |
 | `text_color` | hex colour (`#RGB`, `#RGBA`, `#RRGGBB`, `#AARRGGBB`) | `#f5f5f5` |
 | `accent_color` | hex colour (`#RGB`, `#RGBA`, `#RRGGBB`, `#AARRGGBB`) | `#7aa2f7` |
@@ -132,8 +133,8 @@ shell or the plugin, and nothing on the typing path is touched. The card's
 border shows when Hyprland draws window borders and hides when
 `general:border_size` is 0.
 
-`follow_theme` decides who owns the eight appearance fields in the table above
-(the two radii, the five colours, `panel_border`). On, the theme answers all of
+`follow_theme` decides who owns the nine appearance fields in the table above
+(the two radii, the six colours, `panel_border`). On, the theme answers all of
 them and any of those keys in `config.json` is kept but ignored. Off, your
 values apply, and every field you have not set keeps the theme as it was when
 following stopped. Turning following back on hands every field to the theme

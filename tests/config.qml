@@ -36,6 +36,7 @@ QtObject {
                 capCorner: 8,
                 panelRadius: 12,
                 keyBackground: "#303030",
+                controlKeyBackground: "#252525",
                 panelBackground: "#202020",
                 textColor: "#f5f5f5",
                 accentColor: "#7aa2f7",
@@ -549,12 +550,14 @@ QtObject {
             // 6-digit form; the wider grammar is the external edit's.
             var parsed = Config.reloadOverrides({},
                 '{"text_color":"#abc","accent_color":"#abcd",'
-                + '"key_background":"#ABCDEF","border_color":"#abcdef01"}')
+                + '"key_background":"#ABCDEF","control_key_background":"#123456",'
+                + '"border_color":"#abcdef01"}')
             T.equal(parsed.error, "")
             T.deepEqual(parsed.value, {
                 textColor: "#abc",
                 accentColor: "#abcd",
                 keyBackground: "#ABCDEF",
+                controlKeyBackground: "#123456",
                 borderColor: "#abcdef01"
             })
 

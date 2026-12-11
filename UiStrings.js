@@ -452,6 +452,11 @@ var STRINGS = {
         ru: "Фон клавиш",
         uk: "Фон клавіш"
     },
+    "settings.row.controlKeyBackground": {
+        en: "Control keys",
+        ru: "Спецклавиши",
+        uk: "Спецклавіші"
+    },
     "settings.row.panelBackground": {
         en: "Panel background",
         ru: "Фон панели",

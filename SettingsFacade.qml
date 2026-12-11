@@ -37,6 +37,7 @@ QtObject {
     // notify. The border's is the colour it has, or would have while it is
     // switched off.
     property color keyBackground: "transparent"
+    property color controlKeyBackground: "transparent"
     property color panelBackground: "transparent"
     property color textColor: "transparent"
     property color accentColor: "transparent"
@@ -119,6 +120,7 @@ QtObject {
     // editor's "old" and rowHex all read it.
     function effectiveColor(field) {
         if (field === "keyBackground") return settings.keyBackground
+        if (field === "controlKeyBackground") return settings.controlKeyBackground
         if (field === "panelBackground") return settings.panelBackground
         if (field === "textColor") return settings.textColor
         if (field === "accentColor") return settings.accentColor

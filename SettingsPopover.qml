@@ -89,8 +89,8 @@ Rectangle {
     }
 
     function colourRows() {
-        return [keyBackgroundRow, panelBackgroundRow, textColorRow,
-            accentColorRow, borderColorRow]
+        return [keyBackgroundRow, controlKeyBackgroundRow, panelBackgroundRow,
+            textColorRow, accentColorRow, borderColorRow]
     }
 
     // Every row not being typed into takes the colour now in force. Called
@@ -183,6 +183,7 @@ Rectangle {
          UiStrings.tr("settings.row.keyRadius", popoverRoot.lang),
          UiStrings.tr("settings.row.panelRadius", popoverRoot.lang),
          UiStrings.tr("settings.row.keyBackground", popoverRoot.lang),
+         UiStrings.tr("settings.row.controlKeyBackground", popoverRoot.lang),
          UiStrings.tr("settings.row.panelBackground", popoverRoot.lang),
          UiStrings.tr("settings.row.textColor", popoverRoot.lang),
          UiStrings.tr("settings.row.accentColor", popoverRoot.lang),
@@ -1246,6 +1247,19 @@ Rectangle {
                     effectiveColor: settings.effectiveColor("keyBackground")
                     onCustomRequested: popoverRoot.customColourRequested(
                         keyBackgroundRow.fieldName, keyBackgroundRow.labelText)
+                }
+
+                SettingsColorRow {
+                    id: controlKeyBackgroundRow
+                    tokens: popoverRoot.tokens
+                    settings: popoverRoot.settings
+                    surfaces: popoverRoot.surfaces
+                    controlX: popoverRoot.controlColumnX
+                    fieldName: "controlKeyBackground"
+                    labelText: UiStrings.tr("settings.row.controlKeyBackground", popoverRoot.lang)
+                    effectiveColor: settings.effectiveColor("controlKeyBackground")
+                    onCustomRequested: popoverRoot.customColourRequested(
+                        controlKeyBackgroundRow.fieldName, controlKeyBackgroundRow.labelText)
                 }
 
                 SettingsColorRow {
