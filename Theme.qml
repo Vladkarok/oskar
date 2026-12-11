@@ -244,7 +244,8 @@ QtObject {
                 panelBackground, overrides.controlKeyBackground)
             return Qt.rgba(stacked.r, stacked.g, stacked.b, 1)
         }
-        return mixColor(keyFill, panelBackground, 0.65)
+        var stepped = ConfigFile.controlKeyStep(keyFill, panelBackground, keyForeground)
+        return Qt.rgba(stepped.r, stepped.g, stepped.b, 1)
     }
     readonly property color controlKeyHoverFill: mixColor(controlKeyFill, keyForeground,
         ConfigFile.keyHoverMix(hoverFillAlpha))
@@ -260,6 +261,33 @@ QtObject {
         ConfigFile.keyPressMix(pressedFillAlpha,
             ConfigFile.keyHoverMix(hoverFillAlpha)))
     readonly property color keyForeground: textColor
+    // Contrast-floored secondary key ink (shifted legends & hold dots), overlay
+    // card chrome, locked-key knockout ink, and panel-safe accent ink so light
+    // and high-contrast themes stay crisp everywhere.
+    readonly property color secondaryKeyInk: {
+        var c = ConfigFile.readableInkOn(typingKeyFill, keyForeground, 0.65, 4.5)
+        return Qt.rgba(c.r, c.g, c.b, 1)
+    }
+    readonly property color cardSurfaceColor: mixColor(panelBackground, keyForeground,
+        ConfigFile.cardTintMix(hoverFillAlpha))
+    readonly property color cardBorderColor: Util.alpha(keyForeground,
+        ConfigFile.edgeAlpha(pressedFillAlpha))
+    readonly property color cardHintColor: {
+        var c = ConfigFile.readableInkOn(cardSurfaceColor, keyForeground, 0.72, 4.5)
+        return Qt.rgba(c.r, c.g, c.b, 1)
+    }
+    readonly property color lockedInk: {
+        var c = ConfigFile.inkOnFill(accent, background, keyForeground)
+        return Qt.rgba(c.r, c.g, c.b, 1)
+    }
+    readonly property color safeAccentOnPanel: {
+        var c = ConfigFile.accentInkOn(panelBackground, accent, keyForeground)
+        return Qt.rgba(c.r, c.g, c.b, 1)
+    }
+    // Omarchy horizontal bar height (0 outside a shell with Style.bar), used by
+    // the settings overlay so tall popovers never climb over the top bar.
+    readonly property int barHeight: (Style.bar && Style.bar.sizeHorizontal > 0)
+        ? Style.bar.sizeHorizontal : 0
 
     // Opaque mix of `base` toward `target` at `amount`. Popover chrome still
     // calls this as a foreground overlay; key hover/press go through

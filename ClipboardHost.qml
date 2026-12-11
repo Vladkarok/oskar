@@ -33,6 +33,7 @@ Item {
     property var clipboardReadState: ClipboardPaste.readInitial()
     property var emojiTxnState: ClipboardPaste.txnInitial()
     property bool emojiPickRefused: false
+    property bool wlClipboardMissing: false
 
     signal pickSettled(string emoji)
 
@@ -137,8 +138,11 @@ Item {
 
     BoundedRead {
         id: clipboardTypes
-        command: ["setsid", "bash", "-c", "wl-paste --list-types | head -c 4096"]
+        command: ["setsid", "bash", "-c",
+            "command -v wl-paste >/dev/null && command -v wl-copy >/dev/null || exit 127; "
+            + "wl-paste --list-types | head -c 4096"]
         onAnswered: (seq, exitCode, text) => {
+            root.wlClipboardMissing = (exitCode === 127)
             var res = ClipboardPaste.refreshTypesResult(
                 root.refreshState, root.chip, seq, text, exitCode, clipboardCount.busy)
             root.refreshState = res.state
@@ -264,6 +268,10 @@ Item {
     }
 
     function request(emoji, clientClass, before) {
+        if (root.wlClipboardMissing) {
+            root.flashRefused(UiStrings.tr("hint.wlClipboardMissing", root.uiLang))
+            return
+        }
         if (ClipboardPaste.emojiPickBlockedByPaste(
                 root.pastePacing, root.pasteFlow, root.emojiTxnState)) {
             root.flashRefused(UiStrings.tr("hint.pickFailed", root.uiLang))

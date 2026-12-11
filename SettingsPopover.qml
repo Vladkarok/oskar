@@ -245,10 +245,10 @@ Rectangle {
     height: Math.min(Math.max(stickyHeader.height + contentColumn.implicitHeight + tokens.space(10) * 2 + tokens.space(6),
         tokens.space(120)), maxPopoverHeight)
     radius: tokens.panelRadius
-    // One step distinct from the card beneath.
-    color: tokens.tintTowardForeground(tokens.panelBackground, tokens.hoverFillAlpha)
-    border.color: Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
-    border.width: tokens.normalBorderWidth
+    // One step distinct from the card beneath, contrast-bounded on every theme.
+    color: tokens.cardSurfaceColor
+    border.color: tokens.cardBorderColor
+    border.width: Math.max(1, tokens.normalBorderWidth)
     clip: true
     z: 4
 
@@ -427,7 +427,7 @@ Rectangle {
 
     component SettingsHint: Text {
         width: parent ? parent.width : 0
-        color: tokens.mixColor(tokens.panelBackground, tokens.foreground, 0.72)
+        color: tokens.cardHintColor
         font.family: tokens.fontFamily
         font.pixelSize: tokens.fontBodySmall
         wrapMode: Text.Wrap
@@ -602,6 +602,44 @@ Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             spacing: tokens.space(7)
+
+            // The malformed-file notice sits ABOVE every section so an
+            // unreadable config.json or state.json is visible immediately on
+            // open instead of buried below the scroll fold.
+            Rectangle {
+                width: parent.width
+                visible: settings.configurationError !== ""
+                    || settings.stateError !== ""
+                implicitHeight: malformedText.implicitHeight + tokens.space(12)
+                radius: tokens.cornerRadius
+                color: Util.alpha(tokens.urgent, 0.12)
+                border.color: Util.alpha(tokens.urgent, 0.55)
+                border.width: Math.max(1, tokens.normalBorderWidth)
+
+                Text {
+                    id: malformedText
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        verticalCenter: parent.verticalCenter
+                        leftMargin: tokens.space(8)
+                        rightMargin: tokens.space(8)
+                    }
+                    text: (settings.configurationError
+                        ? UiStrings.tr("settings.hint.configError", popoverRoot.lang,
+                            [settings.configurationError])
+                        : "")
+                        + (settings.configurationError && settings.stateError ? "\n" : "")
+                        + (settings.stateError
+                        ? UiStrings.tr("settings.hint.stateError", popoverRoot.lang,
+                            [settings.stateError])
+                        : "")
+                    color: tokens.urgent
+                    font.family: tokens.fontFamily
+                    font.pixelSize: tokens.fontBodySmall
+                    wrapMode: Text.Wrap
+                }
+            }
 
             // ---- GENERAL ----
 
@@ -869,7 +907,11 @@ Rectangle {
                         topMargin: 1
                     }
                     visible: settings.sound && settings.soundUnavailable
-                    text: UiStrings.tr("settings.sound.unavailable", popoverRoot.lang)
+                    text: settings.soundUnavailableReason === "ffmpeg"
+                        ? UiStrings.tr("settings.sound.missingFfmpeg", popoverRoot.lang)
+                        : settings.soundUnavailableReason === "multimedia"
+                            ? UiStrings.tr("settings.sound.missingMultimedia", popoverRoot.lang)
+                            : UiStrings.tr("settings.sound.unavailable", popoverRoot.lang)
                     color: tokens.urgent
                     font.family: tokens.fontFamily
                     font.pixelSize: tokens.fontBodySmall
@@ -1330,32 +1372,10 @@ Rectangle {
                 }
 
                 SettingsHint {
-                    text: UiStrings.tr("settings.hint.hex", popoverRoot.lang)
+                    text: (surfaces && surfaces.qtClipboardSafe)
+                        ? UiStrings.tr("settings.hint.hex", popoverRoot.lang)
+                        : UiStrings.tr("settings.hint.hexOldQt", popoverRoot.lang)
                 }
-            }
-
-            // The malformed-file notice. While it stands, the rows above
-            // dim and their controls refuse writes: the
-            // values shown are the last valid runtime state, the bad file
-            // is preserved exactly as the external editor wrote it, and
-            // fixing the file lets the watched reload clear this line.
-            Text {
-                width: parent.width
-                visible: settings.configurationError !== ""
-                    || settings.stateError !== ""
-                text: (settings.configurationError
-                    ? UiStrings.tr("settings.hint.configError", popoverRoot.lang,
-                        [settings.configurationError])
-                    : "")
-                    + (settings.configurationError && settings.stateError ? "\n" : "")
-                    + (settings.stateError
-                    ? UiStrings.tr("settings.hint.stateError", popoverRoot.lang,
-                        [settings.stateError])
-                    : "")
-                color: tokens.urgent
-                font.family: tokens.fontFamily
-                font.pixelSize: tokens.fontBodySmall
-                wrapMode: Text.Wrap
             }
 
             PanelSeparator {

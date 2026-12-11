@@ -22,7 +22,7 @@ function initial() {
     return {
         popoverOpen: false,
         emojiOpen: false,
-        emojiSearchArmed: true,
+        emojiSearchArmed: false,
         customEditorField: "",
         customEditorLabel: "",
         hexEditing: false,
@@ -187,19 +187,20 @@ function toggleEmoji(state) {
     var actions = []
     if (!next.emojiOpen) {
         if (next.customEditorField !== "" || next.hexEditing) {
-            // Do not emit `parkFocus` here: opening the emoji page makes its
-            // search scope the new focus owner on `visible = true`, and a
-            // trailing `parkFocus` would pull focus back onto a settings sink.
-            next.hexEditing = false
-            next.hexEditField = ""
+            applyEndHexEdit(next, actions)
             next.customEditorField = ""
             next.customEditorLabel = ""
         }
         next.popoverOpen = false
         next.emojiOpen = true
-        next.emojiSearchArmed = true
+        // Opening the emoji drawer keeps compositor focus in the active app;
+        // search only borrows keyboard focus when the user clicks the field.
+        next.emojiSearchArmed = false
     } else {
+        if (next.emojiSearchArmed)
+            actions.push({ op: "parkFocus", inEditor: false })
         next.emojiOpen = false
+        next.emojiSearchArmed = false
     }
     return finalize(state, next, actions)
 }
@@ -207,7 +208,10 @@ function toggleEmoji(state) {
 function closeEmoji(state) {
     var next = clone(state)
     var actions = []
+    if (next.emojiSearchArmed)
+        actions.push({ op: "parkFocus", inEditor: false })
     next.emojiOpen = false
+    next.emojiSearchArmed = false
     return finalize(state, next, actions)
 }
 
@@ -222,6 +226,8 @@ function armEmojiSearch(state) {
 function disarmEmojiSearch(state, clearQuery) {
     var next = clone(state)
     var actions = []
+    if (next.emojiSearchArmed)
+        actions.push({ op: "parkFocus", inEditor: false })
     next.emojiSearchArmed = false
     if (clearQuery) actions.push({ op: "clearEmojiQuery" })
     return finalize(state, next, actions)

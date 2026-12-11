@@ -201,6 +201,11 @@ Item {
                 if (!panel.emojiOpen) panel.toggleEmojiPage()
                 log("emoji-open " + panel.emojiOpen)
                 break
+            case "emoji-arm":
+                var ep = emojiPage()
+                if (ep) ep.searchArmRequested()
+                log("emoji-armed " + panel.emojiSearchActive)
+                break
             case "emoji-close":
                 if (panel.emojiOpen) panel.toggleEmojiPage()
                 log("emoji-close " + panel.emojiOpen)
@@ -425,20 +430,24 @@ def main():
 
             target = TypingTarget()
 
-            # ARM. Opening the page arms the search by open; the
-            # 75 ms Exclusive prime grabs the keyboard for the layer and
-            # OnDemand settles in.
+            # OPEN DISARMED, THEN ARM BY CLICK. Opening the page must not steal
+            # keyboard focus (decisions §52); clicking the search field arms it
+            # and triggers the 75 ms Exclusive -> OnDemand focus prime.
             panel.command("emoji", "emoji-open true")
             state = panel.state()
+            if state["armed"] is not False or state["pageArmed"] is not False:
+                raise Failure(f"opening the emoji page must leave search disarmed: {state}")
+            panel.command("emoji-arm", "emoji-armed true")
+            state = panel.state()
             if state["armed"] is not True or state["pageArmed"] is not True:
-                raise Failure(f"the emoji search did not arm on open: {state}")
+                raise Failure(f"the emoji search did not arm when requested: {state}")
             # `activewindow` names WINDOWS — a layer surface is not one, so
             # it keeps naming foot while the layer holds the keyboard. The
             # proof of the grab is behavioural and comes from the phases:
             # strokes 1-3 land in the query while foot stays idle. What the
             # layer-held world looks like here is recorded, not asserted.
-            print("ok    armed: search armed on open; the grab is proven "
-                  f"behaviourally (activewindow still names "
+            print("ok    armed: opened disarmed, then armed on search click; "
+                  f"the grab is proven behaviourally (activewindow still names "
                   f"{active_class()!r}, a layer is not a window)")
 
             # 1. Latin strokes land in the query.

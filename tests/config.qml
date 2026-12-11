@@ -1334,6 +1334,35 @@ QtObject {
             T.equal(ro.text, "#112233")
         })
 
+        T.test("contrast helpers protect light, high-contrast, and extreme alpha themes", function () {
+            // Catppuccin Latte: panel #eff1f5, fg #4c4f69, resting typing fill #dfe1e7.
+            var latteSurface = Config.hexToRgb("#dfe1e7")
+            var latteFg = Config.hexToRgb("#4c4f69")
+            var secInk = Config.readableInkOn(latteSurface, latteFg, 0.65, 4.5)
+            T.equal(Config.contrastRatio(secInk, latteSurface) >= 4.5, true)
+
+            // Card tint clamps extreme theme hoverFillAlpha (e.g. 1.0 -> 0.14).
+            T.equal(Config.cardTintMix(1.0), 0.14)
+            T.equal(Config.cardTintMix(0.01), 0.04)
+            T.equal(Config.edgeAlpha(0.05), 0.24)
+            T.equal(Config.edgeAlpha(0.9), 0.45)
+
+            // Solid accent key where accent == background falls back to high-contrast ink.
+            var accent = Config.hexToRgb("#1e66f5")
+            var knock = Config.inkOnFill(accent, accent, Config.hexToRgb("#4c4f69"))
+            T.equal(Config.contrastRatio(knock, accent) >= 4.5, true)
+
+            // Accent matching panel falls back to foreground for edges/status text.
+            var panel = Config.hexToRgb("#000000")
+            var fg = Config.hexToRgb("#ffffff")
+            var safeAccent = Config.accentInkOn(panel, panel, fg)
+            T.equal(Config.contrastRatio(safeAccent, panel) >= 4.5, true)
+
+            // Pure black-and-white high-contrast control key keeps a visible boundary.
+            var ctrl = Config.controlKeyStep(Config.mixRgb(panel, fg, 0.04), panel, fg)
+            T.equal(Config.contrastRatio(ctrl, panel) >= 1.12, true)
+        })
+
         Qt.exit(T.report("configuration"))
     }
 }

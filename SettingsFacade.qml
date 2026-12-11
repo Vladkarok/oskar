@@ -29,8 +29,9 @@ QtObject {
     property var layoutCodes: []
     property string activeLayoutCode: ""
     // A sound setting of ON whose effect cannot play: the sound row says
-    // "unavailable" at the switch itself.
+    // why ("install ffmpeg", "install qt6-multimedia", or "unavailable").
     property bool soundUnavailable: false
+    property string soundUnavailableReason: ""
     // The colour now in force for each appearance field (override, or the
     // resolved token when none). Real color properties, so a binding over
     // effectiveColor() rebinds when an override lands: a JS map would not
@@ -126,6 +127,16 @@ QtObject {
         if (field === "accentColor") return settings.accentColor
         if (field === "borderColor") return settings.borderColor
         return "transparent"
+    }
+
+    // Seed colour for the custom editor: preserves a stored translucent
+    // override's alpha instead of flattening it through the painted opaque key.
+    function editorSeedColor(field) {
+        if (ConfigFile.overrideApplies(settings.overrides, field, settings.followTheme)) {
+            var ch = ConfigFile.hexToRgb(settings.overrides[field])
+            if (ch) return Qt.rgba(ch.r, ch.g, ch.b, ch.a)
+        }
+        return settings.effectiveColor(field)
     }
 
     // What a colour row shows when no draft stands ({ text, square }).

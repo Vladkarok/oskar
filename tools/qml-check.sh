@@ -34,11 +34,11 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-# Every colour-field text item must keep the §119 bounded-paste guards
+# Every Qt text item must keep the §119 bounded-paste guards
 # (StandardKey.Paste routed to the paste chip, middle-click swallowed, no
 # QtQuick.Controls TextField with an enabled right-click ContextMenu Paste)
 # and the §120 fail-closed runtime Qt >= 6.12.1 readOnly guard.
-for f in SettingsColorRow.qml SettingsColorEditor.qml; do
+for f in SettingsColorRow.qml SettingsColorEditor.qml EmojiPage.qml; do
   declared=$(grep -cE '^\s*(TextInput|TextField) \{' "$root/$f" || true)
   paste_guard=$(grep -cF 'StandardKey.Paste' "$root/$f" || true)
   middle_guard=$(grep -cF 'Qt.MiddleButton' "$root/$f" || true)

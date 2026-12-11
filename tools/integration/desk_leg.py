@@ -204,6 +204,10 @@ Item {
             return o.text === String.fromCodePoint(0x1F603) && o.width > 0
                 && o.mapToItem !== undefined
         })
+        if (kind === "emojisearch") return first(function (o) {
+            return o.cursorPosition !== undefined && o.maximumLength === 64
+                && o.width > 0 && o.mapToItem !== undefined
+        })
         return null
     }
 
@@ -263,6 +267,7 @@ Item {
                 ? host.surfaces.qtClipboardSafe : null,
             editor: panel ? panel.customEditorField : null,
             emojiOpen: panel ? panel.emojiOpen : null,
+            emojiSearchActive: panel ? panel.emojiSearchActive : null,
             query: (function () {
                 var page = first(function (o) {
                     return o.query !== undefined && o.emojiChosen !== undefined })
@@ -1060,6 +1065,12 @@ def body():
         click(point_of("cap:emoji", pid), settle=1.0)
         wait_for(lambda: state()["emojiOpen"] is True, 5,
                  "the emoji key to open the page")
+        if state()["emojiSearchActive"] is not False:
+            raise Failure("opening the emoji page must not steal focus "
+                          f"into search: {state()}")
+        click(point_of("emojisearch", pid), settle=0.5)
+        wait_for(lambda: state()["emojiSearchActive"] is True, 5,
+                 "clicking the emoji search field to arm search")
         for position in ("AD06", "AC01", "AD06"):
             click(point_of(f"cap:{position}", pid), settle=0.3)
         wait_for(lambda: state()["query"] == "yay", 5,
@@ -1072,9 +1083,9 @@ def body():
         smiley = "\U0001F603".encode()
         wait_typed(lambda b: smiley in b[len(before):], 8,
                    "a pick of the searched emoji")
-        ok("the emoji key opened the page, clicked letters searched 'yay' "
-           "(the client got none of them), and a click on the result put "
-           "the emoji into the client")
+        ok("the emoji page opened without stealing focus; clicking search "
+           "armed 'yay' (client stayed idle), and picking put the emoji "
+           "into the client")
         click(point_of("cap:emoji", pid), settle=0.8)
         wait_for(lambda: state()["emojiOpen"] is False, 5,
                  "the emoji key to close the page")

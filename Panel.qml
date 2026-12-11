@@ -361,6 +361,7 @@ Item {
     // mechanism, where the setting lives. Cleared by a successful resolve
     // and irrelevant while the switch is off.
     property alias soundUnavailable: settingsFacade.soundUnavailable
+    property alias soundUnavailableReason: settingsFacade.soundUnavailableReason
 
     // Every colour, font, radius and spacing the panel draws with comes from
     // here, and from nowhere else. Following the theme is what a
@@ -491,37 +492,45 @@ Item {
     property bool lifecycleCommandAvailable: false
     readonly property string installCommand: root.lifecycleCommandAvailable
         ? "oskar setup"
-        : "bash " + (Quickshell.env("HOME") || "")
-            + "/.config/omarchy/plugins/io.github.vladkarok.oskar/install.sh"
+        : "bash '" + (Quickshell.env("HOME") || "").replace(/'/g, "'\\''")
+            + "/.config/omarchy/plugins/io.github.vladkarok.oskar/install.sh'"
 
     // Starting goes through `oskar start`, which starts oskar.service only
     // when the unit systemd resolves is OSKar's. A source checkout (or an
     // `omarchy plugin add` clone) carries bin/oskar in the plugin
     // directory; the package's payload does not, and installs the command
     // as /usr/bin/oskar — named by full path, because PATH may put another
-    // program called oskar first. With neither, Retry does nothing.
-    function retryService() {
-        Quickshell.execDetached(["bash", "-c",
+    // program called oskar first. A non-zero exit reports back on the hint line.
+    Process {
+        id: retryProcess
+        command: ["bash", "-c",
             "d=\"$HOME/.config/omarchy/plugins/io.github.vladkarok.oskar\"; "
             + "if [ -f \"$d/bin/oskar\" ]; then exec bash \"$d/bin/oskar\" start; "
-            + "elif [ -x /usr/bin/oskar ]; then exec /usr/bin/oskar start; fi"])
+            + "elif [ -x /usr/bin/oskar ]; then exec /usr/bin/oskar start; "
+            + "else exit 127; fi"]
+        onExited: (exitCode, exitStatus) => {
+            if (exitCode !== 0 || exitStatus !== 0)
+                root.flashRefused(UiStrings.tr("hint.retryFailed", root.uiLang))
+        }
+    }
+
+    function retryService() {
+        if (retryProcess.running) return
+        retryProcess.running = true
     }
 
     function copyInstallCommand() {
-        Quickshell.clipboardText = root.installCommand
+        var cmd = root.installCommand
+        if (root.hintState.action === "update")
+            cmd += " && omarchy-restart-shell"
+        Quickshell.clipboardText = cmd
     }
 
     // Current-content paste. Never writes
-    // CLIPBOARD. A panel-local input (colour field, emoji search) takes
+    // CLIPBOARD. A panel-local input (colour field, armed emoji search) takes
     // the paste itself; otherwise the helper sends the proven paste chord
-    // at whoever already has focus — unconditionally: a dead clipboard
-    // owner pasting nothing is the Wayland behaviour, and the chip does
-    // not compound it with its own refusal. Empty clipboard hides the
-    // chip. The control stays
-    // clickable whenever it can deliver — Quickshell's clipboard getter
-    // is not a reliable empty check and is not the hex-insert source (it
-    // stays empty/stale here).
-    readonly property bool pasteEnabled: root.hexEditing || root.emojiOpen
+    // at whoever already has focus.
+    readonly property bool pasteEnabled: root.hexEditing || root.emojiSearchActive
         || keyboard.inputReady
     // Clipboard observation, peek, local-paste reads and emoji transactions
     // live in `ClipboardHost.qml` behind `ClipboardPaste.js`; these aliases
@@ -1015,6 +1024,7 @@ Item {
         // the lookup answers: the row must not say "unavailable" while the
         // resolve is merely in flight.
         root.soundUnavailable = false
+        root.soundUnavailableReason = ""
         soundResolve.running = false
         soundResolve.running = true
     }
@@ -1261,6 +1271,7 @@ Item {
             + "[[ -e \"$dir\" || -L \"$dir\" ]] || mkdir -m 700 -- \"$dir\" 2>/dev/null; "
             + "[[ -d \"$dir\" && ! -L \"$dir\" && -O \"$dir\" ]] || exit 4; "
             + "[[ $(stat -c %a -- \"$dir\") == 700 ]] || exit 4; "
+            + "command -v ffmpeg >/dev/null || exit 2; "
             + "tmp=$(mktemp -p \"$dir\" .keyclick.XXXXXX) || exit 3; "
             + "if ! ffmpeg -nostdin -v error -y -i \"$file\" -f wav \"$tmp\"; then rm -f -- \"$tmp\"; exit 3; fi; "
             + "mv -fT -- \"$tmp\" \"$dir/keyclick.wav\" || { rm -f -- \"$tmp\"; exit 3; }; "
@@ -1275,24 +1286,34 @@ Item {
             waitForEnd: true
             onStreamFinished: {
                 root.soundUnavailable = false
+                root.soundUnavailableReason = ""
                 root.soundFile = text.trim()
             }
         }
         onExited: (exitCode, exitStatus) => {
             if (exitCode === 1) {
                 root.soundUnavailable = true
+                root.soundUnavailableReason = "noThemeSound"
                 console.warn("[oskar] no '" + soundResolve.eventId
                     + "' event found in the freedesktop sound theme; the key click stays silent")
                 return
             }
+            if (exitCode === 2) {
+                root.soundUnavailable = true
+                root.soundUnavailableReason = "ffmpeg"
+                console.warn("[oskar] ffmpeg is not installed; the key click stays silent")
+                return
+            }
             if (exitCode === 4) {
                 root.soundUnavailable = true
+                root.soundUnavailableReason = "runtimeDir"
                 console.warn("[oskar] $XDG_RUNTIME_DIR/oskar is not a private"
                     + " directory of this user's; the key click stays silent")
                 return
             }
             if (exitCode !== 0 || exitStatus !== 0) {
                 root.soundUnavailable = true
+                root.soundUnavailableReason = "decode"
                 console.warn("[oskar] could not decode the '" + soundResolve.eventId
                     + "' event sound; the key click stays silent")
                 return
@@ -1312,6 +1333,7 @@ Item {
         onStatusChanged: {
             if (status === Loader.Error) {
                 root.soundUnavailable = true
+                root.soundUnavailableReason = "multimedia"
                 console.warn("[oskar] QtMultimedia is not available; the key click sound stays off")
             }
         }
@@ -1340,27 +1362,32 @@ Item {
         onExited: (exitCode, exitStatus) => {
             root.serviceMissing = exitCode === 0 && exitStatus === 0
             root.unitKnownInstalled = !root.serviceMissing
+            root.unitProbeSettled = true
         }
     }
     // The unit probe's answer: the user unit is not installed at all
     // (systemd LoadState not-found). The keyboard reads it IN, for its
     // lifecycle kind.
     property bool serviceMissing: false
+    // False until the first unit probe exits or a helper connects, preventing
+    // a brief "not running" flash before "not installed" lands.
+    property bool unitProbeSettled: false
     // Once the unit is known to exist, a stopped helper needs no more
     // probes until the next connection; only a missing unit keeps asking.
     property bool unitKnownInstalled: false
-    // Asks at once and then every few seconds while the helper is not
-    // there — a panel that boots stopped never sees the kind change, and
-    // an install that lands mid-session must flip the hint back.
+    // Asks at once and then every few seconds while the helper is disconnected —
+    // driven directly off disconnected state (never lifecycleKind) so probing
+    // runs while lifecycleKind holds in "starting".
     Timer {
         interval: 5000
         repeat: true
         triggeredOnStart: true
-        running: keyboard.lifecycleKind === "stopped"
-            || keyboard.lifecycleKind === "missing"
+        running: !keyboard.inputReady && !keyboard.serviceConnected
+            && !keyboard.serviceIncompatible
         onTriggered: {
             if (unitProbe.running) return
-            if (keyboard.lifecycleKind === "stopped" && root.unitKnownInstalled) return
+            if (root.unitProbeSettled && !root.serviceMissing && root.unitKnownInstalled)
+                return
             unitProbe.running = true
         }
     }
@@ -1370,6 +1397,7 @@ Item {
             if (keyboard.serviceConnected) {
                 root.serviceMissing = false
                 root.unitKnownInstalled = false
+                root.unitProbeSettled = true
             }
         }
     }
@@ -1620,7 +1648,7 @@ Item {
                     }
                     visible: hintState.text !== ""
                     text: hintState.text
-                    color: hintState.accent ? tokens.accent : tokens.muted
+                    color: hintState.accent ? tokens.safeAccentOnPanel : tokens.muted
                     font.family: tokens.fontFamily
                     font.pixelSize: tokens.fontBodySmall
                     elide: Text.ElideRight
@@ -1751,26 +1779,31 @@ Item {
                     border.width: tokens.normalBorderWidth
                     z: 2
 
-                    // Drawn monochrome gear: never falls back to a colour emoji
-                    // glyph and follows the active theme ink cleanly.
+                    // Drawn hollow monochrome gear: ring + 8 outer teeth leave
+                    // a genuinely transparent center hole on every opaque,
+                    // translucent, hover or press chip fill.
                     Item {
                         id: gearGlyph
                         anchors { centerIn: parent }
                         width: tokens.space(14)
                         height: tokens.space(14)
                         readonly property color ink: gearArea.pressed
-                            ? tokens.background
+                            ? tokens.lockedInk
                             : settingsLayerHost.popoverVisible || gearArea.containsMouse
-                                ? tokens.accent : tokens.foreground
+                                ? tokens.safeAccentOnPanel : tokens.foreground
                         Repeater {
-                            model: [0, 45, 90, 135]
-                            Rectangle {
-                                anchors { centerIn: parent }
-                                width: Math.max(2, Math.round(gearGlyph.width * 0.18))
-                                height: gearGlyph.height
-                                radius: width / 2
+                            model: [0, 45, 90, 135, 180, 225, 270, 315]
+                            Item {
+                                anchors.fill: parent
                                 rotation: modelData
-                                color: gearGlyph.ink
+                                Rectangle {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: 0
+                                    width: Math.max(2, Math.round(gearGlyph.width * 0.18))
+                                    height: Math.max(2, Math.round(gearGlyph.height * 0.22))
+                                    radius: Math.max(1, width / 2)
+                                    color: gearGlyph.ink
+                                }
                             }
                         }
                         Rectangle {
@@ -1778,20 +1811,9 @@ Item {
                             width: Math.round(gearGlyph.width * 0.72)
                             height: width
                             radius: width / 2
-                            color: gearGlyph.ink
-                        }
-                        Rectangle {
-                            anchors { centerIn: parent }
-                            width: Math.max(3, Math.round(gearGlyph.width * 0.34))
-                            height: width
-                            radius: width / 2
-                            // Opaque composited chip surface so the gear's axle
-                            // cutout stays visible at rest and hover (translucent
-                            // settingsGear.color over solid ink composites away).
-                            color: gearArea.pressed ? tokens.accent
-                                : tokens.tintTowardForeground(tokens.panelBackground,
-                                    settingsLayerHost.popoverVisible || gearArea.containsMouse
-                                        ? tokens.hoverFillAlpha : tokens.normalFillAlpha)
+                            color: "#00000000"
+                            border.color: gearGlyph.ink
+                            border.width: Math.max(2, Math.round(gearGlyph.width * 0.20))
                         }
                     }
 
@@ -1831,7 +1853,9 @@ Item {
                     // leave a phantom gap and elide the hint that much
                     // sooner on a one-layout seat.
                     width: shape === "hidden"
-                        ? 0 : langName.implicitWidth + keyboard.cellGap * 3
+                        ? 0
+                        : Math.min(langName.implicitWidth + keyboard.cellGap * 3,
+                            Math.max(tokens.space(96), Math.round(dragBar.width * 0.28)))
                     height: tokens.space(30)
                     radius: tokens.cornerRadius
                     // Reads as disabled while the panel has no safe device to
@@ -1850,6 +1874,8 @@ Item {
                     Text {
                         id: langName
                         anchors { centerIn: parent }
+                        width: Math.min(implicitWidth, Math.max(0, parent.width - keyboard.cellGap * 2))
+                        elide: Text.ElideRight
                         text: langCtl.shape === "menu"
                             ? keyboard.activeLayoutName + " \u25be"
                             : keyboard.activeLayoutName
@@ -2135,6 +2161,7 @@ Item {
                 // Whether the helper's user unit exists at all: the
                 // panel's unit probe answers it, the lifecycle kind reads it.
                 serviceMissing: root.serviceMissing
+                unitProbing: !root.unitProbeSettled
                 // Dwell-to-type: the caps' rest-to-type
                 // behaviour and its delay, resolved override over default
                 // above and handed down as one voice — the keyboard owns
@@ -2270,7 +2297,12 @@ Item {
                     bottom: dragBar.bottom
                     bottomMargin: keyboard.cellGap
                 }
+                // Yield the centre header to error/recovery notices whenever
+                // paste itself is disabled (e.g. helper stopped), so messages
+                // like "oskar.service не запущено" never truncate behind a
+                // greyed-out Paste chip.
                 visible: root.clipboardKind !== "empty"
+                    && (root.pasteEnabled || !hintText.visible)
                 // The rest label: kind and size, never content.
                 readonly property var restLabel: ClipboardPaste.chipLabel(root.chip)
                 // Cap the centred paste chip to the symmetric room between the
@@ -2606,6 +2638,7 @@ Item {
             id: settingsLayerHost
             anchors.fill: parent
             z: 0
+            topInset: chromeTokens.barHeight
             settings: settingsFacade
             surfaces: settingsSurfaces
             tokens: tokens
@@ -2633,6 +2666,8 @@ Item {
         EmojiPage {
             id: emojiPage
             tokens: tokens
+            surfaces: settingsSurfaces
+            wlClipboardMissing: clipboardHost.wlClipboardMissing
             pageSize: root.emojiPageSize
             usageRecords: root.emojiUsage
             skinTone: root.emojiSkinTone
@@ -2644,15 +2679,10 @@ Item {
             // Placement is the panel's (applyEmojiPosition) — x/y are
             // written, never bound, because a strip drag would destroy
             // any binding (the card's own lesson). The drag's clamp is
-            // the LAYER, not the leftover: free placement may cover the
-            // keyboard band.
+            // the LAYER below the top bar, not the leftover: free placement
+            // may cover the keyboard band.
             dragEnabled: root.emojiDrag
-            // x/y included: the placement
-            // module's validBox refuses a bounds without them, and the
-            // MouseArea clamp reads only w/h — both consumers fed from
-            // the one shape.
-            dragBounds: ({ x: 0, y: 0,
-                w: settingsLayer.width, h: settingsLayer.height })
+            dragBounds: settingsLayerHost.overlayBox
             onDragSettled: root.rememberEmojiPosition()
             onWidthChanged: root.applyEmojiPosition()
             onHeightChanged: root.applyEmojiPosition()
@@ -2663,6 +2693,7 @@ Item {
                 settingsSurfaces.armEmojiSearch()
                 keyboard.setMainPage()
             }
+            onSearchDisarmRequested: settingsSurfaces.disarmEmojiSearch(false)
             // The page's presses join the input-profile
             // observation, the caps' and the header chips' own rule.
             onPointerSourceObserved: function (source) {

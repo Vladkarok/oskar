@@ -27,10 +27,12 @@ Rectangle {
     // The panel's live Theme facade — every colour, font and spacing here
     // comes from it and from nowhere else.
     property var tokens
+    property SettingsSurfaces surfaces: null
     property string pageSize: "medium"
     property var usageRecords: []
     property string skinTone: ""
     property bool tonePickerOpen: false
+    property bool wlClipboardMissing: false
 
     // Overlay size the page may occupy. Placement (leftover centre) is
     // applied by the panel as x/y; this only feeds the clamp below.
@@ -101,12 +103,12 @@ Rectangle {
     // rule). A blank string is no query: the group slice shows, and search
     // is not asked (its empty answer is for found-nothing, not not-searching).
     property string query: ""
-    // Whether the keys feed the search. Armed when the page opens and
-    // whenever the search field is clicked — a click always arms it, since
-    // a click on the field means "type here"; disarmed when another client
-    // takes the pointer's focus (the panel watches Hyprland), after a
-    // delivered pick, and by Escape — the Esc cap's or a physical one.
-    property bool searchArmed: true
+    // Whether the keys feed the search. Disarmed when the page opens so
+    // opening the emoji drawer never steals keyboard focus from the active
+    // client (decisions §52). Armed when the user clicks the search field;
+    // disarmed when another client takes focus, on background click, after a
+    // delivered pick, or by Escape.
+    property bool searchArmed: false
     // The active xkb layout code, wired from the panel: the placeholder
     // word speaks the language the owner is typing in (Пошук/Поиск/
     // Search — UiStrings.tr("emoji.searchPlaceholder", emojiRoot.uiLang)).
@@ -149,61 +151,72 @@ Rectangle {
     signal skinToneChosen(string tone)
     signal dismissed()
     signal searchArmRequested()
-    // One routed PHYSICAL key event, in the same action
-    // vocabulary Keyboard.searchInput speaks ("char" with event.text,
-    // "backspace", "escape"). The panel applies it with the very rule the
-    // caps' input uses, so Escape's disarm has one definition.
+    signal searchDisarmRequested()
+    // One routed PHYSICAL key event (Escape from the TextInput), in the same
+    // action vocabulary Keyboard.searchInput speaks.
     signal physicalSearchInput(string action, string text)
     // The page's presses report their pointer source to the
     // panel's input-profile observation — a touch on the emoji page teaches
     // auto exactly a touch on the caps does.
     signal pointerSourceObserved(var source)
 
-    // One intercepted keyboard cap, applied to the standing query. The
-    // keyboard names the action ("char" with the character it drew,
-    // "backspace", "space"); the pure rule is EmojiGrid's.
-    function applySearchKey(action, text) {
-        emojiRoot.query = EmojiGrid.nextQuery(emojiRoot.query, action, text)
+    // Keep searchInput in lockstep when query is changed externally (e.g.
+    // cleared on close, Escape, or after a pick).
+    onQueryChanged: {
+        if (searchInput.text !== emojiRoot.query) {
+            searchInput.text = emojiRoot.query
+            searchInput.cursorPosition = searchInput.text.length
+        }
     }
 
-    // The paste chip's panel-local target while the page is open: the
-    // search is the active input — every key types into it — so a paste
-    // appends what the clipboard served, collapsed and bounded by the pure
-    // rule (EmojiGrid.searchPasteText): the query is typed text, not
-    // whatever bytes the clipboard holds.
+    function applyQueryEdit(action, text) {
+        var useCaret = searchInput.enabled && searchInput.text === emojiRoot.query
+        var selStart = useCaret ? searchInput.selectionStart : emojiRoot.query.length
+        var selEnd = useCaret ? searchInput.selectionEnd : emojiRoot.query.length
+        var step = EmojiGrid.editQueryAt(emojiRoot.query, selStart, selEnd, action, text, 64)
+        emojiRoot.query = step.text
+        if (searchInput.text !== step.text) searchInput.text = step.text
+        searchInput.cursorPosition = step.cursor
+    }
+
+    // One intercepted keyboard cap, applied to the standing query at the
+    // TextInput's current cursor/selection.
+    function applySearchKey(action, text) {
+        emojiRoot.applyQueryEdit(action, text)
+    }
+
+    // The paste chip's panel-local target while the search field is armed:
+    // inserts collapsed, bounded text at the cursor via the pure rule.
     function pasteIntoSearch(text) {
         var inserted = EmojiGrid.searchPasteText(text, 64)
         if (inserted === "") return
-        emojiRoot.query = EmojiGrid.nextQuery(emojiRoot.query, "char", inserted)
+        emojiRoot.applyQueryEdit("char", inserted)
     }
 
     onVisibleChanged: {
         if (visible) {
-            forceActiveFocus()
             emojiRoot.query = ""
+            searchInput.text = ""
+            searchInput.focus = false
             emojiRoot.tonePickerOpen = false
             emojiRoot.activeGroup = emojiRoot.usageRecords.length > 0
                 ? "__usage__" : EmojiGrid.allGroups()[0]
             emojiRoot.usageSnapshotRecords = EmojiGrid.usageViewOnOpen(
                 emojiRoot.usageRecords)
             Qt.callLater(grid.positionViewAtBeginning)
-            // The page opens armed, so the key scope takes the
-            // scene's focus at open — the last assignment wins, and it
-            // must be the scope, not this Rectangle.
-            searchKeyScope.forceActiveFocus()
+        } else {
+            searchInput.focus = false
         }
     }
 
-    // The scope holds the scene's focus exactly while the
-    // search is armed. Re-arm (a field click) re-focuses it; every disarm
-    // — the focus watcher, a delivered pick, the Esc caps, physical
-    // Escape — hands it back, and the panel's keyboardFocus binding drops
-    // the surface to None in the same breath.
+    // The TextInput holds scene focus only while the search is armed and the
+    // runtime Qt >= 6.12.1 guard permits writable text inputs (decisions §120).
     onSearchArmedChanged: {
-        if (searchArmed)
-            searchKeyScope.forceActiveFocus()
-        else
-            searchKeyScope.focus = false
+        if (searchArmed) {
+            if (searchInput.enabled) searchInput.forceActiveFocus()
+        } else {
+            searchInput.focus = false
+        }
     }
 
     // Re-entry into the usage category
@@ -216,45 +229,7 @@ Rectangle {
             emojiRoot.usageSnapshotRecords)
     }
 
-    // Escape's two meanings both live: while the surface
-    // holds keyboard focus and the search is armed, the key scope routes
-    // Escape to the panel — clear + disarm + release, the same rule the
-    // Esc cap runs; disarmed, it dismisses the page, as the Esc cap's
-    // second press does. With no item focused (disarmed, surface already
-    // released) nothing here fires at all.
     Keys.onEscapePressed: emojiRoot.dismissed()
-
-    // The focusable target physical typing lands on while the search is
-    // armed. Nothing visual, nothing clickable: the drawn
-    // field above stays the single visual truth, and no TextInput exists
-    // to grab or pre-edit. The routing itself is EmojiGrid.searchKeyAction
-    // — this handler only gates on the arm and passes the named action
-    // and the event's text through. Disarmed, nothing routes: the surface
-    // may hold compositor focus for a few commits before the panel's
-    // None binding lands, and keystrokes in that transient window are
-    // EATEN here, not forwarded — the compositor has no other focused
-    // surface to hand them to yet. Transient and bounded by the disarm
-    // round trip; the settled state is what the VM leg asserts.
-    FocusScope {
-        id: searchKeyScope
-        width: 0
-        height: 0
-
-        Keys.onPressed: function (event) {
-            var action = EmojiGrid.searchKeyAction(event)
-            if (action === "") return
-            event.accepted = true
-            if (action === "escape") {
-                if (emojiRoot.searchArmed)
-                    emojiRoot.physicalSearchInput("escape", "")
-                else
-                    emojiRoot.dismissed()
-                return
-            }
-            if (!emojiRoot.searchArmed) return
-            emojiRoot.physicalSearchInput(action, event.text)
-        }
-    }
 
     // ---- geometry ----
     //
@@ -304,20 +279,25 @@ Rectangle {
     // The card's own panel-radius token — an override on panelRadius is
     // honoured here exactly as on the keyboard and the popover.
     radius: tokens.panelRadius
-    // One step distinct from the card beneath.
-    color: tokens.tintTowardForeground(tokens.panelBackground, tokens.hoverFillAlpha)
-    border.color: Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
-    border.width: tokens.normalBorderWidth
+    // One step distinct from the card beneath, with a contrast-floored border
+    // so the card stays crisp even against white windows on light themes.
+    color: tokens.cardSurfaceColor
+    border.color: tokens.cardBorderColor
+    border.width: Math.max(1, tokens.normalBorderWidth)
     clip: true
 
     // The page's own background accepts clicks: cells, tabs and gaps are
     // INSIDE the page, so a press on them is never an outside click — the
     // dismiss area under this surface only sees presses that actually left
-    // the page (the popover's own rule).
+    // the page (the popover's own rule). Clicking empty card space also
+    // disarms search so focus returns to the app cleanly.
     MouseArea {
         anchors.fill: parent
         hoverEnabled: false
-        onClicked: emojiRoot.tonePickerOpen = false
+        onClicked: {
+            emojiRoot.tonePickerOpen = false
+            if (emojiRoot.searchArmed) emojiRoot.searchDisarmRequested()
+        }
     }
 
     Column {
@@ -361,12 +341,14 @@ Rectangle {
                 cursorShape: Qt.SizeAllCursor
                 drag.target: emojiRoot
                 drag.axis: Drag.XAndYAxis
-                drag.minimumX: 0
+                drag.minimumX: emojiRoot.dragBounds ? emojiRoot.dragBounds.x : 0
                 drag.maximumX: emojiRoot.dragBounds
-                    ? Math.max(0, emojiRoot.dragBounds.w - emojiRoot.width) : 0
-                drag.minimumY: 0
+                    ? Math.max(emojiRoot.dragBounds.x,
+                        emojiRoot.dragBounds.x + emojiRoot.dragBounds.w - emojiRoot.width) : 0
+                drag.minimumY: emojiRoot.dragBounds ? emojiRoot.dragBounds.y : 0
                 drag.maximumY: emojiRoot.dragBounds
-                    ? Math.max(0, emojiRoot.dragBounds.h - emojiRoot.height) : 0
+                    ? Math.max(emojiRoot.dragBounds.y,
+                        emojiRoot.dragBounds.y + emojiRoot.dragBounds.h - emojiRoot.height) : 0
                 onPressed: function (mouse) {
                     emojiRoot.pointerSourceObserved(mouse.source)
                 }
@@ -412,7 +394,7 @@ Rectangle {
                     : tokens.normalBorderWidth
 
                 Text {
-                    id: searchLabel
+                    id: searchPlaceholder
                     anchors {
                         left: parent.left
                         leftMargin: tokens.space(10)
@@ -420,54 +402,105 @@ Rectangle {
                         rightMargin: tokens.space(6)
                         verticalCenter: parent.verticalCenter
                     }
-                    // Keep the placeholder visible while empty and armed so the
-                    // search destination is unmistakable; when disarmed (typing
-                    // goes to the focused app), say "Click to search emoji".
-                    text: emojiRoot.query !== "" ? emojiRoot.query
-                        : (emojiRoot.searchArmed
-                            ? UiStrings.tr("emoji.searchPlaceholder", emojiRoot.uiLang)
-                            : UiStrings.tr("emoji.clickToSearch", emojiRoot.uiLang))
+                    visible: emojiRoot.query === ""
+                    text: emojiRoot.searchArmed
+                        ? UiStrings.tr("emoji.searchPlaceholder", emojiRoot.uiLang)
+                        : UiStrings.tr("emoji.clickToSearch", emojiRoot.uiLang)
                     textFormat: Text.PlainText
-                    color: emojiRoot.query !== "" ? tokens.foreground : tokens.muted
+                    color: tokens.cardHintColor
                     font.family: tokens.fontFamily
                     font.pixelSize: tokens.fontBody
                     elide: Text.ElideRight
                 }
 
-                // The caret: at the query's end when text is present, or right
-                // before the placeholder when empty and armed.
-                Rectangle {
-                    visible: emojiRoot.searchArmed
-                    width: 2
-                    radius: 1
-                    color: tokens.accent
-                    x: emojiRoot.query !== ""
-                        ? Math.min(searchLabel.x + searchLabel.implicitWidth
-                            + tokens.space(2), clearChip.x - tokens.space(6))
-                        : Math.max(tokens.space(6), searchLabel.x - tokens.space(3))
+                // Real Qt TextInput (decisions §52, §119, §120): enables
+                // native caret editing, selection, dead keys and IME when
+                // explicitly clicked, while keeping bounded clipboard paste
+                // and the runtime Qt >= 6.12.1 readOnly guard.
+                TextInput {
+                    id: searchInput
+                    readOnly: !(surfaces && surfaces.qtClipboardSafe)
+                    enabled: !!(surfaces && surfaces.qtClipboardSafe)
                     anchors {
-                        top: parent.top; topMargin: tokens.space(7)
-                        bottom: parent.bottom; bottomMargin: tokens.space(7)
+                        left: parent.left
+                        leftMargin: tokens.space(10)
+                        right: clearChip.left
+                        rightMargin: tokens.space(6)
+                        top: parent.top
+                        bottom: parent.bottom
                     }
+                    z: 1
+                    verticalAlignment: TextInput.AlignVCenter
+                    maximumLength: 64
+                    color: tokens.foreground
+                    selectionColor: tokens.accent
+                    selectedTextColor: tokens.lockedInk
+                    font.family: tokens.fontFamily
+                    font.pixelSize: tokens.fontBody
+                    clip: true
+                    selectByMouse: true
+                    persistentSelection: true
+                    Accessible.role: Accessible.EditableText
+                    Accessible.name: emojiRoot.searchArmed
+                        ? "Search field — typing goes here"
+                        : "Search field — click to type here"
+                    onTextEdited: emojiRoot.query = text
+                    onActiveFocusChanged: {
+                        if (activeFocus && !emojiRoot.searchArmed) {
+                            emojiRoot.searchArmRequested()
+                            console.log("[oskar] emoji search armed by field focus")
+                        }
+                    }
+                    Keys.onPressed: function (event) {
+                        if (event.matches(StandardKey.Paste)) {
+                            event.accepted = true
+                            if (surfaces) surfaces.pasteCurrentContent()
+                            return
+                        }
+                        if (event.key === Qt.Key_Escape) {
+                            event.accepted = true
+                            emojiRoot.physicalSearchInput("escape", "")
+                            return
+                        }
+                    }
+                    // Swallow middle-click primary selection paste (decisions §119).
+                    MouseArea { anchors.fill: parent; acceptedButtons: Qt.MiddleButton }
                 }
 
+                // First click while disarmed (or on Qt < 6.12.1 where TextInput
+                // stays readOnly/disabled) arms search and forwards the press
+                // straight into searchInput so cursor placement lands in one click.
                 MouseArea {
-                    anchors.fill: parent
+                    id: searchArmOverlay
+                    anchors {
+                        left: parent.left
+                        right: clearChip.left
+                        top: parent.top
+                        bottom: parent.bottom
+                    }
+                    z: 2
+                    enabled: !emojiRoot.searchArmed || !searchInput.enabled
                     cursorShape: Qt.IBeamCursor
                     Accessible.role: Accessible.Button
                     Accessible.name: emojiRoot.searchArmed
                         ? "Search field — typing goes here"
                         : "Search field — click to type here"
-                    onClicked: function (mouse) {
+                    onPressed: function (mouse) {
                         emojiRoot.pointerSourceObserved(mouse.source)
-                        if (emojiRoot.searchArmed) return
-                        emojiRoot.searchArmRequested()
-                        console.log("[oskar] emoji search armed by field click")
+                        if (!emojiRoot.searchArmed) {
+                            emojiRoot.searchArmRequested()
+                            console.log("[oskar] emoji search armed by field click")
+                        }
+                        if (searchInput.enabled) {
+                            searchInput.forceActiveFocus()
+                            mouse.accepted = false
+                        }
                     }
                 }
 
                 Rectangle {
                     id: clearChip
+                    z: 3
                     anchors {
                         right: parent.right
                         rightMargin: tokens.space(4)
@@ -842,14 +875,17 @@ Rectangle {
         }
 
         // Standing, not a refusal: every pick goes through the clipboard
-        // and leaves the emoji there, so the page says so where it is used.
+        // and leaves the emoji there, so the page says so where it is used;
+        // if wl-clipboard is missing, name the package directly.
         Text {
             width: parent.width
             height: emojiRoot.noteHeight
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
-            text: UiStrings.tr("emoji.clipboardNote", emojiRoot.uiLang)
-            color: tokens.muted
+            text: emojiRoot.wlClipboardMissing
+                ? UiStrings.tr("emoji.wlClipboardMissing", emojiRoot.uiLang)
+                : UiStrings.tr("emoji.clipboardNote", emojiRoot.uiLang)
+            color: emojiRoot.wlClipboardMissing ? tokens.urgent : tokens.cardHintColor
             font.family: tokens.fontFamily
             font.pixelSize: tokens.fontBodySmall
         }

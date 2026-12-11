@@ -959,6 +959,118 @@ function mixRgb(base, target, amount) {
     }
 }
 
+// WCAG 2.1 relative luminance and contrast ratio over 0..1 sRGB channels.
+function linearChannel(v) {
+    var c = Number(v)
+    if (!isFinite(c) || c <= 0) return 0
+    if (c >= 1) return 1
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+}
+
+function relativeLuminance(color) {
+    var ch = colorChannels(color)
+    if (!ch) return 0
+    return 0.2126 * linearChannel(ch.r)
+        + 0.7152 * linearChannel(ch.g)
+        + 0.0722 * linearChannel(ch.b)
+}
+
+function contrastRatio(a, b) {
+    var l1 = relativeLuminance(a)
+    var l2 = relativeLuminance(b)
+    var hi = Math.max(l1, l2)
+    var lo = Math.min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+}
+
+// Overlay card tint (Settings, Emoji, Colour Editor): bounded so an extreme
+// theme hoverFillAlpha (e.g. 1.0) can never wash a card onto its own text ink.
+function cardTintMix(themeHoverAlpha) {
+    var a = Number(themeHoverAlpha)
+    if (!isFinite(a) || a < 0) a = 0.08
+    if (a < 0.04) a = 0.04
+    if (a > 0.14) a = 0.14
+    return a
+}
+
+// Interactive border alpha floor so cards and keys keep a visible outline on
+// both light and dark themes.
+function edgeAlpha(themePressedAlpha) {
+    var a = Number(themePressedAlpha)
+    if (!isFinite(a) || a < 0) a = 0.26
+    if (a < 0.24) a = 0.24
+    if (a > 0.45) a = 0.45
+    return a
+}
+
+// Secondary / hint ink stepped from `baseMix` toward `foreground` until it
+// meets `minRatio` contrast against `surface` (or reaches full `foreground`).
+function readableInkOn(surface, foreground, baseMix, minRatio) {
+    var surf = colorChannels(surface) || { r: 0, g: 0, b: 0, a: 1 }
+    var fg = colorChannels(foreground) || { r: 1, g: 1, b: 1, a: 1 }
+    var target = isFinite(minRatio) && minRatio > 1 ? minRatio : 4.5
+    var start = isFinite(baseMix) ? Math.max(0, Math.min(1, baseMix)) : 0.65
+    var candidate = mixRgb(surf, fg, start)
+    if (contrastRatio(candidate, surf) >= target) return candidate
+    if (contrastRatio(fg, surf) <= contrastRatio(candidate, surf)) return candidate
+    var lo = start
+    var hi = 1.0
+    for (var i = 0; i < 10; i++) {
+        var mid = (lo + hi) / 2
+        if (contrastRatio(mixRgb(surf, fg, mid), surf) >= target) hi = mid
+        else lo = mid
+    }
+    return mixRgb(surf, fg, hi)
+}
+
+// Pick the highest-contrast text colour on a solid fill (locked/active keys,
+// selected text): prefers `preferred`, falls back to `fallback`, then pure
+// black or white if both theme endpoints sit too close to `fill`.
+function inkOnFill(fill, preferred, fallback) {
+    var bg = colorChannels(fill) || { r: 0, g: 0, b: 0, a: 1 }
+    var p = colorChannels(preferred)
+    var f = colorChannels(fallback)
+    var best = p || f || { r: 1, g: 1, b: 1, a: 1 }
+    var bestC = contrastRatio(best, bg)
+    if (f) {
+        var fc = contrastRatio(f, bg)
+        if (fc > bestC) { best = f; bestC = fc }
+    }
+    if (bestC < 4.5) {
+        var dark = { r: 0.06, g: 0.06, b: 0.06, a: 1 }
+        var light = { r: 0.98, g: 0.98, b: 0.98, a: 1 }
+        var dc = contrastRatio(dark, bg)
+        var lc = contrastRatio(light, bg)
+        if (dc > bestC && dc >= lc) { best = dark; bestC = dc }
+        else if (lc > bestC) { best = light; bestC = lc }
+    }
+    return { r: best.r, g: best.g, b: best.b, a: 1 }
+}
+
+// Accent ink on `surface`: stays `accent` when distinguishable, otherwise falls
+// back to `foreground` so high-contrast themes where accent matches the panel
+// never hide landmark edges or status hints.
+function accentInkOn(surface, accent, foreground) {
+    var surf = colorChannels(surface) || { r: 0, g: 0, b: 0, a: 1 }
+    var acc = colorChannels(accent)
+    var fg = colorChannels(foreground) || { r: 1, g: 1, b: 1, a: 1 }
+    if (acc && contrastRatio(acc, surf) >= 2.2)
+        return { r: acc.r, g: acc.g, b: acc.b, a: 1 }
+    return { r: fg.r, g: fg.g, b: fg.b, a: 1 }
+}
+
+// Control-key fill recessed 65% from `keyFill` toward `panelBg`, with a
+// high-contrast floor so extreme B&W themes keep a visible control boundary
+// rather than collapsing onto the panel background.
+function controlKeyStep(keyFill, panelBg, foreground) {
+    var panel = colorChannels(panelBg) || { r: 0, g: 0, b: 0, a: 1 }
+    var base = mixRgb(keyFill, panel, 0.65)
+    if (contrastRatio(base, panel) >= 1.12) return base
+    var fg = colorChannels(foreground) || { r: 1, g: 1, b: 1, a: 1 }
+    var lifted = mixRgb(panel, fg, 0.08)
+    return contrastRatio(lifted, panel) > contrastRatio(base, panel) ? lifted : base
+}
+
 // A settings stepper's click: the value one `step` in `direction` (+1 or
 // -1), clamped into [minimum, maximum], or null when no move that way is
 // possible. A hand-edited value outside the range or off the step grid

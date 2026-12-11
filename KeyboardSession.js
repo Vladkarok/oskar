@@ -230,6 +230,11 @@ function lifecycleKind(flags) {
     // this is its own state with its own hint (the install command).
     if (!flags.inputReady && !flags.serviceConnected && flags.serviceMissing)
         return "missing"
+    // Before the first unit probe answers on a disconnected start, stay in
+    // "starting" so HintLine's hold window suppresses a brief "not running"
+    // flash before "not installed" lands.
+    if (!flags.inputReady && !flags.serviceConnected && flags.unitProbing === true)
+        return "starting"
     if (!flags.inputReady && !flags.serviceConnected) return "stopped"
     // `keycapsFailed` reported a compile nothing drew from, so a failure
     // there raised "keymap unavailable" over caps that were entirely the

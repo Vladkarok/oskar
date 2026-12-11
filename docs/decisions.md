@@ -220,10 +220,14 @@ lasting rules are §107.
 - **§51 Hold for levels 3–4.** Holding a character cap ~320 ms offers its
   keymap levels 3–4. Such caps type on release, so a hold types nothing;
   levels 5–8 stay on `&123`.
-- **§52 The emoji search borrows the keyboard.** The settings overlay takes
-  focus with a 75 ms Exclusive prime, then OnDemand, so a click on any app
-  takes the keys back. Every disarm drops one flag, and a pick disarms
-  before it delivers.
+- **§52 The emoji search borrows the keyboard only on click.** Opening the
+  emoji drawer leaves `searchArmed` false and `WlrKeyboardFocus.None`, so
+  picking a recent/common emoji never steals compositor focus from the active
+  app. Clicking the real `TextInput` arms search (75 ms Exclusive prime, then
+  OnDemand) with §119 bounded paste and §120 runtime `readOnly` guards, giving
+  native caret editing, dead keys, and IME alongside cursor-aware on-screen
+  key insertion; every disarm drops one flag and parks Qt focus, and a pick
+  disarms before it delivers.
 - **§53 Settle guard.** For 10 s after a new helper connection, an
   uncommanded group flip is held until it stays for 1 s; the user's click is
   never held (`SettleGuard.js`; amended by §115).
@@ -433,6 +437,20 @@ lasting rules are §107.
   `HoldMenu` to an elevated horizontal strip with press-slide-release, ranks
   exact emoji names first, and adds a sticky Settings header with `×` and
   section jumps.
+
+- **§125 Light/high-contrast floors, top-bar inset, and degraded-UX clarity.**
+  Pure WCAG helpers in `Config.js` (`readableInkOn`, `cardTintMix`, `edgeAlpha`,
+  `inkOnFill`, `accentInkOn`, `controlKeyStep`) keep secondary legends, overlay
+  hints, borders, locked keys, and control-key boundaries legible on light and
+  extreme themes; `SettingsFacade.editorSeedColor` preserves translucent alpha
+  when opening the colour editor; `gearGlyph` uses a hollow ring + outer teeth
+  so its axle is genuinely transparent; `SettingsLayer` reserves Omarchy's top
+  bar (`barHeight`) via `SettingsPlacement.overlayBand` so tall overlays never
+  overlap the bar; disabled `pasteButton` yields header width to active error
+  notices; `unitProbeSettled` prevents the first-run `"not running"`→`"not
+  installed"` flash; malformed `config.json`/`state.json` warnings sit at the
+  top of Settings; missing `wl-clipboard`, `ffmpeg`, `qt6-multimedia`, and old
+  Qt (`< 6.12.1`) report their exact cause.
 
 ## Dead ends — do not retry
 

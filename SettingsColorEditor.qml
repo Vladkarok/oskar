@@ -205,9 +205,9 @@ Rectangle {
     height: maxEditorHeight > 0 ? Math.min(implicitHeight, maxEditorHeight)
         : implicitHeight
     radius: tokens.panelRadius
-    color: tokens.tintTowardForeground(tokens.panelBackground, tokens.hoverFillAlpha)
-    border.color: Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
-    border.width: tokens.normalBorderWidth
+    color: tokens.cardSurfaceColor
+    border.color: tokens.cardBorderColor
+    border.width: Math.max(1, tokens.normalBorderWidth)
     clip: true
 
     MouseArea {

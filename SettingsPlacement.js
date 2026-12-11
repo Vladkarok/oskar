@@ -20,7 +20,7 @@ function overlayBand(mode, overlay, card) {
         return { x: 0, y: 0, w: 0, h: 0 }
     var w = card.w, h = card.h
     if (mode === "docked")
-        return { x: isFinite(card.x) ? card.x : 0, y: overlay.h - h, w: w, h: h }
+        return { x: isFinite(card.x) ? card.x : 0, y: overlay.y + overlay.h - h, w: w, h: h }
     return {
         x: isFinite(card.x) ? card.x : 0,
         y: isFinite(card.y) ? card.y : 0,

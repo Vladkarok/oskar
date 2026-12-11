@@ -175,6 +175,14 @@ QtObject {
                 serviceIncompatible: false, capsFactsFailed: false,
                 serviceMissing: false
             }), "stopped")
+            // While the initial unit probe is still in flight on a disconnected
+            // start, hold in "starting" so HintLine's hold window prevents a
+            // brief "not running" flash before "not installed" lands.
+            T.equal(Session.lifecycleKind({
+                inputReady: false, serviceConnected: false,
+                serviceIncompatible: false, capsFactsFailed: false,
+                serviceMissing: false, unitProbing: true
+            }), "starting")
             // A connected helper answers for itself, whatever a stale probe
             // said; an incompatible one still needs updating first.
             T.equal(Session.lifecycleKind({

@@ -46,10 +46,17 @@ Item {
     // a sibling of this component inside the settings window.
     property var emojiPage: null
 
+    // Reserve the Omarchy top bar's height so Settings / Emoji overlays never
+    // overlap the bar (leaving bar clicks outside the dismiss mask too).
+    property real topInset: 0
+
     readonly property bool overlayOpen: root.surfaces.overlayOpen
     readonly property bool emojiPageSolo: root.surfaces.emojiPageSolo
     readonly property var overlayBox: ({
-        x: 0, y: 0, w: root.width, h: root.height
+        x: 0,
+        y: Math.max(0, root.topInset),
+        w: root.width,
+        h: Math.max(0, root.height - Math.max(0, root.topInset))
     })
     readonly property var bandBox: SettingsPlacement.overlayBand(
         root.settings.mode, overlayBox,

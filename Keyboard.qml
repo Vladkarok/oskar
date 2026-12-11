@@ -226,25 +226,24 @@ Item {
     readonly property color landmarkKeyBg: root.theme.landmarkKeyFill
     readonly property color landmarkHoverFill: root.theme.landmarkKeyHoverFill
     readonly property color landmarkPressFill: root.theme.landmarkKeyActiveFill
-    readonly property color capEdge: Util.alpha(root.theme.foreground, root.theme.pressedFillAlpha)
-    readonly property color landmarkEdge: Util.alpha(root.theme.accent, 0.5)
-    readonly property color accentColor: Util.alpha(root.theme.accent, root.theme.pressedFillAlpha)
+    readonly property color capEdge: root.theme.cardBorderColor
+    readonly property color landmarkEdge: Util.alpha(root.theme.safeAccentOnPanel, 0.55)
+    readonly property color accentColor: Util.alpha(root.theme.safeAccentOnPanel, root.theme.pressedFillAlpha)
     // The three modifier states, told apart by fill weight rather than by two
     // shades of one colour: idle is the ordinary key, latched is
     // an accent tint under a thick accent outline, locked is solid accent with
     // the label knocked out.
     readonly property color latchedFill: root.theme.selectedAccentFill
     readonly property color lockedFill: root.theme.accent
-    readonly property color lockedText: root.theme.background
+    readonly property color lockedText: root.theme.lockedInk
     // Glyph colour: the facade's resolved text token (override, else the
     // theme's foreground); the dim text is the facade's muted, which steps
     // a custom text colour toward the panel.
     readonly property color inkMain: root.theme.textColor
     readonly property color textDim: root.theme.muted
-    // Higher-contrast secondary legend ink for shifted glyphs and hold dots so
-    // available secondary symbols stay readable instead of looking disabled.
-    readonly property color textSecondary: root.theme.mixColor(
-        root.theme.panelBackground, root.theme.textColor, 0.65)
+    // Contrast-floored secondary legend ink for shifted glyphs and hold dots so
+    // available secondary symbols stay readable on both dark and light themes.
+    readonly property color textSecondary: root.theme.secondaryKeyInk
     readonly property color textHighlightColor: root.theme.textColor
     readonly property string glyphTypeface: root.theme.fontFamily
     readonly property int keyBorderWidth: root.theme.normalBorderWidth
@@ -1068,6 +1067,8 @@ Item {
     // stopped: the user unit is not installed at all (systemd LoadState
     // not-found).
     property bool serviceMissing: false
+    // True until the first unit probe has answered on a disconnected start.
+    property bool unitProbing: false
     // The header's helper/keymap kind. A
     // connected caps mismatch is unavailable, never the starting notice.
     readonly property string lifecycleKind: Session.lifecycleKind({
@@ -1075,6 +1076,7 @@ Item {
         serviceConnected: serviceConnected,
         serviceIncompatible: serviceIncompatible,
         serviceMissing: serviceMissing,
+        unitProbing: unitProbing,
         capsFactsFailed: capsFactsFailed
     })
     // The live socket object, aliased from the transport component: the

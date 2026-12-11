@@ -53,7 +53,7 @@ QtObject {
         // colour instead of `"transparent"` or the previous field's colour.
         for (var p = 0; p < actions.length; p++) {
             if (actions[p].op === "snapshotEditorColor" && surfaces.settings)
-                surfaces.customEditorOldColor = surfaces.settings.effectiveColor(actions[p].field)
+                surfaces.customEditorOldColor = surfaces.settings.editorSeedColor(actions[p].field)
         }
         surfaces.overlay = outcome.state
         for (var i = 0; i < actions.length; i++) {

@@ -663,6 +663,21 @@ QtObject {
             T.equal(results[0].name, "flag: Ukraine")
         })
 
+        T.test("editQueryAt handles mid-string insert, selection replace, backspace and maxLength cap", function () {
+            T.deepEqual(Page.editQueryAt("fire", 2, 2, "char", "X", 64),
+                { text: "fiXre", cursor: 3 })
+            T.deepEqual(Page.editQueryAt("hello world", 0, 5, "char", "hi", 64),
+                { text: "hi world", cursor: 2 })
+            T.deepEqual(Page.editQueryAt("hello", 2, 2, "backspace", "", 64),
+                { text: "hllo", cursor: 1 })
+            T.deepEqual(Page.editQueryAt("hello", 1, 4, "backspace", "", 64),
+                { text: "ho", cursor: 1 })
+            T.deepEqual(Page.editQueryAt("hello", 0, 0, "backspace", "", 64),
+                { text: "hello", cursor: 0 })
+            T.deepEqual(Page.editQueryAt("abcd", 4, 4, "char", "efgh", 6),
+                { text: "abcdef", cursor: 6 })
+        })
+
         Qt.exit(T.report("emoji page"))
     }
 }

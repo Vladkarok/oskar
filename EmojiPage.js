@@ -246,6 +246,43 @@ function nextQuery(query, action, text) {
     return q
 }
 
+// Cursor- and selection-aware query edit for on-screen caps and bounded pastes
+// into the search TextInput. Clamps indices to [0, q.length], deletes the
+// selection (or the preceding code unit on backspace), inserts at the caret,
+// and caps the resulting string to `maxLength` (default 64) when positive.
+function editQueryAt(query, selStart, selEnd, action, text, maxLength) {
+    var q = String(query === undefined || query === null ? "" : query)
+    var len = q.length
+    var s = isFinite(selStart) ? Math.max(0, Math.min(len, Math.floor(selStart))) : len
+    var e = isFinite(selEnd) ? Math.max(0, Math.min(len, Math.floor(selEnd))) : s
+    var lo = Math.min(s, e)
+    var hi = Math.max(s, e)
+    var limit = isFinite(maxLength) && maxLength > 0 ? Math.floor(maxLength) : 64
+
+    if (action === "backspace") {
+        if (lo !== hi) {
+            return { text: q.slice(0, lo) + q.slice(hi), cursor: lo }
+        }
+        if (lo === 0) return { text: q, cursor: 0 }
+        return { text: q.slice(0, lo - 1) + q.slice(lo), cursor: lo - 1 }
+    }
+
+    var insert = ""
+    if (action === "char")
+        insert = String(text === undefined || text === null ? "" : text)
+    else if (action === "space")
+        insert = " "
+    else
+        return { text: q, cursor: hi }
+
+    var remaining = Math.max(0, limit - (len - (hi - lo)))
+    if (insert.length > remaining) insert = insert.slice(0, remaining)
+    return {
+        text: q.slice(0, lo) + insert + q.slice(hi),
+        cursor: lo + insert.length
+    }
+}
+
 // One PHYSICAL key event, named with the action vocabulary nextQuery (and
 // Keyboard.searchInput) already speak — "char", "backspace", "escape" —
 // or "" when the key produces nothing. `event` is event-shaped (key: the

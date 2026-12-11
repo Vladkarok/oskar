@@ -233,30 +233,41 @@ QtObject {
             suite.reset({}, "")
         })
 
-        T.test("overlay coordination: mutual exclusion, solo emoji mask, Escape-twice, dismiss precedence, panel close", function () {
+        T.test("overlay coordination: mutual exclusion, solo emoji mask, click-to-arm search, Escape-twice, dismiss precedence, panel close", function () {
             suite.reset({})
-            // Opening emoji page gives solo non-modal mask and arms focus prime.
+            // Opening emoji page gives solo non-modal mask WITHOUT stealing focus (decisions §52).
             u.toggleEmoji()
             T.equal(u.emojiOpen, true)
-            T.equal(u.emojiSearchActive, true)
+            T.equal(u.emojiSearchActive, false)
             T.equal(u.overlayOpen, true)
             T.equal(u.emojiPageSolo, true)
+            T.equal(u.focusMode, "none")
+
+            // Clicking the search field arms search and starts the focus prime.
+            u.armEmojiSearch()
+            T.equal(u.emojiSearchActive, true)
             T.equal(u.focusMode, "exclusive")
             u.focusPrimeFired()
             T.equal(u.focusMode, "on-demand")
 
-            // First Escape disarms search & clears query (page stays open, focus None).
+            // First Escape disarms search, clears query & parks focus (page stays open, focus None).
             suite.events = []
             u.escapeEmoji()
             T.equal(u.emojiOpen, true)
             T.equal(u.emojiSearchActive, false)
             T.equal(u.focusMode, "none")
-            T.deepEqual(suite.events, ["emoji:clear", "prime:stop"])
+            T.deepEqual(suite.events, ["park:popover", "emoji:clear", "prime:stop"])
 
             // Second Escape closes the emoji page.
             u.escapeEmoji()
             T.equal(u.emojiOpen, false)
             T.equal(u.overlayOpen, false)
+
+            // Escape while disarmed closes the emoji page in one press.
+            u.toggleEmoji()
+            T.equal(u.emojiOpen, true)
+            u.escapeEmoji()
+            T.equal(u.emojiOpen, false)
 
             // Gear opens popover and closes emoji + language menu; toggling emoji closes popover + editor.
             u.toggleEmoji()
@@ -326,19 +337,25 @@ QtObject {
             T.equal(u.popoverOpen, true)
 
             // Opening emoji while editing a colour field clears hexEditing
-            // without emitting parkFocus — even when the hiding editor/popover
-            // visibility handlers subsequently call endHexEdit().
+            // and parks focus cleanly, leaving emoji search disarmed.
             u.openCustomEditor("keyBackground", "Key")
             u.beginHexEdit("keyBackground")
             suite.events = []
             u.toggleEmoji()
             u.endHexEdit()
             T.equal(u.emojiOpen, true)
-            T.equal(u.emojiSearchActive, true)
+            T.equal(u.emojiSearchActive, false)
             T.equal(u.hexEditing, false)
             T.equal(u.customEditorField, "")
-            T.equal(suite.events.indexOf("park:editor"), -1)
-            T.equal(suite.events.indexOf("park:popover"), -1)
+            T.equal(u.focusMode, "none")
+            T.equal(suite.events.indexOf("park:editor") >= 0, true)
+        })
+
+        T.test("custom editor seed preserves translucent override alpha", function () {
+            suite.reset({ followTheme: false, keyBackground: "#80204060" })
+            f.keyBackground = "#283848"
+            u.openCustomEditor("keyBackground", "Key")
+            T.equal(Config.toHex(u.customEditorOldColor).toLowerCase(), "#80204060")
         })
 
         Qt.exit(T.report("settings-facade"))

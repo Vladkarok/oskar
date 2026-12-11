@@ -87,6 +87,16 @@ var STRINGS = {
         ru: "Команда диктовки не сработала",
         uk: "Команда диктування не спрацювала"
     },
+    "hint.retryFailed": {
+        en: "Could not start oskar.service",
+        ru: "Не удалось запустить oskar.service",
+        uk: "Не вдалося запустити oskar.service"
+    },
+    "hint.wlClipboardMissing": {
+        en: "Install wl-clipboard to copy or insert emoji",
+        ru: "Установите wl-clipboard для вставки эмодзи",
+        uk: "Встановіть wl-clipboard для вставки емодзі"
+    },
     "hint.langMenuBlocked": {
         en: "Close the open page first — then switch language",
         ru: "Сначала закройте открытую страницу — потом смените язык",
@@ -108,9 +118,9 @@ var STRINGS = {
         uk: "oskar.service не запущено"
     },
     "hint.keymapUnavailable": {
-        en: "Keymap unavailable — drawn caps may not match what typing produces",
-        ru: "Раскладка недоступна — нарисованные клавиши могут не совпадать с тем, что вводится",
-        uk: "Розкладка недоступна — намальовані клавіші можуть не збігатися з тим, що вводиться"
+        en: "Keymap unavailable — typing is paused until the layout loads",
+        ru: "Раскладка недоступна — ввод приостановлен до загрузки раскладки",
+        uk: "Розкладка недоступна — введення призупинено до завантаження розкладки"
     },
     "hint.shareFailed": {
         en: "Layout sync with the compositor failed — apps may flip layouts until the next switch",
@@ -294,9 +304,9 @@ var STRINGS = {
         uk: "Профіль введення"
     },
     "settings.profile.autoTouch": {
-        en: "Auto+touch",
-        ru: "Авто+тач",
-        uk: "Авто+тач"
+        en: "Auto (touch)",
+        ru: "Авто (тач)",
+        uk: "Авто (дотик)"
     },
     "settings.profile.auto": {
         en: "Auto",
@@ -306,12 +316,12 @@ var STRINGS = {
     "settings.profile.mouse": {
         en: "Mouse",
         ru: "Мышь",
-        uk: "Мишка"
+        uk: "Миша"
     },
     "settings.profile.touch": {
         en: "Touch",
-        ru: "Сенсор",
-        uk: "Сенсор"
+        ru: "Касание",
+        uk: "Дотик"
     },
     "settings.section.emoji": {
         en: "EMOJI PAGE",
@@ -385,6 +395,16 @@ var STRINGS = {
         en: "unavailable",
         ru: "недоступен",
         uk: "недоступний"
+    },
+    "settings.sound.missingFfmpeg": {
+        en: "install ffmpeg",
+        ru: "нужен ffmpeg",
+        uk: "потрібен ffmpeg"
+    },
+    "settings.sound.missingMultimedia": {
+        en: "install qt6-multimedia",
+        ru: "нужен qt6-multimedia",
+        uk: "потрібен qt6-multimedia"
     },
     "settings.section.dwell": {
         en: "DWELL",
@@ -486,6 +506,11 @@ var STRINGS = {
         en: "Hex fields accept #RGB / #RRGGBB (an alpha form too); the check or Enter commits the draft. Type with the keyboard; the square opens the colour editor.",
         ru: "Поля принимают #RGB / #RRGGBB (и с альфа-каналом); галочка или Enter применяет черновик. Вводите с клавиатуры; квадрат открывает редактор цвета.",
         uk: "Поля приймають #RGB / #RRGGBB (також із альфа-каналом); галочка або Enter застосовує чернетку. Уводьте з клавіатури; квадрат відкриває редактор кольору."
+    },
+    "settings.hint.hexOldQt": {
+        en: "Typing hex values requires Qt 6.12.1+ and a shell restart; click a colour square to use the visual colour editor.",
+        ru: "Текстовый ввод hex требует Qt 6.12.1+ и перезапуск оболочки; нажмите на квадрат цвета для визуального редактора.",
+        uk: "Текстове введення hex потребує Qt 6.12.1+ і перезапуск оболонки; натисніть на квадрат кольору для візуального редактора."
     },
     // %1 is the store's own diagnostic (Config.js's parse error, English
     // by contract — it names the file and the bad key, near-technical
@@ -655,6 +680,11 @@ var STRINGS = {
         en: "Picking an emoji replaces the clipboard",
         ru: "Выбор эмодзи заменяет содержимое буфера обмена",
         uk: "Вибір емодзі замінює вміст буфера обміну"
+    },
+    "emoji.wlClipboardMissing": {
+        en: "Install wl-clipboard to pick emoji",
+        ru: "Установите wl-clipboard, чтобы вставлять эмодзи",
+        uk: "Встановіть wl-clipboard, щоб вставляти емодзі"
     },
     "emoji.noMatches": {
         en: "No matches",

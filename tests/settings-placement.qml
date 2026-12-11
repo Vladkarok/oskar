@@ -20,6 +20,18 @@ QtObject {
             T.deepEqual(Place.leftoverRect(output, band), { x: 0, y: 0, w: 1280, h: 560 })
         })
 
+        T.test("non-zero top inset keeps docked and floating overlays below the top bar", function () {
+            var insetOutput = { x: 0, y: 26, w: 1920, h: 1054 }
+            var dockedBand = Place.overlayBand("docked", insetOutput,
+                { x: 0, y: 0, w: 1920, h: 340 })
+            T.deepEqual(dockedBand, { x: 0, y: 740, w: 1920, h: 340 })
+            var dockedLeftover = Place.leftoverRect(insetOutput, dockedBand)
+            T.deepEqual(dockedLeftover, { x: 0, y: 26, w: 1920, h: 714 })
+            var pos = Place.centreInLeftover(insetOutput, dockedBand, { w: 500, h: 700 })
+            T.equal(pos.y >= 26, true)
+            T.equal(pos.y + 700 <= dockedBand.y, true)
+        })
+
         T.test("settings sit at leftover centre, not glued to the band", function () {
             var band = { x: 0, y: 560, w: 1280, h: 240 }
             var pos = Place.centreInLeftover(output, band, { w: 400, h: 200 })
