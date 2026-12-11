@@ -1681,7 +1681,7 @@ Item {
                     height: 0
                     x: (pasteButton.visible ? pasteButton.x - dragBar.x
                         : (dictationBtn.visible ? dictationBtn.x : modeChip.x))
-                        - keyboard.cellGap * 2
+                        - Math.max(keyboard.cellGap * 2, root.chromeGap)
                 }
 
                 Text {

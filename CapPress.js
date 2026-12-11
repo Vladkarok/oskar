@@ -188,7 +188,7 @@ function press(state, cap, delegate, facts) {
 /// click-and-rest user must not need to leave the key first.
 ///
 /// `consumed` says whether the hold took the release.
-function release(state, cap, delegate, inside, hovering, facts, now) {
+function release(state, cap, delegate, inside, hovering, facts, now, draggedEntry) {
     var actions = []
     var hold = state.hold
     if (hold && hold.delegate === delegate) {
@@ -202,10 +202,19 @@ function release(state, cap, delegate, inside, hovering, facts, now) {
         return { state: next, actions: actions, consumed: true }
     }
     if (!hold && facts.menuOpen === true && facts.menuDelegate === delegate) {
-        // Under touch, a hold-strip gesture is hold-and-slide: lifting over a
-        // variant already committed in HoldMenu.commitDrag; lifting on the
-        // held cap recovers a slow tap as the base letter; lifting outside
-        // cancels and folds the strip (slideOffCancels).
+        // Unified hold-strip release disposition: a slide release over a
+        // variant entry picks it when input is ready (and always folds the
+        // strip if readiness dropped mid-drag so the catch area never strands).
+        if (draggedEntry) {
+            if (facts.inputReady === true && facts.searchMode !== true)
+                actions.push({ type: "pickEntry", entry: draggedEntry })
+            else
+                actions.push({ type: "closeMenu" })
+            return { state: state, actions: actions, consumed: true }
+        }
+        // Under touch, lifting without landing on a variant always folds the
+        // strip; lifting inside the held cap recovers a slow tap as the base
+        // letter, while lifting outside cancels (slideOffCancels).
         if (InputProfile.affordances(facts.profile).typesOnRelease === true) {
             actions.push({ type: "closeMenu" })
             if (inside === true && facts.inputReady === true) {

@@ -253,7 +253,7 @@ Rectangle {
         : naturalWidth
     readonly property real maxPopoverHeight: hostHeight > 0 || fullOverlayHeight > 0
         ? SettingsPlacement.overlayMaxHeight(hostHeight, fullOverlayHeight,
-            tokens.space(220), tokens.space(6))
+            tokens.space(180), tokens.space(6))
         : tokens.space(120)
     height: Math.min(Math.max(stickyHeader.height + contentColumn.implicitHeight + tokens.space(10) * 2 + tokens.space(6),
         tokens.space(120)), maxPopoverHeight)
@@ -340,52 +340,88 @@ Rectangle {
         enabled: settings.healthy
     }
 
-    // One step button of the stepper: the shell's bordered button, dimmed
-    // at the end it cannot pass.
-    component StepButton: Button {
+    // One step button of the stepper: bordered chip, dimmed at the end it
+    // cannot pass. Touch-gated hold-to-repeat lets wide ranges (dwell delay)
+    // step without 16 taps while leaving mouse clicks byte-identical.
+    component StepButton: Rectangle {
         id: stepButton
+        property string text: ""
         property bool canStep: true
         property string accessName: ""
         property string tipText: ""
+        property bool heldRepeated: false
         signal stepRequested()
         width: popoverRoot.chipSize
         height: popoverRoot.chipSize
-        horizontalPadding: 0
-        verticalPadding: 0
-        bordered: true
-        foreground: tokens.foreground
-        accent: tokens.accent
-        fontFamily: tokens.fontFamily
-        fontSize: tokens.fontBodySmall
-        opacity: canStep ? 1 : 0.4
-        Accessible.role: Accessible.Button
-        Accessible.name: accessName
-        // Hold-to-repeat so stepping across wide ranges (e.g. dwell delay
-        // 400..2000ms) never requires 16 separate taps.
-        property bool heldRepeated: false
-        onPressedChanged: {
-            if (pressed && canStep && enabled) {
-                heldRepeated = false
-                repeatDelay.restart()
-            } else {
-                repeatDelay.stop()
-                repeatTick.stop()
-            }
+        radius: tokens.cornerRadius
+        color: stepArea.pressed && stepButton.canStep && stepButton.enabled
+            ? tokens.accent
+            : stepArea.containsMouse && stepButton.canStep && stepButton.enabled
+                ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
+                : Util.alpha(tokens.foreground, tokens.normalFillAlpha)
+        border.color: stepArea.containsMouse && stepButton.canStep && stepButton.enabled
+            ? tokens.accent : Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
+        border.width: tokens.normalBorderWidth
+        opacity: canStep && enabled ? 1 : 0.4
+
+        function stopRepeat() {
+            repeatDelay.stop()
+            repeatTick.stop()
         }
-        onCanStepChanged: if (!canStep) { repeatDelay.stop(); repeatTick.stop() }
-        onClicked: {
-            if (heldRepeated) {
-                heldRepeated = false
-                return
+
+        onCanStepChanged: if (!canStep) stopRepeat()
+        onEnabledChanged: if (!enabled) stopRepeat()
+        onVisibleChanged: if (!visible) stopRepeat()
+
+        Text {
+            anchors.centerIn: parent
+            text: stepButton.text
+            color: stepArea.pressed && stepButton.canStep && stepButton.enabled
+                ? tokens.background : tokens.foreground
+            font.family: tokens.fontFamily
+            font.pixelSize: tokens.fontBodySmall
+            font.bold: true
+        }
+
+        MouseArea {
+            id: stepArea
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: stepButton.canStep && stepButton.enabled
+                ? Qt.PointingHandCursor : Qt.ArrowCursor
+            enabled: stepButton.enabled && stepButton.canStep
+            Accessible.role: Accessible.Button
+            Accessible.name: stepButton.accessName
+            onPressed: {
+                stepButton.heldRepeated = false
+                if (popoverRoot.touchMode && stepButton.canStep && stepButton.enabled)
+                    repeatDelay.restart()
             }
-            stepRequested()
+            onPositionChanged: {
+                if (pressed && !containsMouse) stepButton.stopRepeat()
+            }
+            onReleased: stepButton.stopRepeat()
+            onCanceled: {
+                stepButton.stopRepeat()
+                stepButton.heldRepeated = false
+            }
+            onClicked: {
+                if (stepButton.heldRepeated) {
+                    stepButton.heldRepeated = false
+                    return
+                }
+                stepButton.stepRequested()
+            }
         }
         Timer {
             id: repeatDelay
             interval: 380
             repeat: false
             onTriggered: {
-                if (!stepButton.pressed || !stepButton.canStep || !stepButton.enabled) return
+                if (!popoverRoot.touchMode || !stepArea.pressed || !stepArea.containsMouse
+                        || !stepButton.canStep || !stepButton.enabled)
+                    return
                 stepButton.heldRepeated = true
                 stepButton.stepRequested()
                 repeatTick.restart()
@@ -396,7 +432,8 @@ Rectangle {
             interval: 110
             repeat: true
             onTriggered: {
-                if (!stepButton.pressed || !stepButton.canStep || !stepButton.enabled) {
+                if (!popoverRoot.touchMode || !stepArea.pressed || !stepArea.containsMouse
+                        || !stepButton.canStep || !stepButton.enabled) {
                     stop()
                     return
                 }
@@ -405,8 +442,9 @@ Rectangle {
         }
         HoverTooltip {
             text: stepButton.tipText
-            hovered: popoverRoot.surfaces.inputAfford.tooltipHoverShows
-                ? stepButton.hot : false
+            hovered: popoverRoot.surfaces && popoverRoot.surfaces.inputAfford
+                && popoverRoot.surfaces.inputAfford.tooltipHoverShows
+                ? stepArea.containsMouse : false
         }
     }
 
@@ -576,7 +614,7 @@ Rectangle {
         // Hidden on ultra-cramped viewports so the scroll area always keeps
         // room to reach Size and other controls.
         Flow {
-            visible: popoverRoot.height >= tokens.space(180)
+            visible: popoverRoot.height >= tokens.space(220)
             width: parent.width
             spacing: tokens.space(4)
 

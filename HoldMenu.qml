@@ -45,6 +45,9 @@ Item {
     property int capGlyphSize: 12
     // The typing gate the entries' disabled treatment reads.
     property bool inputReady: false
+    // Touch-only inter-entry gap snap so mouse clicks/releases keep exact
+    // entry hit boundaries while fingers sliding across the 3px row gap stick.
+    property bool snapGaps: false
     // The column lookup (capHoldColumn), on the live caps facts:
     // (cap) => entries.
     property var columnFor: null
@@ -83,11 +86,12 @@ Item {
             if (p.x >= 0 && p.x <= item.width && p.y >= 0 && p.y <= item.height)
                 return i
         }
-        // Inside the strip's outer card (e.g. the 3 px gap between entries):
-        // snap to the nearest horizontal entry so a finger lift never drops.
-        var cardPt = menu.mapToItem(holdMenu, point.x, point.y)
-        if (cardPt.x >= 0 && cardPt.x <= holdMenu.width
-                && cardPt.y >= 0 && cardPt.y <= holdMenu.height) {
+        // Under touch only, snap points inside the inter-entry gaps of menuList
+        // (never the outer card padding) to the nearest horizontal entry.
+        if (!menu.snapGaps) return -1
+        var listPt = menu.mapToItem(menuList, point.x, point.y)
+        if (listPt.x >= 0 && listPt.x <= menuList.width
+                && listPt.y >= 0 && listPt.y <= menuList.height) {
             var bestIdx = -1
             var bestDist = Infinity
             for (var j = 0; j < entryRepeater.count; j++) {
@@ -106,14 +110,12 @@ Item {
         draggedIndex = entryIndexAt(point)
     }
 
-    // Returns true if releasing over a highlighted variant picked it.
-    function commitDrag(point) {
+    // Pure lookup + highlight clear for CapPress.release's unified disposition.
+    function takeDragEntry(point) {
         var idx = entryIndexAt(point)
         draggedIndex = -1
-        if (idx < 0 || idx >= menu.entries.length) return false
-        if (!menu.inputReady) return true
-        menu.pickEntry(menu.entries[idx])
-        return true
+        if (idx < 0 || idx >= menu.entries.length) return null
+        return menu.entries[idx]
     }
 
     /// The threshold fired: open the menu over the held cap, or leave

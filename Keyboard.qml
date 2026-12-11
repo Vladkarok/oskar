@@ -1443,9 +1443,9 @@ Item {
     function capPressed(capData, delegate) {
         capPressRun(CapPress.press(capPress, capData, delegate, capPressFacts()))
     }
-    function capReleased(capData, delegate, inside, hovering) {
+    function capReleased(capData, delegate, inside, hovering, draggedEntry) {
         return capPressRun(CapPress.release(capPress, capData, delegate,
-            inside, hovering, capPressFacts(), Date.now())).consumed
+            inside, hovering, capPressFacts(), Date.now(), draggedEntry)).consumed
     }
     function capCanceled(capData, delegate) {
         return capPressRun(CapPress.cancel(capPress, capData, delegate,
@@ -2091,10 +2091,9 @@ Item {
                                     }
                                 }
                                 onReleased: (mouse) => {
-                                    if (holdMenu.menuOpen && holdMenu.delegate === capDelegate
-                                            && holdMenu.commitDrag(capHit.mapToItem(holdMenu, mouse.x, mouse.y))) {
-                                        return
-                                    }
+                                    var dragged = holdMenu.menuOpen && holdMenu.delegate === capDelegate
+                                        ? holdMenu.takeDragEntry(capHit.mapToItem(holdMenu, mouse.x, mouse.y))
+                                        : null
                                     // capHit still holds the grab, so the
                                     // release arrives here wherever the
                                     // pointer wandered, and contains() is
@@ -2103,7 +2102,8 @@ Item {
                                     // still on the cap re-arms the rest.
                                     root.capReleased(capData, capDelegate,
                                         capHit.contains(mouse),
-                                        capHit.containsMouse)
+                                        capHit.containsMouse,
+                                        dragged)
                                 }
                                 // A deferred hold that loses its grab types
                                 // NOTHING — no press line was ever sent, so
@@ -2213,6 +2213,7 @@ Item {
         glyphTypeface: root.glyphTypeface
         capGlyphSize: root.capGlyphSize
         inputReady: root.inputReady
+        snapGaps: root.profileAfford.typesOnRelease === true
 
         // The column facts (capHoldColumn), so the menu's content and
         // the caps' corner dot read one lookup.

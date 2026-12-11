@@ -206,7 +206,7 @@ Rectangle {
         ? Math.max(0, hostWidth - tokens.space(6) * 2) : implicitWidth
     readonly property real maxEditorHeight: hostHeight > 0 || fullOverlayHeight > 0
         ? SettingsPlacement.overlayMaxHeight(hostHeight, fullOverlayHeight,
-            tokens.space(220), tokens.space(6))
+            tokens.space(180), tokens.space(6))
         : implicitHeight
     width: maxEditorWidth > 0 ? Math.min(implicitWidth, maxEditorWidth) : implicitWidth
     height: maxEditorHeight > 0 ? Math.min(implicitHeight, maxEditorHeight)
@@ -227,9 +227,9 @@ Rectangle {
         id: editorFlickable
         anchors.fill: parent
         anchors.margins: tokens.space(10)
-        contentWidth: width
+        contentWidth: editorColumn.width
         contentHeight: editorColumn.implicitHeight
-        interactive: contentHeight > height
+        interactive: contentHeight > height || contentWidth > width
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         z: 1
@@ -245,10 +245,22 @@ Rectangle {
             }
             background: Item { implicitWidth: tokens.space(6) }
         }
+        ScrollBar.horizontal: ScrollBar {
+            policy: editorFlickable.contentWidth > editorFlickable.width
+                ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            implicitHeight: tokens.space(6)
+            contentItem: Rectangle {
+                implicitHeight: tokens.space(4)
+                radius: height / 2
+                color: parent.pressed ? tokens.accent
+                    : Util.alpha(tokens.foreground, parent.hovered ? 0.45 : 0.28)
+            }
+            background: Item { implicitHeight: tokens.space(6) }
+        }
 
         Column {
             id: editorColumn
-            width: editorFlickable.width
+            width: Math.max(editorFlickable.width, editorRow.implicitWidth)
             spacing: tokens.space(8)
 
         Text {

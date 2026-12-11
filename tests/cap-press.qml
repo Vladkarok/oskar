@@ -678,6 +678,19 @@ QtObject {
                 menuTouch, HoldColumn.HOLD_THRESHOLD_TOUCH_MS + 40)
             T.deepEqual(kinds(liftOut), ["closeMenu"])
             T.equal(liftOut.consumed, true)
+            // Drag release over a variant picks when ready and still closes the
+            // menu if readiness dropped mid-drag (never stranding the catch area).
+            var dragged = richColumn()[0]
+            var pickOk = CapPress.release(t.state, columnCap(), capA, false, false,
+                menuTouch, HoldColumn.HOLD_THRESHOLD_TOUCH_MS + 40, dragged)
+            T.deepEqual(kinds(pickOk), ["pickEntry"])
+            T.equal(pickOk.actions[0].entry, dragged)
+            T.equal(pickOk.consumed, true)
+            var pickUnready = CapPress.release(t.state, columnCap(), capA, false, false,
+                menuFacts(capA, { profile: "touch", inputReady: false }),
+                HoldColumn.HOLD_THRESHOLD_TOUCH_MS + 40, dragged)
+            T.deepEqual(kinds(pickUnready), ["closeMenu"])
+            T.equal(pickUnready.consumed, true)
             // Mouse still keeps its menu standing on release over the base cap.
             var mouseMenu = menuFacts(capA)
             var mouseLift = CapPress.release(t.state, columnCap(), capA, true, true,

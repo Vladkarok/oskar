@@ -478,21 +478,25 @@ lasting rules are §107.
 - **§127 Touch ergonomics across overlays and compact-viewport safety.**
   Mouse-mode geometry stays byte-identical while touch mode (`minChromeTargetPx
   > 0`) raises compact targets across every surface: header chips widen their
-  inter-chip gap and bottom clearance so every 30px chip reaches a full
-  non-overlapping 44×44 hit box; `ChromeChip` emits `sourceObserved` on
-  `onPressed` (alongside the drag bar, language menu, emoji tabs, and skin-tone
-  picker) so `auto` detects touch before release and `pasteArea.onContainsMouseChanged`
-  always clears any in-flight hover peek on leave; `HoldColumn.thresholdFor("touch")`
-  uses a 450 ms hold threshold, `CapPress.release` recovers a slow touch tap
-  on a column cap as a base tap when the finger lifts inside without sliding to
-  a variant, and `HoldMenu.entryIndexAt` snaps across inter-entry gaps to the
-  nearest entry inside the strip card; EmojiPage, LanguageMenu, SettingsPopover,
-  SettingsColorRow, SettingsResetChip, SettingsConfirmChip, and
-  SettingsColorEditor enlarge targets under touch (with `GridView.pressDelay`,
-  hold-to-repeat steppers, and scroll-friendly colour-plane drag stealing);
-  `SettingsPlacement.overlayMaxHeight` prevents zero-height overlay collapse on
-  ultra-short scaled viewports (e.g. `1024×600@1.5×`) while `SettingsPopover`
-  adds horizontal scroll fallback when narrower than `naturalWidth`.
+  inter-chip gap, notice-edge clearance, and bottom room so every 30px chip
+  reaches a full non-overlapping 44×44 hit box; `ChromeChip` emits
+  `sourceObserved` on `onPressed` (alongside the drag bar, language menu, emoji
+  tabs, and skin-tone picker) so `auto` detects touch before release and
+  `pasteArea.onContainsMouseChanged` always clears any in-flight hover peek on
+  leave; `HoldColumn.thresholdFor("touch")` uses a 450 ms hold threshold,
+  `HoldMenu.entryIndexAt` snaps across inter-entry gaps inside `menuList`
+  under touch only (`snapGaps`), and `CapPress.release` unifies drag-pick,
+  readiness-drop cleanup, slow-tap base recovery, and slide-off cancel in one
+  pure reducer; EmojiPage, LanguageMenu, SettingsPopover, SettingsColorRow,
+  SettingsResetChip, SettingsConfirmChip, and SettingsColorEditor enlarge
+  targets under touch (with `GridView.pressDelay`, touch-gated hold-to-repeat
+  on custom `StepButton`, and scroll-friendly colour-plane drag stealing);
+  `SettingsPlacement.overlayMaxHeight` enforces a 180px usable floor on
+  ultra-short scaled viewports (e.g. `1024×600@1.5×`, trading partial top-band
+  overlap for a usable scrollable surface while staying strictly inside
+  `usableOutput` below the Omarchy bar) while both `SettingsPopover` and
+  `SettingsColorEditor` add horizontal scroll fallback when narrower than their
+  natural width.
 
 ## Dead ends — do not retry
 

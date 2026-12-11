@@ -356,7 +356,7 @@ Rectangle {
         + (dragEnabled ? stripHeight + contentSpacing : 0)
     readonly property real maxPageHeight: hostHeight > 0 || fullOverlayHeight > 0
         ? SettingsPlacement.overlayMaxHeight(hostHeight, fullOverlayHeight,
-            tokens.space(220), tokens.space(6))
+            tokens.space(180), tokens.space(6))
         : tokens.space(120)
     height: Math.min(naturalPageHeight, maxPageHeight)
 
