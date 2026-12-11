@@ -468,15 +468,26 @@ function isLetterKey(capData) {
 // symbol just because Shift is active. Letters swap on Caps XOR Shift, exactly
 // as the panel always drew them. Every other paired cap shifts with Shift
 // alone.
+// Whether RALT actually maps to ISO_Level3_Shift in the active group's
+// compiled keymap (false on e.g. `lv3:ralt_alt` or plain `us`, where holding
+// AltGr sends Alt_R rather than level 3).
+function raltSelectsLevel3(capsFacts) {
+    if (!capsFacts || !Array.isArray(capsFacts.RALT)) return false
+    for (var i = 0; i < capsFacts.RALT.length; i++) {
+        var entry = capsFacts.RALT[i]
+        if (entry && entry.none === "ISO_Level3_Shift") return true
+    }
+    return false
+}
+
 function charUnderModifiers(capData, capsOn, shiftOn, altgrOn) {
     if (capData.exact === true) {
         return (capData.dual === true && shiftOn && capData.chrShift)
             ? capData.chrShift : (capData.chr || "")
     }
     var effectiveShift = isLetterKey(capData) ? (capsOn !== shiftOn) : shiftOn
-    if (altgrOn === true) {
-        if (effectiveShift && capData.chrAltShift) return capData.chrAltShift
-        if (!effectiveShift && capData.chrAlt) return capData.chrAlt
+    if (altgrOn === true && (capData.chrAlt || capData.chrAltShift)) {
+        return effectiveShift ? (capData.chrAltShift || "") : (capData.chrAlt || "")
     }
     return effectiveShift && capData.chrShift ? capData.chrShift : capData.chr
 }

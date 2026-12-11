@@ -300,6 +300,8 @@ Item {
     readonly property string logoMod: modifierState.logo
     readonly property bool shiftOn: shiftMod === "latched" || shiftMod === "locked"
     readonly property bool altgrOn: altgrMod === "latched" || altgrMod === "locked"
+    readonly property bool altgrLayerActive: altgrOn
+        && Layout.raltSelectsLevel3(capsFacts)
     // Bound from Panel.qml so the ☺ cap highlights while the Emoji Page is open.
     property bool emojiOpen: false
     property string activeLayoutCode: "us"
@@ -1016,7 +1018,7 @@ Item {
     // and what its exact press types — letters swap on
     // Caps XOR Shift, and other paired caps shift with Shift alone.
     function charUnderModifiers(capData) {
-        return Layout.charUnderModifiers(capData, capsOn, shiftOn, altgrOn)
+        return Layout.charUnderModifiers(capData, capsOn, shiftOn, altgrLayerActive)
     }
 
     // Punctuation/number keys show both symbols stacked (like the
@@ -1814,7 +1816,7 @@ Item {
                             property bool isControl: !!capData.key
                             property bool isLandmark: capData.key === "Return"
                                 || capData.key === "page"
-                            readonly property bool altLayerShown: root.altgrOn
+                            readonly property bool altLayerShown: root.altgrLayerActive
                                 && !capData.exact
                                 && !!(capData.chrAlt || capData.chrAltShift)
                             readonly property color restFill: isLandmark && !disabled
@@ -1910,7 +1912,7 @@ Item {
                             Text {
                                 visible: capRect.stacked
                                 text: capRect.altLayerShown
-                                    ? (capData.chrAlt || capData.chr || "")
+                                    ? (capData.chrAlt || "")
                                     : (capData.chr || "")
                                 anchors { bottom: parent.bottom }
                                 anchors.bottomMargin: root.cellGap

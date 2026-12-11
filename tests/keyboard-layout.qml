@@ -491,13 +491,25 @@ QtObject {
             T.equal(Math.abs(rowSum(itRows[3]) - 15.5) < 0.01, true)
         })
 
-        T.test("charUnderModifiers reflects AltGr levels 3-4 with Caps XOR Shift on letters", function () {
+        T.test("charUnderModifiers reflects AltGr levels 3-4 with Caps XOR Shift and empty missing levels", function () {
             var e = { chr: "e", chrShift: "E", chrAlt: "€", chrAltShift: "¢" }
             T.equal(Layout.charUnderModifiers(e, false, false, false), "e")
             T.equal(Layout.charUnderModifiers(e, false, false, true), "€")
             T.equal(Layout.charUnderModifiers(e, false, true, true), "¢")
             T.equal(Layout.charUnderModifiers(e, true, false, true), "¢")
             T.equal(Layout.charUnderModifiers(e, true, true, true), "€")
+            // Missing Shift+AltGr (e.g. NoSymbol on ua AE01) returns "" rather than leaking "!".
+            var one = { chr: "1", chrShift: "!", chrAlt: "¹" }
+            T.equal(Layout.charUnderModifiers(one, false, false, true), "¹")
+            T.equal(Layout.charUnderModifiers(one, false, true, true), "")
+            // Missing base AltGr (dead key on level 3) returns "" rather than leaking "6".
+            var six = { chr: "6", chrShift: "^", chrAltShift: "¼" }
+            T.equal(Layout.charUnderModifiers(six, false, false, true), "")
+            T.equal(Layout.charUnderModifiers(six, false, true, true), "¼")
+            // RALT gate: level-3 display activates only when RALT is ISO_Level3_Shift.
+            T.equal(Layout.raltSelectsLevel3({ RALT: [{ none: "ISO_Level3_Shift" }] }), true)
+            T.equal(Layout.raltSelectsLevel3({ RALT: [{ none: "Alt_R" }] }), false)
+            T.equal(Layout.raltSelectsLevel3(null), false)
         })
 
         // ---- the Super cap's mark is a setting ----
