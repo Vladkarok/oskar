@@ -200,12 +200,25 @@ function appliesTone(searching, activeGroup) {
 // result is capped at `limit` characters; anything that collapses to
 // nothing inserts nothing. A query that long matches nothing anyway — the
 // bound keeps a huge payload off the UI thread's search.
+// Truncate `str` to at most `maxUnits` UTF-16 code units without splitting a
+// surrogate pair (so astral emoji/characters stay intact at length caps).
+function sliceCodeUnits(str, maxUnits) {
+    var s = String(str === undefined || str === null ? "" : str)
+    var max = isFinite(maxUnits) && maxUnits > 0 ? Math.floor(maxUnits) : 0
+    if (max <= 0 || s.length === 0) return ""
+    if (s.length <= max) return s
+    var end = max
+    var last = s.charCodeAt(end - 1)
+    if (last >= 0xD800 && last <= 0xDBFF) end -= 1
+    return s.slice(0, end)
+}
+
 function searchPasteText(raw, limit) {
     var collapsed = String(raw === undefined || raw === null ? "" : raw)
         .replace(/\s+/g, " ").trim()
     var max = isFinite(limit) && limit > 0 ? Math.floor(limit) : 0
     if (collapsed === "" || max <= 0) return ""
-    return collapsed.slice(0, max)
+    return sliceCodeUnits(collapsed, max)
 }
 
 function toneHand(tone) {
@@ -247,10 +260,6 @@ function nextQuery(query, action, text) {
     return q
 }
 
-// Cursor- and selection-aware query edit for on-screen caps and bounded pastes
-// into the search TextInput. Clamps indices to [0, q.length], deletes the
-// selection (or the preceding code unit on backspace), inserts at the caret,
-// and caps the resulting string to `maxLength` (default 64) when positive.
 // Pure dead-key composition transition for on-screen emoji search (decisions
 // §121, §126): turns `(pendingDeadSym, action, text)` into `{ pending, edits }`
 // where each edit is `{ action, text }` for the TextInput / fallback path.
@@ -290,6 +299,10 @@ function deadKeyStep(pending, action, text) {
     return { pending: cur, edits: [{ action: action, text: text }] }
 }
 
+// Cursor- and selection-aware query edit for on-screen caps and bounded pastes
+// into the search TextInput. Clamps indices to [0, q.length], deletes the
+// selection (or the preceding full code point on backspace), inserts at the
+// caret without splitting surrogate pairs, and caps to `maxLength` (default 64).
 function editQueryAt(query, selStart, selEnd, action, text, maxLength) {
     var q = String(query === undefined || query === null ? "" : query)
     var len = q.length
@@ -304,7 +317,14 @@ function editQueryAt(query, selStart, selEnd, action, text, maxLength) {
             return { text: q.slice(0, lo) + q.slice(hi), cursor: lo }
         }
         if (lo === 0) return { text: q, cursor: 0 }
-        return { text: q.slice(0, lo - 1) + q.slice(lo), cursor: lo - 1 }
+        var stepBack = 1
+        if (lo >= 2) {
+            var trail = q.charCodeAt(lo - 1)
+            var lead = q.charCodeAt(lo - 2)
+            if (trail >= 0xDC00 && trail <= 0xDFFF && lead >= 0xD800 && lead <= 0xDBFF)
+                stepBack = 2
+        }
+        return { text: q.slice(0, lo - stepBack) + q.slice(lo), cursor: lo - stepBack }
     }
 
     var insert = ""
@@ -316,7 +336,7 @@ function editQueryAt(query, selStart, selEnd, action, text, maxLength) {
         return { text: q, cursor: hi }
 
     var remaining = Math.max(0, limit - (len - (hi - lo)))
-    if (insert.length > remaining) insert = insert.slice(0, remaining)
+    if (insert.length > remaining) insert = sliceCodeUnits(insert, remaining)
     return {
         text: q.slice(0, lo) + insert + q.slice(hi),
         cursor: lo + insert.length

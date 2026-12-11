@@ -107,6 +107,9 @@ Rectangle {
     // Pending dead keysym from an on-screen dead key while search is armed
     // (composed with the next typed OSK letter via Layout.composeDeadKey).
     property string pendingDeadSym: ""
+    // True while applySingleEdit mutates searchInput so Qt's textEdited signal
+    // does not clear a newly-armed pendingDeadSym (e.g. dead1 -> dead2).
+    property bool applyingEdit: false
     // Whether the keys feed the search. Disarmed when the page opens so
     // opening the emoji drawer never steals keyboard focus from the active
     // client (decisions §52). Armed when the user clicks the search field;
@@ -199,7 +202,7 @@ Rectangle {
                 : action === "space" ? " " : ""
             if (insert === "") return
             var room = Math.max(0, searchInput.maximumLength - (searchInput.length - (hi - lo)))
-            if (insert.length > room) insert = insert.slice(0, room)
+            if (insert.length > room) insert = EmojiGrid.sliceCodeUnits(insert, room)
             if (lo !== hi) searchInput.remove(lo, hi)
             if (insert !== "") searchInput.insert(lo, insert)
             emojiRoot.query = searchInput.text
@@ -214,9 +217,14 @@ Rectangle {
 
     function applyQueryEdit(action, text) {
         var step = EmojiGrid.deadKeyStep(emojiRoot.pendingDeadSym, action, text)
-        emojiRoot.pendingDeadSym = step.pending
-        for (var i = 0; i < step.edits.length; i++)
-            emojiRoot.applySingleEdit(step.edits[i].action, step.edits[i].text)
+        emojiRoot.applyingEdit = true
+        try {
+            for (var i = 0; i < step.edits.length; i++)
+                emojiRoot.applySingleEdit(step.edits[i].action, step.edits[i].text)
+            emojiRoot.pendingDeadSym = step.pending
+        } finally {
+            emojiRoot.applyingEdit = false
+        }
     }
 
     // One intercepted keyboard cap, applied to the standing query at the
@@ -289,6 +297,13 @@ Rectangle {
             var action = EmojiGrid.searchKeyAction(event)
             if (action === "") return
             event.accepted = true
+            // Physical Backspace cancels an armed OSK accent first; physical
+            // text resets OSK preedit instead of composing across devices.
+            if (action === "backspace" && emojiRoot.pendingDeadSym !== "") {
+                emojiRoot.pendingDeadSym = ""
+                return
+            }
+            if (action !== "escape") emojiRoot.pendingDeadSym = ""
             emojiRoot.physicalSearchInput(action, event.text)
         }
     }
@@ -526,7 +541,7 @@ Rectangle {
                         ? UiStrings.tr("emoji.access.searchArmed", emojiRoot.uiLang)
                         : UiStrings.tr("emoji.access.searchDisarmed", emojiRoot.uiLang)
                     onTextEdited: {
-                        emojiRoot.pendingDeadSym = ""
+                        if (!emojiRoot.applyingEdit) emojiRoot.pendingDeadSym = ""
                         emojiRoot.query = text
                     }
                     // If the async Qt >= 6.12.1 probe completes while search is
@@ -547,6 +562,11 @@ Rectangle {
                         if (event.matches(StandardKey.Paste)) {
                             event.accepted = true
                             if (surfaces) surfaces.pasteCurrentContent()
+                            return
+                        }
+                        if (event.key === Qt.Key_Backspace && emojiRoot.pendingDeadSym !== "") {
+                            event.accepted = true
+                            emojiRoot.pendingDeadSym = ""
                             return
                         }
                         if (event.key === Qt.Key_Escape) {
@@ -627,7 +647,7 @@ Rectangle {
                         rightMargin: tokens.space(4)
                         verticalCenter: parent.verticalCenter
                     }
-                    visible: emojiRoot.query !== ""
+                    visible: emojiRoot.query !== "" || emojiRoot.pendingDeadSym !== ""
                     width: tokens.space(24)
                     height: tokens.space(24)
                     radius: width / 2
@@ -802,6 +822,7 @@ Rectangle {
                             // standing search yields, or the pick would look
                             // dead — the ranked results outrank the slice
                             // while the query stands.
+                            emojiRoot.pendingDeadSym = ""
                             emojiRoot.query = ""
                             emojiRoot.activeGroup = parent.groupValue
                         }

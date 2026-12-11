@@ -697,6 +697,10 @@ QtObject {
             // Combining-only legends with dotted circle never leak U+25CC into search text.
             T.deepEqual(Page.deadKeyStep("dead_belowdot", "space", " "),
                 { pending: "", edits: [] })
+            // Surrogate-pair safe truncation and backspace.
+            T.equal(Page.sliceCodeUnits("a\uD83D\uDE00", 2), "a")
+            T.deepEqual(Page.editQueryAt("a\uD83D\uDE00", 3, 3, "backspace", "", 64),
+                { text: "a", cursor: 1 })
         })
 
         Qt.exit(T.report("emoji page"))

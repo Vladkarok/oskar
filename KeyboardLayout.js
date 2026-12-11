@@ -236,9 +236,8 @@ function symbolRows(pageLabel) {
 function hasDistinctIsoKey(capsFacts) {
     if (!capsFacts || !Array.isArray(capsFacts.LSGT) || capsFacts.LSGT.length === 0)
         return false
-    var base = capsFacts.LSGT[0]
-    if (!base || typeof base.text !== "string" || base.text === "")
-        return false
+    var base = levelDisplay(capsFacts.LSGT[0])
+    if (!base) return false
     for (var r = 0; r < 4; r++) {
         for (var c = 0; c < rows[r].length; c++) {
             var pos = rows[r][c].xkb
@@ -246,7 +245,8 @@ function hasDistinctIsoKey(capsFacts) {
             var levels = capsFacts[pos]
             if (!Array.isArray(levels)) continue
             for (var lvl = 0; lvl < 2 && lvl < levels.length; lvl++) {
-                if (levels[lvl] && levels[lvl].text === base.text)
+                var other = levelDisplay(levels[lvl])
+                if (other && other.text === base.text && other.deadSym === base.deadSym)
                     return false
             }
         }
@@ -449,9 +449,11 @@ var UNRESOLVED = "\u0000unresolved"
 // enough either — French AZERTY carries é on the same key as 2, and é does
 // have a capital, so Caps Lock would type 2 instead of É.
 function isLetterKey(capData) {
+    if (!capData || capData.deadBaseSym || capData.deadShiftSym) return false
     var base = capData.chr || ""
     var shifted = capData.chrShift || ""
-    return base.length > 0 && shifted.length > 0 && shifted === base.toUpperCase()
+    return base.length > 0 && shifted.length > 0
+        && base !== shifted && shifted === base.toUpperCase()
 }
 
 // The character one cap resolves to, given what Caps and Shift are doing.
@@ -541,6 +543,17 @@ function levelDisplay(entry) {
 // input (emoji search on-screen keys). Uses standard Unicode NFC canonical
 // composition when a precomposed character exists; dead+space or dead+self
 // emits the spacing diacritic; uncomposable pairs emit glyph + nextChar.
+// Non-canonical XCompose pairs that Unicode NFC does not precompose (e.g.
+// Polish dead_stroke + l -> ł, Nordic o -> ø, Croatian d -> đ).
+var DEAD_KEY_COMPOSE_EXTRA = {
+    dead_stroke: {
+        l: "\u0142", L: "\u0141",
+        o: "\u00f8", O: "\u00d8",
+        d: "\u0111", D: "\u0110",
+        t: "\u0167", T: "\u0166"
+    }
+}
+
 function composeDeadKey(deadSym, nextChar) {
     var info = (typeof deadSym === "string"
         && Object.prototype.hasOwnProperty.call(DEAD_KEY_INFO, deadSym))
@@ -550,6 +563,10 @@ function composeDeadKey(deadSym, nextChar) {
     var spacing = info.spacing !== undefined ? info.spacing : info.glyph
     if (ch === "" || ch === " " || ch === info.glyph || (spacing !== "" && ch === spacing))
         return spacing
+    if (Object.prototype.hasOwnProperty.call(DEAD_KEY_COMPOSE_EXTRA, deadSym)
+            && Object.prototype.hasOwnProperty.call(DEAD_KEY_COMPOSE_EXTRA[deadSym], ch)) {
+        return DEAD_KEY_COMPOSE_EXTRA[deadSym][ch]
+    }
     if (info.combining !== "" && typeof String.prototype.normalize === "function") {
         var combined = (ch + info.combining).normalize("NFC")
         if (combined.length === 1) return combined

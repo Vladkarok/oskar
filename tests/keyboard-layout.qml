@@ -826,6 +826,21 @@ QtObject {
             T.equal(Layout.composeDeadKey("dead_acute", " "), "\u00b4")
             T.equal(Layout.composeDeadKey("dead_acute", "\u00b4"), "\u00b4")
             T.equal(Layout.composeDeadKey("dead_acute", "b"), "\u00b4b")
+            // Non-canonical stroke composition (pl / us(altgr-intl)).
+            T.equal(Layout.composeDeadKey("dead_stroke", "l"), "\u0142")
+            T.equal(Layout.composeDeadKey("dead_stroke", "L"), "\u0141")
+            T.equal(Layout.composeDeadKey("dead_stroke", "o"), "\u00f8")
+
+            // fr(us-alt) AE06: dead_circumflex on L1 and literal ^ on L2 must NOT be a letter key.
+            var frAlt = Layout.capOverlay({ xkb: "AE06", chr: "6", chrShift: "^" },
+                [{ none: "dead_circumflex" }, { text: "^" }], misses)
+            T.equal(Layout.isLetterKey(frAlt), false)
+
+            // gb(mac_intl) LSGT: dead_grave on L1 must still show the ISO cap.
+            T.equal(Layout.hasDistinctIsoKey({
+                LSGT: [{ none: "dead_grave" }, { none: "dead_tilde" }],
+                TLDE: [{ text: "`" }, { text: "~" }]
+            }), true)
         })
 
         Qt.exit(T.report("keyboard layout"))
