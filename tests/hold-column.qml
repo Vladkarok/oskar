@@ -126,6 +126,11 @@ QtObject {
             // so no repeat can start).
             T.equal(HoldColumn.HOLD_THRESHOLD_MS >= 300, true)
             T.equal(HoldColumn.HOLD_THRESHOLD_MS <= 350, true)
+            // Touch uses a longer hold threshold (450 ms) to avoid accidental
+            // hold strips during slow finger taps.
+            T.equal(HoldColumn.HOLD_THRESHOLD_TOUCH_MS, 450)
+            T.equal(HoldColumn.thresholdFor("mouse"), HoldColumn.HOLD_THRESHOLD_MS)
+            T.equal(HoldColumn.thresholdFor("touch"), HoldColumn.HOLD_THRESHOLD_TOUCH_MS)
         })
 
         T.test("the corner-dot marker marks exactly the caps the menu would open for", function () {

@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import "InputProfile.js" as InputProfile
 
 // Compact mouse-only confirm chip beside a hex field: a borderless accent
 // check, the one control on a colour row that commits a draft.
@@ -11,8 +12,11 @@ Rectangle {
     property string accessName: "Confirm colour"
     signal confirmed()
 
-    width: tokens.space(24)
-    height: tokens.space(24)
+    readonly property bool touchMode: !!(surfaces && surfaces.inputAfford
+        && surfaces.inputAfford.minChromeTargetPx > 0)
+    width: InputProfile.touchTarget(tokens.space(24),
+        touchMode ? tokens.space(34) : 0)
+    height: width
     radius: tokens.cornerRadius
     color: chipArea.pressed ? tokens.accent
         : chipArea.containsMouse ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)

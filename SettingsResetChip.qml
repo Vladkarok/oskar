@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import "InputProfile.js" as InputProfile
 import "UiStrings.js" as UiStrings
 
 // Per-override reset: a borderless muted glyph, accent under the pointer,
@@ -24,8 +25,11 @@ Item {
     // with the now-restored effective value.
     signal resetClicked()
 
-    width: tokens.space(24)
-    height: tokens.space(24)
+    readonly property bool touchMode: !!(surfaces && surfaces.inputAfford
+        && surfaces.inputAfford.minChromeTargetPx > 0)
+    width: InputProfile.touchTarget(tokens.space(24),
+        touchMode ? tokens.space(34) : 0)
+    height: width
     visible: settings.resetOffered(resetChip.overrideName)
 
     // The Material "restore" icon from the Nerd Font set Omarchy itself

@@ -12,6 +12,7 @@ Item {
     id: root
     width: 300; height: 200
     property var sources: []
+    property var pressSources: []
     property var holdEvents: []
 
     Rectangle {
@@ -21,6 +22,7 @@ Item {
             id: chip
             text: "Settings"
             hoverShows: true
+            onSourceObserved: function (source) { root.pressSources.push(source) }
             onActivated: function (source) { root.sources.push(source) }
             onHoldStarted: root.holdEvents.push("start")
             onHoldEnded: root.holdEvents.push("end")
@@ -33,6 +35,7 @@ Item {
 
         function init() {
             root.sources = []
+            root.pressSources = []
             root.holdEvents = []
             chip.text = "Settings"
             chip.tooltipText = Qt.binding(function () { return chip.text })
@@ -48,6 +51,16 @@ Item {
             mouseClick(chip, 15, 15)
             compare(root.sources.length, 1)
             compare(root.sources[0], Qt.MouseEventNotSynthesized)
+            compare(root.pressSources.length, 1)
+            compare(root.pressSources[0], Qt.MouseEventNotSynthesized)
+        }
+
+        function test_press_observes_source_before_release() {
+            mousePress(chip, 15, 15)
+            compare(root.pressSources.length, 1)
+            compare(root.sources.length, 0)
+            mouseRelease(chip, 15, 15)
+            compare(root.sources.length, 1)
         }
 
         function test_hold_then_release_inside_activates_once() {

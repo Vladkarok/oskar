@@ -149,3 +149,11 @@ function boundedSide(value) {
     if (!isFinite(value) || value < 0) return 0
     return value
 }
+
+/// Raise a compact control size toward `minTarget` under touch; returns
+/// `baseSize` untouched when `minTarget <= 0` (mouse profile).
+function touchTarget(baseSize, minTarget) {
+    var base = boundedSide(Number(baseSize))
+    var floor = boundedSide(Number(minTarget))
+    return floor > base ? floor : base
+}

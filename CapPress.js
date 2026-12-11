@@ -162,7 +162,7 @@ function press(state, cap, delegate, facts) {
         if (defers(cap, facts)) {
             next = withState(next, { cap: cap, delegate: delegate }, next.rest)
             actions.push({ type: "arm", timer: "hold",
-                ms: HoldColumn.HOLD_THRESHOLD_MS })
+                ms: HoldColumn.thresholdFor(facts.profile) })
             return { state: next, actions: actions }
         }
         actions.push({ type: "typeCap", cap: cap })
@@ -201,8 +201,20 @@ function release(state, cap, delegate, inside, hovering, facts, now) {
         }
         return { state: next, actions: actions, consumed: true }
     }
-    if (!hold && facts.menuOpen === true && facts.menuDelegate === delegate)
+    if (!hold && facts.menuOpen === true && facts.menuDelegate === delegate) {
+        // Under touch, a hold-strip gesture is hold-and-slide: lifting over a
+        // variant already committed in HoldMenu.commitDrag; lifting on the
+        // held cap recovers a slow tap as the base letter; lifting outside
+        // cancels and folds the strip (slideOffCancels).
+        if (InputProfile.affordances(facts.profile).typesOnRelease === true) {
+            actions.push({ type: "closeMenu" })
+            if (inside === true && facts.inputReady === true) {
+                actions.push({ type: "typeCap", cap: cap })
+                actions.push({ type: "releaseKey" })
+            }
+        }
         return { state: state, actions: actions, consumed: true }
+    }
     // A release is never gated: a key pressed before the keyboard went
     // not-ready must still lift, or the compositor repeats it.
     if (liftsOnRelease(cap)) actions.push({ type: "releaseKey" })

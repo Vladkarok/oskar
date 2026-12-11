@@ -2,7 +2,9 @@ import QtQuick
 import QtQuick.Controls
 import qs.Commons
 import "EmojiPage.js" as EmojiGrid
+import "InputProfile.js" as InputProfile
 import "KeyboardLayout.js" as Layout
+import "SettingsPlacement.js" as SettingsPlacement
 import "UiStrings.js" as UiStrings
 
 // The panel's own emoji page. Lives on the settings overlay window beside
@@ -39,6 +41,9 @@ Rectangle {
     // applied by the panel as x/y; this only feeds the clamp below.
     property real hostWidth: 0
     property real hostHeight: 0
+    property real fullOverlayHeight: 0
+    property real minTargetPx: 0
+    readonly property bool touchMode: minTargetPx > 0
 
     // The free-drag affordance, wired from the
     // panel's emoji_drag setting. Off (the default) means no strip, no
@@ -349,8 +354,10 @@ Rectangle {
     readonly property real naturalPageHeight: pageMargin * 2 + headerRow.height
         + 1 + tabsFlow.height + gridIdealHeight + contentSpacing * 4 + noteHeight
         + (dragEnabled ? stripHeight + contentSpacing : 0)
-    readonly property real maxPageHeight: hostHeight > 0
-        ? Math.max(0, hostHeight - tokens.space(6) * 2) : tokens.space(120)
+    readonly property real maxPageHeight: hostHeight > 0 || fullOverlayHeight > 0
+        ? SettingsPlacement.overlayMaxHeight(hostHeight, fullOverlayHeight,
+            tokens.space(220), tokens.space(6))
+        : tokens.space(120)
     height: Math.min(naturalPageHeight, maxPageHeight)
 
     // The card's own panel-radius token — an override on panelRadius is
@@ -447,7 +454,8 @@ Rectangle {
         Item {
             id: headerRow
             width: parent.width
-            height: tokens.space(32)
+            height: InputProfile.touchTarget(tokens.space(32),
+                emojiRoot.touchMode ? tokens.space(36) : 0)
 
             Rectangle {
                 id: searchField
@@ -648,8 +656,9 @@ Rectangle {
                         verticalCenter: parent.verticalCenter
                     }
                     visible: emojiRoot.query !== "" || emojiRoot.pendingDeadSym !== ""
-                    width: tokens.space(24)
-                    height: tokens.space(24)
+                    width: InputProfile.touchTarget(tokens.space(24),
+                        emojiRoot.touchMode ? tokens.space(30) : 0)
+                    height: width
                     radius: width / 2
                     color: clearArea.pressed ? tokens.accent
                         : clearArea.containsMouse ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
@@ -690,8 +699,10 @@ Rectangle {
                     rightMargin: emojiRoot.contentSpacing
                     verticalCenter: parent.verticalCenter
                 }
-                width: tokens.space(32)
-                height: tokens.space(30)
+                width: InputProfile.touchTarget(tokens.space(32),
+                    emojiRoot.touchMode ? tokens.space(36) : 0)
+                height: InputProfile.touchTarget(tokens.space(30),
+                    emojiRoot.touchMode ? tokens.space(36) : 0)
                 radius: tokens.cornerRadius
                 color: toneArea.pressed ? tokens.accent
                     : emojiRoot.tonePickerOpen || toneArea.containsMouse
@@ -709,8 +720,15 @@ Rectangle {
                 ChromeChip {
                     id: toneArea
                     text: UiStrings.tr("emoji.chooseTone", emojiRoot.uiLang)
+                    grow: InputProfile.chromeHitGrowth(
+                        toneButton.height, emojiRoot.contentSpacing,
+                        emojiRoot.pageMargin, emojiRoot.contentSpacing,
+                        emojiRoot.minTargetPx)
                     hoverShows: emojiRoot.tooltipHoverShows
                     holdActsOnRelease: false
+                    onSourceObserved: function (source) {
+                        emojiRoot.pointerSourceObserved(source)
+                    }
                     onActivated: function (source) {
                         emojiRoot.pointerSourceObserved(source)
                         emojiRoot.tonePickerOpen = !emojiRoot.tonePickerOpen
@@ -724,8 +742,9 @@ Rectangle {
                     right: parent.right
                     verticalCenter: parent.verticalCenter
                 }
-                width: tokens.space(30)
-                height: tokens.space(30)
+                width: InputProfile.touchTarget(tokens.space(30),
+                    emojiRoot.touchMode ? tokens.space(36) : 0)
+                height: width
                 radius: tokens.cornerRadius
                 color: emojiCloseArea.pressed ? tokens.urgent
                     : emojiCloseArea.containsMouse
@@ -748,7 +767,14 @@ Rectangle {
                 ChromeChip {
                     id: emojiCloseArea
                     text: UiStrings.tr("action.close", emojiRoot.uiLang)
+                    grow: InputProfile.chromeHitGrowth(
+                        emojiCloseBtn.height, emojiRoot.contentSpacing,
+                        emojiRoot.pageMargin, emojiRoot.contentSpacing,
+                        emojiRoot.minTargetPx)
                     hoverShows: emojiRoot.tooltipHoverShows
+                    onSourceObserved: function (source) {
+                        emojiRoot.pointerSourceObserved(source)
+                    }
                     onActivated: function (source) {
                         emojiRoot.pointerSourceObserved(source)
                         emojiRoot.dismissed()
@@ -789,7 +815,8 @@ Rectangle {
                     property bool active: !emojiRoot.searching
                         && groupValue === emojiRoot.activeGroup
                     width: tabsFlow.tabWidth
-                    height: tokens.space(30)
+                    height: InputProfile.touchTarget(tokens.space(30),
+                        emojiRoot.touchMode ? tokens.space(40) : 0)
                     radius: tokens.cornerRadius
                     color: tabArea.pressed ? tokens.accent
                         : active ? "transparent"
@@ -817,7 +844,11 @@ Rectangle {
                         Accessible.name: parent.groupValue === "__usage__"
                             ? UiStrings.tr("emoji.recent", emojiRoot.uiLang)
                             : parent.groupValue
-                        onClicked: {
+                        onPressed: function (mouse) {
+                            emojiRoot.pointerSourceObserved(mouse.source)
+                        }
+                        onClicked: function (mouse) {
+                            emojiRoot.pointerSourceObserved(mouse.source)
                             // A tab pick answers as "show me this group": a
                             // standing search yields, or the pick would look
                             // dead — the ranked results outrank the slice
@@ -864,6 +895,7 @@ Rectangle {
                 // the trailing gap back as its own margin.
                 cellWidth: emojiRoot.cellSize + emojiRoot.gridGap
                 cellHeight: emojiRoot.cellSize + emojiRoot.gridGap
+                pressDelay: emojiRoot.touchMode ? 80 : 0
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {
@@ -1045,7 +1077,8 @@ Rectangle {
             rightMargin: emojiRoot.pageMargin
         }
         width: toneOptions.implicitWidth + tokens.space(6) * 2
-        height: tokens.space(34)
+        height: InputProfile.touchTarget(tokens.space(34),
+            emojiRoot.touchMode ? tokens.space(46) : 0)
         radius: tokens.cornerRadius
         color: tokens.panelBackground
         border.color: tokens.accent
@@ -1059,8 +1092,9 @@ Rectangle {
                 model: EmojiGrid.SKIN_TONES
                 Rectangle {
                     readonly property bool active: modelData.value === emojiRoot.skinTone
-                    width: tokens.space(26)
-                    height: tokens.space(26)
+                    width: InputProfile.touchTarget(tokens.space(26),
+                        emojiRoot.touchMode ? tokens.space(38) : 0)
+                    height: width
                     radius: tokens.cornerRadius
                     color: toneChoiceArea.pressed ? tokens.accent
                         : toneChoiceArea.containsMouse
@@ -1082,7 +1116,11 @@ Rectangle {
                             ? UiStrings.tr(EmojiGrid.toneNameId(modelData.value),
                                 emojiRoot.uiLang)
                             : modelData.label
-                        onClicked: {
+                        onPressed: function (mouse) {
+                            emojiRoot.pointerSourceObserved(mouse.source)
+                        }
+                        onClicked: function (mouse) {
+                            emojiRoot.pointerSourceObserved(mouse.source)
                             emojiRoot.skinToneChosen(modelData.value)
                             emojiRoot.tonePickerOpen = false
                         }

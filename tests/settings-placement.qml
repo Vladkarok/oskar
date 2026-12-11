@@ -155,6 +155,22 @@ QtObject {
                 a: 128 / 255 }), alpha.value)
         })
 
+        T.test("overlayMaxHeight enforces a usable floor on ultra-short viewports without changing normal screens", function () {
+            // Normal desktop (1080p leftover ~700px): untouched leftover budget.
+            T.equal(Place.overlayMaxHeight(700, 1046, 220, 6), 688)
+            // Ultra-short scaled screen (1024x600@1.5x -> logical 683x400, bar 34,
+            // band ~290 -> leftover 76, fullOverlay 366): grows to 220px floor.
+            T.equal(Place.overlayMaxHeight(76, 366, 220, 6), 220)
+            // Floor itself never exceeds usable fullOverlay minus gaps.
+            T.equal(Place.overlayMaxHeight(40, 180, 220, 6), 168)
+            // centreInLeftover keeps a floor-sized overlay inside the output.
+            var shortOut = { x: 0, y: 34, w: 683, h: 366 }
+            var shortBand = { x: 0, y: 110, w: 683, h: 290 }
+            var pos = Place.centreInLeftover(shortOut, shortBand, { w: 360, h: 220 })
+            T.equal(pos.y >= shortOut.y, true)
+            T.equal(pos.y + 220 <= shortOut.y + shortOut.h, true)
+        })
+
         Qt.exit(T.report("settings-placement"))
     }
 }

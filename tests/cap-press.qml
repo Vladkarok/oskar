@@ -660,6 +660,32 @@ QtObject {
             T.deepEqual(releaseUnderDrain.event, { type: "release", dropRestore: true })
         })
 
+        T.test("touch slow tap past hold threshold types base cap if finger never slid to a variant", function () {
+            var touch = facts({ profile: "touch" })
+            var p = CapPress.press(CapPress.initial(), columnCap(), capA, touch)
+            T.equal(p.actions[1].ms, HoldColumn.HOLD_THRESHOLD_TOUCH_MS)
+            var t = CapPress.tick(p.state, "hold", touch, HoldColumn.HOLD_THRESHOLD_TOUCH_MS)
+            T.deepEqual(kinds(t), ["openMenu"])
+            var menuTouch = menuFacts(capA, { profile: "touch" })
+            // Lifting inside the base cap without sliding onto a strip entry
+            // recovers as a base tap instead of leaving a dead strip.
+            var liftIn = CapPress.release(t.state, columnCap(), capA, true, true,
+                menuTouch, HoldColumn.HOLD_THRESHOLD_TOUCH_MS + 40)
+            T.deepEqual(kinds(liftIn), ["closeMenu", "typeCap", "releaseKey"])
+            T.equal(liftIn.consumed, true)
+            // Sliding off the cap cancels without typing.
+            var liftOut = CapPress.release(t.state, columnCap(), capA, false, false,
+                menuTouch, HoldColumn.HOLD_THRESHOLD_TOUCH_MS + 40)
+            T.deepEqual(kinds(liftOut), ["closeMenu"])
+            T.equal(liftOut.consumed, true)
+            // Mouse still keeps its menu standing on release over the base cap.
+            var mouseMenu = menuFacts(capA)
+            var mouseLift = CapPress.release(t.state, columnCap(), capA, true, true,
+                mouseMenu, HOLD + 40)
+            T.deepEqual(kinds(mouseLift), [])
+            T.equal(mouseLift.consumed, true)
+        })
+
         Qt.exit(T.report("cap-press"))
     }
 }

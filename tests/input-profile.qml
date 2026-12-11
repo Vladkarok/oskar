@@ -192,6 +192,13 @@ QtObject {
                 { left: 4, right: 4, up: 3, down: 2 })
         })
 
+        T.test("touchTarget raises small controls under touch and leaves mouse untouched", function () {
+            T.equal(InputProfile.touchTarget(24, 0), 24)
+            T.equal(InputProfile.touchTarget(24, 34), 34)
+            T.equal(InputProfile.touchTarget(40, 34), 40)
+            T.equal(InputProfile.touchTarget(30, 44), 44)
+        })
+
         T.test("a chip already at the floor grows nothing", function () {
             T.deepEqual(InputProfile.chromeHitGrowth(44, 8, 16, 16, 44),
                 { left: 0, right: 0, up: 0, down: 0 })

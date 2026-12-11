@@ -2,6 +2,7 @@ import QtQuick
 import qs.Commons
 import qs.Ui
 import "Config.js" as ConfigFile
+import "InputProfile.js" as InputProfile
 import "UiStrings.js" as UiStrings
 
 // One colour row: label, then one control group — the current-colour
@@ -55,7 +56,10 @@ Item {
     property bool invalid: false
     property bool draftDirty: false
     readonly property bool editingThis: surfaces.hexEditing && surfaces.hexEditField === fieldName
-    readonly property real controlLineHeight: tokens.space(26)
+    readonly property bool touchMode: !!(surfaces && surfaces.inputAfford
+        && surfaces.inputAfford.minChromeTargetPx > 0)
+    readonly property real controlLineHeight: InputProfile.touchTarget(
+        tokens.space(26), touchMode ? tokens.space(34) : 0)
 
     width: parent ? parent.width : 0
     implicitHeight: Math.max(rowLabel.implicitHeight, controlLines.implicitHeight)
@@ -201,7 +205,8 @@ Item {
             Rectangle {
                 id: currentColourSquare
                 visible: colorRow.colourShown
-                width: tokens.space(24)
+                width: InputProfile.touchTarget(tokens.space(24),
+                    colorRow.touchMode ? tokens.space(34) : 0)
                 height: colorRow.controlLineHeight
                 radius: tokens.space(4)
                 color: Util.alpha(tokens.foreground, tokens.normalFillAlpha)

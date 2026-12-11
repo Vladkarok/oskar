@@ -83,6 +83,22 @@ Item {
             if (p.x >= 0 && p.x <= item.width && p.y >= 0 && p.y <= item.height)
                 return i
         }
+        // Inside the strip's outer card (e.g. the 3 px gap between entries):
+        // snap to the nearest horizontal entry so a finger lift never drops.
+        var cardPt = menu.mapToItem(holdMenu, point.x, point.y)
+        if (cardPt.x >= 0 && cardPt.x <= holdMenu.width
+                && cardPt.y >= 0 && cardPt.y <= holdMenu.height) {
+            var bestIdx = -1
+            var bestDist = Infinity
+            for (var j = 0; j < entryRepeater.count; j++) {
+                var e = entryRepeater.itemAt(j)
+                if (!e) continue
+                var ep = menu.mapToItem(e, point.x, point.y)
+                var d = Math.abs(ep.x - e.width / 2)
+                if (d < bestDist) { bestDist = d; bestIdx = j }
+            }
+            return bestIdx
+        }
         return -1
     }
 

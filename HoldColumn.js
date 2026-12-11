@@ -29,6 +29,13 @@
 /// press line at threshold, so no repeat can have started whatever the
 /// user's settings say.
 var HOLD_THRESHOLD_MS = 320
+// Touch fingers linger slightly longer than deliberate mouse clicks, so touch
+// uses a 450 ms long-press floor before popping the hold strip.
+var HOLD_THRESHOLD_TOUCH_MS = 450
+
+function thresholdFor(profile) {
+    return profile === "touch" ? HOLD_THRESHOLD_TOUCH_MS : HOLD_THRESHOLD_MS
+}
 
 /// The hold column for one position's caps facts: an array of
 /// `{ level, text }` for levels 3..4 in level order, or an empty array

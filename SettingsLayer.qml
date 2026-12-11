@@ -181,6 +181,7 @@ Item {
                 visible: root.surfaces.popoverOpen
                 hostWidth: root.leftoverBox.w
                 hostHeight: root.leftoverBox.h
+                fullOverlayHeight: root.overlayBox.h
                 x: root.popoverPlace.x
                 y: root.popoverPlace.y
                 onCustomColourRequested: function (fieldName, labelText) {
@@ -214,6 +215,7 @@ Item {
                 oldColor: root.surfaces.customEditorOldColor
                 hostWidth: root.leftoverBox.w
                 hostHeight: root.leftoverBox.h
+                fullOverlayHeight: root.overlayBox.h
                 x: root.editorPlace.x
                 y: root.editorPlace.y
                 onDismissed: root.surfaces.closeCustomEditor()

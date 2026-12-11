@@ -35,6 +35,7 @@ MouseArea {
     readonly property alias tooltip: help
 
     signal activated(int source)
+    signal sourceObserved(int source)
     signal holdStarted()
     signal holdEnded()
 
@@ -46,6 +47,7 @@ MouseArea {
     hoverEnabled: true
     property bool touchHeld: false
     property bool _heldGesture: false
+    onPressed: function (mouse) { chip.sourceObserved(mouse.source) }
     onPressAndHold: {
         _heldGesture = true
         if (chip.holdHelp) {

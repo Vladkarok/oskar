@@ -158,21 +158,23 @@ Item {
     readonly property var inputAfford: InputProfile.affordances(
         root.effectiveInputProfile)
 
-    // Chrome hit targets, invisible growth only (no visual redesign): the
-    // arithmetic is InputProfile.chromeHitGrowth's — the
-    // per-side need toward the profile's floor (0 in mouse, so the chips
-    // are byte-today there), capped by the room each control truly owns.
-    // The header's standing chips are 30px tall with cellGap*2 of bar
-    // above them and cellGap below (below THAT the keyboard sibling
-    // outranks them in z, so growing past the bar is dead area); the
-    // failure-path service chips are 28px on the same centre line.
+    // Chrome hit targets: invisible growth toward the profile's 44px touch
+    // floor (zero in mouse mode, byte-identical to shipped geometry). Under
+    // touch, header gaps and bottom room widen just enough so every 30px chip
+    // reaches a full 44x44 non-overlapping target.
+    readonly property real chromeGap: inputAfford.minChromeTargetPx > 0
+        ? Math.max(keyboard.cellGap, tokens.space(14)) : keyboard.cellGap
+    readonly property real chromeTopRoom: inputAfford.minChromeTargetPx > 0
+        ? Math.max(keyboard.cellGap * 2, tokens.space(7)) : keyboard.cellGap * 2
+    readonly property real chromeBottomMargin: inputAfford.minChromeTargetPx > 0
+        ? Math.max(keyboard.cellGap, tokens.space(7)) : keyboard.cellGap
     readonly property var chromeHitGrow30: InputProfile.chromeHitGrowth(
-        tokens.space(30), keyboard.cellGap,
-        keyboard.cellGap * 2, keyboard.cellGap,
+        tokens.space(30), root.chromeGap,
+        root.chromeTopRoom, root.chromeBottomMargin,
         inputAfford.minChromeTargetPx)
     readonly property var chromeHitGrow28: InputProfile.chromeHitGrowth(
-        tokens.space(28), keyboard.cellGap,
-        keyboard.cellGap * 2 + 1, keyboard.cellGap + 1,
+        tokens.space(28), root.chromeGap,
+        root.chromeTopRoom + 1, root.chromeBottomMargin + 1,
         inputAfford.minChromeTargetPx)
 
     /// The one writer of the observation. Every MouseArea that handles a
@@ -1597,7 +1599,7 @@ Item {
             Item {
                 id: dragBar
                 width: parent.width
-                height: tokens.space(30) + keyboard.cellGap * 3
+                height: tokens.space(30) + root.chromeTopRoom + root.chromeBottomMargin
                 // In docked mode on wide screens, align the header clusters
                 // with the centred keyboard grid instead of stranding them in
                 // empty side wings. Zero in floating mode and on narrow widths.
@@ -1640,6 +1642,7 @@ Item {
                     // leaves the card somewhere — same reasoning as the cancel
                     // path on the key caps. No key can be held by this
                     // MouseArea: it covers the bar, which has no caps in it.
+                    onPressed: function (mouse) { root.observePointerSource(mouse.source) }
                     onReleased: root.finishDrag()
                     onCanceled: root.finishDrag()
                 }
@@ -1719,7 +1722,7 @@ Item {
                     id: serviceActions
                     anchors.right: noticeEdge.left
                     anchors.verticalCenter: hintText.verticalCenter
-                    spacing: keyboard.cellGap
+                    spacing: root.chromeGap
                     visible: hintState.action !== undefined
                     z: 2
 
@@ -1810,7 +1813,7 @@ Item {
                         left: parent.left
                         leftMargin: dragBar.dockedInset + keyboard.cellGap * 2
                         bottom: parent.bottom
-                        bottomMargin: keyboard.cellGap
+                        bottomMargin: root.chromeBottomMargin
                     }
                     width: tokens.space(30)
                     height: tokens.space(30)
@@ -1869,6 +1872,7 @@ Item {
                         text: UiStrings.tr("tooltip.settings", root.uiLang)
                         grow: root.chromeHitGrow30
                         hoverShows: root.inputAfford.tooltipHoverShows
+                        onSourceObserved: function (source) { root.observePointerSource(source) }
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             settingsSurfaces.toggleGear()
@@ -1890,9 +1894,9 @@ Item {
                     visible: shape !== "hidden"
                     anchors {
                         left: settingsGear.right
-                        leftMargin: shape === "hidden" ? 0 : keyboard.cellGap
+                        leftMargin: shape === "hidden" ? 0 : root.chromeGap
                         bottom: parent.bottom
-                        bottomMargin: keyboard.cellGap
+                        bottomMargin: root.chromeBottomMargin
                     }
                     // Collapsed to nothing when hidden, not just invisible:
                     // the hint text anchors to this rectangle's RIGHT edge,
@@ -1958,6 +1962,7 @@ Item {
                         grow: root.chromeHitGrow30
                         hoverShows: false
                         holdHelp: false
+                        onSourceObserved: function (source) { root.observePointerSource(source) }
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             if (langCtl.shape !== "menu") {
@@ -1986,9 +1991,9 @@ Item {
                     visible: dictationHost.available
                     anchors {
                         right: modeChip.left
-                        rightMargin: dictationHost.available ? keyboard.cellGap : 0
+                        rightMargin: dictationHost.available ? root.chromeGap : 0
                         bottom: parent.bottom
-                        bottomMargin: keyboard.cellGap
+                        bottomMargin: root.chromeBottomMargin
                     }
                     width: dictationHost.available ? tokens.space(30) : 0
                     height: tokens.space(30)
@@ -2070,6 +2075,7 @@ Item {
                         grow: root.chromeHitGrow30
                         enabled: !dictationHost.busy
                         hoverShows: root.inputAfford.tooltipHoverShows
+                        onSourceObserved: function (source) { root.observePointerSource(source) }
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             dictationHost.toggle()
@@ -2089,9 +2095,9 @@ Item {
                         right: dismissBtn.left
                         // Wider separation before Close so a near-miss on Mode
                         // never dismisses the keyboard.
-                        rightMargin: keyboard.cellGap * 2
+                        rightMargin: Math.max(keyboard.cellGap * 2, root.chromeGap)
                         bottom: parent.bottom
-                        bottomMargin: keyboard.cellGap
+                        bottomMargin: root.chromeBottomMargin
                     }
                     width: modeChipRow.implicitWidth + keyboard.cellGap * 3
                     height: tokens.space(30)
@@ -2164,6 +2170,7 @@ Item {
                         hoverShows: root.inputAfford.tooltipHoverShows
                         holdHelp: false
                         cursorShape: Qt.PointingHandCursor
+                        onSourceObserved: function (source) { root.observePointerSource(source) }
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             settingsFacade.setMode(
@@ -2178,7 +2185,7 @@ Item {
                         right: parent.right
                         rightMargin: dragBar.dockedInset + keyboard.cellGap * 2
                         bottom: parent.bottom
-                        bottomMargin: keyboard.cellGap
+                        bottomMargin: root.chromeBottomMargin
                     }
                     width: tokens.space(30)
                     height: tokens.space(30)
@@ -2204,6 +2211,7 @@ Item {
                         text: UiStrings.tr("tooltip.closeKeyboard", root.uiLang)
                         grow: root.chromeHitGrow30
                         hoverShows: root.inputAfford.tooltipHoverShows
+                        onSourceObserved: function (source) { root.observePointerSource(source) }
                         onActivated: function (source) {
                             root.observePointerSource(source)
                             root.close()  // dismiss
@@ -2359,7 +2367,7 @@ Item {
                 anchors {
                     horizontalCenter: dragBar.horizontalCenter
                     bottom: dragBar.bottom
-                    bottomMargin: keyboard.cellGap
+                    bottomMargin: root.chromeBottomMargin
                 }
                 // Yield the centre header to error/recovery notices whenever
                 // paste itself is disabled (e.g. helper stopped), so messages
@@ -2375,11 +2383,11 @@ Item {
                 readonly property real maxCenterWidth: Math.max(tokens.space(30),
                     Math.min(tokens.space(240), Math.floor(2 * Math.min(
                         (dictationBtn.visible ? dictationBtn.x : modeChip.x)
-                            - dragBar.width / 2 - keyboard.cellGap,
+                            - dragBar.width / 2 - root.chromeGap,
                         dragBar.width / 2
                             - (langCtl.visible ? langCtl.x + langCtl.width
                                 : settingsGear.x + settingsGear.width)
-                            - keyboard.cellGap))))
+                            - root.chromeGap))))
                 width: root.clipboardKind === "text" || root.clipboardKind === "hidden"
                     ? Math.min(Math.max(tokens.space(30),
                         pasteLabel.implicitWidth + tokens.space(16)),
@@ -2493,11 +2501,17 @@ Item {
                     holdActsOnRelease: !holdPeeks
                     onHoldStarted: if (holdPeeks) root.startClipboardPeek()
                     onHoldEnded: if (holdPeeks) root.endClipboardPeek()
+                    onSourceObserved: function (source) { root.observePointerSource(source) }
                     // The mouse peek: while the pointer rests on the chip.
+                    // Always end on leave so switching from mouse to touch
+                    // mid-hover never leaves a stale peek open.
                     onContainsMouseChanged: {
-                        if (!root.inputAfford.tooltipHoverShows) return
-                        if (containsMouse) root.startClipboardPeek()
-                        else root.endClipboardPeek()
+                        if (!containsMouse) {
+                            root.endClipboardPeek()
+                            return
+                        }
+                        if (root.inputAfford.tooltipHoverShows)
+                            root.startClipboardPeek()
                     }
                     onActivated: function (source) {
                         root.observePointerSource(source)
@@ -2551,10 +2565,13 @@ Item {
                 // every row fills the menu edge-to-edge with no dead clicks,
                 // clamped to the card width so long names never overflow.
                 property real rowWidth: tokens.space(110)
+                readonly property real rowHeight: InputProfile.touchTarget(
+                    tokens.space(32),
+                    root.inputAfford.minChromeTargetPx > 0 ? tokens.space(42) : 0)
                 width: Math.min(rowWidth + keyboard.cellGap * 4,
                     Math.max(tokens.space(110), parent.width - keyboard.cellGap * 2))
                 height: Math.min(menuList.childrenRect.height,
-                    tokens.space(32) * 6 + Math.round(keyboard.cellGap * 2.5))
+                    rowHeight * 6 + Math.round(keyboard.cellGap * 2.5))
                     + keyboard.cellGap * 2
                 radius: tokens.cornerRadius
                 color: tokens.popupsBackground
@@ -2592,7 +2609,7 @@ Item {
                                 property bool current: entry.group
                                     === keyboard.groupCursor
                                 width: menuList.width
-                                height: tokens.space(32)
+                                height: languageMenu.rowHeight
                                 radius: tokens.cornerRadius
                                 // The current group reads as armed: accent fill,
                                 // knocked-out text — the locked-modifier idiom.
@@ -2610,7 +2627,11 @@ Item {
                                             root.uiLang, [entry.title])
                                         : UiStrings.tr("access.switchTo",
                                             root.uiLang, [entry.title])
-                                    onClicked: {
+                                    onPressed: function (mouse) {
+                                        root.observePointerSource(mouse.source)
+                                    }
+                                    onClicked: function (mouse) {
+                                        root.observePointerSource(mouse.source)
                                         languageMenu.close()
                                         if (!current)
                                             keyboard.switchToGroup(entry.group)
@@ -2749,9 +2770,11 @@ Item {
             skinTone: root.emojiSkinTone
             layoutCode: keyboard.activeLayoutCode
             tooltipHoverShows: root.inputAfford.tooltipHoverShows === true
+            minTargetPx: root.inputAfford.minChromeTargetPx || 0
             uiLang: root.uiLang
             hostWidth: settingsLayerHost.leftoverBox.w
             hostHeight: settingsLayerHost.leftoverBox.h
+            fullOverlayHeight: settingsLayerHost.overlayBox.h
             // Placement is the panel's (applyEmojiPosition) — x/y are
             // written, never bound, because a strip drag would destroy
             // any binding (the card's own lesson). The drag's clamp is

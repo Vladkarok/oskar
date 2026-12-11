@@ -92,20 +92,41 @@ function fitSizeInLeftover(output, band, size, gap) {
     return { w: w, h: h }
 }
 
+// Budget overlay max height: strictly inside `leftoverH` on normal screens,
+// but on ultra-short scaled viewports (e.g. 1024x600@1.5x) where `leftoverH`
+// would crush Settings or the Emoji grid below `minContentH`, allow growing
+// up to `Math.min(fullOverlayH - 2 * gap, minContentH)` over the band edge.
+function overlayMaxHeight(leftoverH, fullOverlayH, minContentH, gap) {
+    var g = isFinite(gap) && gap >= 0 ? gap : 0
+    var avail = Math.max(0, (isFinite(leftoverH) ? leftoverH : 0) - 2 * g)
+    var full = Math.max(0, (isFinite(fullOverlayH) ? fullOverlayH : 0) - 2 * g)
+    var floor = isFinite(minContentH) && minContentH > 0 ? minContentH : 0
+    if (avail < floor && full > avail)
+        return Math.min(full, floor)
+    return avail
+}
+
 function centreInLeftover(output, band, size) {
     var leftover = leftoverRect(output, band)
     var w = size && isFinite(size.w) ? size.w : 0
     var h = size && isFinite(size.h) ? size.h : 0
     if (!validBox(output) || w <= 0 || h <= 0) return { x: 0, y: 0 }
     var x = leftover.x + (leftover.w - w) / 2
-    var y = leftover.y + (leftover.h - h) / 2
     var minX = leftover.x
-    var minY = leftover.y
     var maxX = leftover.x + leftover.w - w
-    var maxY = leftover.y + leftover.h - h
-    if (maxX < minX) x = leftover.x
+    if (maxX < minX) x = output.x + Math.max(0, (output.w - w) / 2)
     else x = Math.max(minX, Math.min(x, maxX))
-    if (maxY < minY) y = leftover.y
-    else y = Math.max(minY, Math.min(y, maxY))
+
+    var y
+    if (h <= leftover.h) {
+        y = leftover.y + (leftover.h - h) / 2
+        y = Math.max(leftover.y, Math.min(y, leftover.y + leftover.h - h))
+    } else {
+        // Ultra-short viewport fallback: keep the floor-sized overlay inside
+        // the usable output rather than spilling off the bottom edge.
+        var outMaxY = output.y + output.h - h
+        y = outMaxY < output.y ? output.y
+            : Math.max(output.y, Math.min(leftover.y, outMaxY))
+    }
     return { x: Math.round(x), y: Math.round(y) }
 }

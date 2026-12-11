@@ -4,6 +4,8 @@ import qs.Commons
 import qs.Ui
 import "Config.js" as ConfigFile
 import "Dwell.js" as Dwell
+import "InputProfile.js" as InputProfile
+import "SettingsPlacement.js" as SettingsPlacement
 import "UiStrings.js" as UiStrings
 
 // The settings popover. Lives on its own overlay window,
@@ -36,6 +38,13 @@ Rectangle {
     // applied by the panel as x/y; this only clamps to the output.
     property real hostWidth: 0
     property real hostHeight: 0
+    property real fullOverlayHeight: 0
+    readonly property bool touchMode: !!(surfaces && surfaces.inputAfford
+        && surfaces.inputAfford.minChromeTargetPx > 0)
+    readonly property real chipSize: InputProfile.touchTarget(tokens.space(24),
+        touchMode ? tokens.space(34) : 0)
+    readonly property real rowHeight: InputProfile.touchTarget(tokens.space(28),
+        touchMode ? tokens.space(36) : 0)
 
     // Reset-all's confirmation state, inline in the footer, reset when
     // the popover closes.
@@ -212,11 +221,11 @@ Rectangle {
 
         Rectangle { width: probeSwitch.trackWidth; height: 1 }
         ToggleSwitch { id: probeSwitch; visible: false }
-        Rectangle { width: tokens.space(24); height: 1 }
-        Rectangle { width: tokens.space(24); height: 1 }
+        Rectangle { width: popoverRoot.chipSize; height: 1 }
+        Rectangle { width: popoverRoot.chipSize; height: 1 }
         Rectangle { width: tokens.space(76); height: 1 }
-        Rectangle { width: tokens.space(24); height: 1 }
-        Rectangle { width: tokens.space(24); height: 1 }
+        Rectangle { width: popoverRoot.chipSize; height: 1 }
+        Rectangle { width: popoverRoot.chipSize; height: 1 }
     }
     // The widest choice row plus its reset chip must fit the zone too, or
     // the chip is cut off at the popover's edge. The shell's chips size to
@@ -228,7 +237,7 @@ Rectangle {
         emojiPickingControl.implicitWidth, emojiPageSizeControl.implicitWidth,
         emojiDragControl.implicitWidth, lookControl.implicitWidth)
     readonly property real controlZoneWidth: Math.max(controlProbe.implicitWidth,
-        widestChoice + tokens.space(6) + tokens.space(24))
+        widestChoice + tokens.space(6) + popoverRoot.chipSize)
 
     // Fixed compact width — fixed by CONTENT: the control column x plus the
     // widest control block any row lays down, plus the popover's own
@@ -242,8 +251,10 @@ Rectangle {
         ? Math.max(0, hostWidth - tokens.space(6) * 2) : naturalWidth
     width: maxPopoverWidth > 0 ? Math.min(naturalWidth, maxPopoverWidth)
         : naturalWidth
-    readonly property real maxPopoverHeight: hostHeight > 0
-        ? Math.max(0, hostHeight - tokens.space(6) * 2) : tokens.space(120)
+    readonly property real maxPopoverHeight: hostHeight > 0 || fullOverlayHeight > 0
+        ? SettingsPlacement.overlayMaxHeight(hostHeight, fullOverlayHeight,
+            tokens.space(220), tokens.space(6))
+        : tokens.space(120)
     height: Math.min(Math.max(stickyHeader.height + contentColumn.implicitHeight + tokens.space(10) * 2 + tokens.space(6),
         tokens.space(120)), maxPopoverHeight)
     radius: tokens.panelRadius
@@ -336,8 +347,9 @@ Rectangle {
         property bool canStep: true
         property string accessName: ""
         property string tipText: ""
-        width: tokens.space(24)
-        height: tokens.space(24)
+        signal stepRequested()
+        width: popoverRoot.chipSize
+        height: popoverRoot.chipSize
         horizontalPadding: 0
         verticalPadding: 0
         bordered: true
@@ -348,6 +360,49 @@ Rectangle {
         opacity: canStep ? 1 : 0.4
         Accessible.role: Accessible.Button
         Accessible.name: accessName
+        // Hold-to-repeat so stepping across wide ranges (e.g. dwell delay
+        // 400..2000ms) never requires 16 separate taps.
+        property bool heldRepeated: false
+        onPressedChanged: {
+            if (pressed && canStep && enabled) {
+                heldRepeated = false
+                repeatDelay.restart()
+            } else {
+                repeatDelay.stop()
+                repeatTick.stop()
+            }
+        }
+        onCanStepChanged: if (!canStep) { repeatDelay.stop(); repeatTick.stop() }
+        onClicked: {
+            if (heldRepeated) {
+                heldRepeated = false
+                return
+            }
+            stepRequested()
+        }
+        Timer {
+            id: repeatDelay
+            interval: 380
+            repeat: false
+            onTriggered: {
+                if (!stepButton.pressed || !stepButton.canStep || !stepButton.enabled) return
+                stepButton.heldRepeated = true
+                stepButton.stepRequested()
+                repeatTick.restart()
+            }
+        }
+        Timer {
+            id: repeatTick
+            interval: 110
+            repeat: true
+            onTriggered: {
+                if (!stepButton.pressed || !stepButton.canStep || !stepButton.enabled) {
+                    stop()
+                    return
+                }
+                stepButton.stepRequested()
+            }
+        }
         HoverTooltip {
             text: stepButton.tipText
             hovered: popoverRoot.surfaces.inputAfford.tooltipHoverShows
@@ -371,7 +426,7 @@ Rectangle {
         property bool writable: true
         signal stepped(int value)
         width: stepRow.width
-        height: tokens.space(24)
+        height: popoverRoot.chipSize
 
         function target(direction) {
             return ConfigFile.stepTarget(stepper.value, direction, stepper.step,
@@ -395,7 +450,7 @@ Rectangle {
                 enabled: settings.healthy && stepper.writable
                 accessName: UiStrings.tr("access.decreaseValue", popoverRoot.lang)
                 tipText: UiStrings.tr("settings.decrease", popoverRoot.lang)
-                onClicked: stepper.bump(-1)
+                onStepRequested: stepper.bump(-1)
             }
 
             Item {
@@ -403,7 +458,7 @@ Rectangle {
                 // dwell delay reaches four digits, and a clipped number
                 // in a stepper is a wrong number.
                 width: Math.max(tokens.space(28), valueText.implicitWidth)
-                height: tokens.space(24)
+                height: popoverRoot.chipSize
 
                 Text {
                     id: valueText
@@ -422,7 +477,7 @@ Rectangle {
                 enabled: settings.healthy && stepper.writable
                 accessName: UiStrings.tr("access.increaseValue", popoverRoot.lang)
                 tipText: UiStrings.tr("settings.increase", popoverRoot.lang)
-                onClicked: stepper.bump(1)
+                onStepRequested: stepper.bump(1)
             }
         }
     }
@@ -458,7 +513,8 @@ Rectangle {
 
         Item {
             width: parent.width
-            height: tokens.space(26)
+            height: InputProfile.touchTarget(tokens.space(26),
+                popoverRoot.touchMode ? tokens.space(36) : 0)
 
             Text {
                 anchors {
@@ -478,8 +534,9 @@ Rectangle {
                     right: parent.right
                     verticalCenter: parent.verticalCenter
                 }
-                width: tokens.space(26)
-                height: tokens.space(26)
+                width: InputProfile.touchTarget(tokens.space(26),
+                    popoverRoot.touchMode ? tokens.space(36) : 0)
+                height: width
                 radius: tokens.cornerRadius
                 color: settingsCloseHit.pressed ? tokens.urgent
                     : settingsCloseHit.containsMouse
@@ -534,7 +591,7 @@ Rectangle {
                 Rectangle {
                     property var jumpItem: modelData
                     width: jumpLabel.implicitWidth + tokens.space(12)
-                    height: tokens.space(24)
+                    height: popoverRoot.chipSize
                     radius: tokens.cornerRadius
                     color: jumpHit.pressed ? tokens.accent
                         : jumpHit.containsMouse
@@ -581,9 +638,9 @@ Rectangle {
             rightMargin: tokens.space(10)
             bottomMargin: tokens.space(10)
         }
-        contentWidth: width
+        contentWidth: contentColumn.width
         contentHeight: contentColumn.implicitHeight
-        interactive: contentHeight > height
+        interactive: contentHeight > height || contentWidth > width
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         ScrollBar.vertical: ScrollBar {
@@ -598,11 +655,23 @@ Rectangle {
             }
             background: Item { implicitWidth: tokens.space(6) }
         }
+        ScrollBar.horizontal: ScrollBar {
+            policy: contentFlickable.contentWidth > contentFlickable.width
+                ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            implicitHeight: tokens.space(6)
+            contentItem: Rectangle {
+                implicitHeight: tokens.space(4)
+                radius: height / 2
+                color: parent.pressed ? tokens.accent
+                    : Util.alpha(tokens.foreground, parent.hovered ? 0.45 : 0.28)
+            }
+            background: Item { implicitHeight: tokens.space(6) }
+        }
 
         Column {
             id: contentColumn
-            anchors.left: parent.left
-            anchors.right: parent.right
+            width: Math.max(contentFlickable.width,
+                popoverRoot.naturalWidth - tokens.space(10) * 2)
             spacing: tokens.space(7)
 
             // The malformed-file notice sits ABOVE every section so an
@@ -654,7 +723,7 @@ Rectangle {
             // names the action.
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
@@ -694,7 +763,7 @@ Rectangle {
             // once, through chooseSizePreset.
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
@@ -733,7 +802,7 @@ Rectangle {
             // rest of the card is speaking — so only "Auto" translates.
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
@@ -785,7 +854,7 @@ Rectangle {
             // this row only writes the setting.
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
@@ -846,7 +915,7 @@ Rectangle {
             // movement, no config write — like choosing the active preset.
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
@@ -950,7 +1019,7 @@ Rectangle {
 
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
                 SettingsRowLabel {
                     text: UiStrings.tr("settings.row.emojiPicking", popoverRoot.lang)
@@ -989,7 +1058,7 @@ Rectangle {
 
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
                 SettingsRowLabel {
                     text: UiStrings.tr("settings.row.emojiPageSize", popoverRoot.lang)
@@ -1024,7 +1093,7 @@ Rectangle {
             // arrives as "true"/"false" and must be written a real boolean).
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
                 SettingsRowLabel {
                     text: UiStrings.tr("settings.row.emojiDrag", popoverRoot.lang)
@@ -1071,7 +1140,7 @@ Rectangle {
 
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
@@ -1107,7 +1176,7 @@ Rectangle {
             // border off.
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy && settings.dwellEnabled ? 1 : 0.55
 
                 SettingsRowLabel {
@@ -1163,7 +1232,7 @@ Rectangle {
             // carries no reset: each segment is itself the way back.
             Item {
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 opacity: settings.healthy ? 1 : 0.55
 
                 SettingsRowLabel {
@@ -1207,7 +1276,7 @@ Rectangle {
 
                 Item {
                     width: parent.width
-                    height: tokens.space(28)
+                    height: popoverRoot.rowHeight
                     opacity: settings.healthy ? 1 : 0.55
 
                     SettingsRowLabel {
@@ -1248,7 +1317,7 @@ Rectangle {
                 // writes, like the border colour with the border off.
                 Item {
                     width: parent.width
-                    height: tokens.space(28)
+                    height: popoverRoot.rowHeight
                     readonly property bool applies:
                         settings.mode !== ConfigFile.MODE_DOCKED
                     opacity: settings.healthy && applies ? 1 : 0.55
@@ -1393,7 +1462,7 @@ Rectangle {
             Item {
                 id: resetAllRow
                 width: parent.width
-                height: tokens.space(28)
+                height: popoverRoot.rowHeight
                 visible: Object.keys(settings.overrides).length > 0
 
                 Button {
@@ -1403,7 +1472,7 @@ Rectangle {
                     }
                     visible: !popoverRoot.resetAllArmed
                     enabled: settings.healthy
-                    height: tokens.space(24)
+                    height: popoverRoot.chipSize
                     verticalPadding: 0
                     bordered: true
                     text: UiStrings.tr("settings.resetAll", popoverRoot.lang)
@@ -1430,7 +1499,7 @@ Rectangle {
                     // inside its own.
                     Item {
                         width: confirmPrompt.implicitWidth
-                        height: tokens.space(24)
+                        height: popoverRoot.chipSize
 
                         Text {
                             id: confirmPrompt
@@ -1447,7 +1516,7 @@ Rectangle {
                     // the close button's own.
                     Rectangle {
                         width: confirmResetLabel.implicitWidth + tokens.space(8) * 2
-                        height: tokens.space(24)
+                        height: popoverRoot.chipSize
                         radius: tokens.cornerRadius
                         color: tokens.urgent
 
@@ -1475,7 +1544,7 @@ Rectangle {
                     }
 
                     Button {
-                        height: tokens.space(24)
+                        height: popoverRoot.chipSize
                         verticalPadding: 0
                         bordered: true
                         text: UiStrings.tr("settings.keep", popoverRoot.lang)

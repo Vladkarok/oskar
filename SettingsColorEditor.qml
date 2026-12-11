@@ -2,6 +2,8 @@ import QtQuick
 import QtQuick.Controls
 import qs.Commons
 import "Config.js" as ConfigFile
+import "InputProfile.js" as InputProfile
+import "SettingsPlacement.js" as SettingsPlacement
 import "UiStrings.js" as UiStrings
 
 // WinUI-style custom colour editor: large hue×saturation square, thin
@@ -194,13 +196,18 @@ Rectangle {
 
     property real hostWidth: 0
     property real hostHeight: 0
+    property real fullOverlayHeight: 0
+    readonly property bool touchMode: !!(surfaces && surfaces.inputAfford
+        && surfaces.inputAfford.minChromeTargetPx > 0)
 
     implicitWidth: tokens.space(10) * 2 + editorRow.implicitWidth
     implicitHeight: tokens.space(10) * 2 + editorColumn.implicitHeight
     readonly property real maxEditorWidth: hostWidth > 0
         ? Math.max(0, hostWidth - tokens.space(6) * 2) : implicitWidth
-    readonly property real maxEditorHeight: hostHeight > 0
-        ? Math.max(0, hostHeight - tokens.space(6) * 2) : implicitHeight
+    readonly property real maxEditorHeight: hostHeight > 0 || fullOverlayHeight > 0
+        ? SettingsPlacement.overlayMaxHeight(hostHeight, fullOverlayHeight,
+            tokens.space(220), tokens.space(6))
+        : implicitHeight
     width: maxEditorWidth > 0 ? Math.min(implicitWidth, maxEditorWidth) : implicitWidth
     height: maxEditorHeight > 0 ? Math.min(implicitHeight, maxEditorHeight)
         : implicitHeight
@@ -303,7 +310,7 @@ Rectangle {
                 MouseArea {
                     id: planeArea
                     anchors.fill: parent
-                    preventStealing: true
+                    preventStealing: !editor.touchMode || !editorFlickable.interactive
 
                     function move(mouse) {
                         editor.workHue = plane.width > 0
@@ -332,7 +339,8 @@ Rectangle {
 
             Rectangle {
                 id: valueBar
-                width: tokens.space(14)
+                width: InputProfile.touchTarget(tokens.space(14),
+                    editor.touchMode ? tokens.space(28) : 0)
                 height: plane.height
                 radius: tokens.space(4)
                 gradient: Gradient {
@@ -357,7 +365,7 @@ Rectangle {
                 MouseArea {
                     id: valueArea
                     anchors.fill: parent
-                    preventStealing: true
+                    preventStealing: !editor.touchMode || !editorFlickable.interactive
 
                     function move(mouse) {
                         editor.workVal = valueBar.height > 0
@@ -709,7 +717,8 @@ Rectangle {
             spacing: tokens.space(6)
 
             Text {
-                height: tokens.space(18)
+                height: InputProfile.touchTarget(tokens.space(18),
+                    editor.touchMode ? tokens.space(30) : 0)
                 verticalAlignment: Text.AlignVCenter
                 text: UiStrings.tr("color.editor.suggestions",
                     editor.settings && editor.settings.uiLang)
@@ -723,8 +732,9 @@ Rectangle {
 
                 Rectangle {
                     property string hex: modelData
-                    width: tokens.space(18)
-                    height: tokens.space(18)
+                    width: InputProfile.touchTarget(tokens.space(18),
+                        editor.touchMode ? tokens.space(30) : 0)
+                    height: width
                     radius: tokens.space(4)
                     color: hex
                     border.color: suggestionArea.containsMouse ? tokens.accent
@@ -773,8 +783,9 @@ Rectangle {
             }
 
             Rectangle {
-                width: tokens.space(24)
-                height: tokens.space(24)
+                width: InputProfile.touchTarget(tokens.space(24),
+                    editor.touchMode ? tokens.space(34) : 0)
+                height: width
                 radius: tokens.cornerRadius
                 color: cancelArea.pressed ? tokens.accent
                     : cancelArea.containsMouse ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
