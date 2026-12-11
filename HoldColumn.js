@@ -1,4 +1,5 @@
 .pragma library
+.import "KeyboardLayout.js" as Layout
 
 // Hold a character cap to open its keymap column, not a repeat.
 //
@@ -42,10 +43,14 @@ function columnEntries(facts) {
     var out = []
     for (var level = 3; level <= 4; level++) {
         if (level > facts.length) break
-        var entry = facts[level - 1]
-        if (!entry || typeof entry.text !== "string" || entry.text === "")
-            continue
-        out.push({ level: level, text: entry.text })
+        var display = Layout.levelDisplay(facts[level - 1])
+        if (!display) continue
+        var item = { level: level, text: display.text }
+        if (display.deadSym !== "") {
+            item.dead = true
+            item.deadSym = display.deadSym
+        }
+        out.push(item)
     }
     return out
 }

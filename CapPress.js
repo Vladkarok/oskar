@@ -446,6 +446,13 @@ function planModifierEvent(event, ctx) {
 function resolveTypeCap(capData, ctx) {
     if (!capData) return []
     if (ctx.searchMode) {
+        if (ctx.searchDeadSym) {
+            return [
+                { op: "sound" },
+                { op: "searchChar" },
+                { op: "searchInput", action: "dead", text: ctx.searchDeadSym }
+            ]
+        }
         if (!ctx.searchChar) return []
         return [
             { op: "sound" },

@@ -1503,6 +1503,9 @@ Item {
         runCapDispatch(CapPress.resolveTypeCap(capData, {
             searchMode: root.searchMode,
             searchChar: root.searchMode ? root.charUnderModifiers(capData) : "",
+            searchDeadSym: root.searchMode
+                ? Layout.deadKeyUnderModifiers(capData, capsOn, shiftOn, altgrLayerActive)
+                : "",
             shiftActive: shiftActive(),
             isAlphabetic: isAlphabeticCap(capData),
             configureStamp: session.sends
@@ -1882,8 +1885,12 @@ Item {
                                     ? capData.label
                                     : root.charUnderModifiers(capData)
                                 color: capRect.disabled ? root.textDim
-                                    : (capRect.locked || capRect.toggleOn)
-                                    ? root.lockedText : root.inkMain
+                                    : (capRect.locked || capRect.toggleOn) ? root.lockedText
+                                    : (!capData.label
+                                        && Layout.deadKeyUnderModifiers(capData,
+                                            root.capsOn, root.shiftOn, root.altgrLayerActive) !== "")
+                                        ? root.theme.safeAccentOnPanel
+                                        : root.inkMain
                                 font.family: root.glyphTypeface
                                 font.pixelSize: capData.key === "emoji"
                                     ? Math.round(root.capGlyphSize * 1.25)
@@ -1904,8 +1911,12 @@ Item {
                                 anchors { top: parent.top }
                                 anchors.topMargin: root.cellGap
                                 anchors { horizontalCenter: parent.horizontalCenter }
+                                readonly property bool isDead: capRect.altLayerShown
+                                    ? !!capData.deadAltShiftSym : !!capData.deadShiftSym
                                 color: capRect.disabled ? root.textDim
-                                    : root.symbolLayerHeld() ? root.textHighlightColor : root.textSecondary
+                                    : root.symbolLayerHeld()
+                                        ? (isDead ? root.theme.safeAccentOnPanel : root.textHighlightColor)
+                                        : root.textSecondary
                                 font.bold: root.symbolLayerHeld()
                                 font.family: root.glyphTypeface
                                 font.pixelSize: root.capGlyphSmall
@@ -1919,8 +1930,11 @@ Item {
                                 anchors { bottom: parent.bottom }
                                 anchors.bottomMargin: root.cellGap
                                 anchors { horizontalCenter: parent.horizontalCenter }
+                                readonly property bool isDead: capRect.altLayerShown
+                                    ? !!capData.deadAltSym : !!capData.deadBaseSym
                                 color: capRect.disabled ? root.textDim
-                                    : root.symbolLayerHeld() ? root.textSecondary : root.inkMain
+                                    : root.symbolLayerHeld() ? root.textSecondary
+                                    : (isDead ? root.theme.safeAccentOnPanel : root.inkMain)
                                 font.family: root.glyphTypeface
                                 font.pixelSize: root.capGlyphSize
                             }

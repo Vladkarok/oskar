@@ -83,9 +83,9 @@ QtObject {
             T.equal(entries[1].text, "\u20ac")
         })
 
-        T.test("empty, none and unresolved levels are skipped", function () {
+        T.test("empty, none and non-dead keysym levels are skipped", function () {
             var entries = HoldColumn.columnEntries([
-                { text: "a" }, { none: "" }, { text: "\u00a7" }, { none: "dead_acute" }
+                { text: "a" }, { none: "" }, { text: "\u00a7" }, { none: "Multi_key" }
             ])
             T.equal(entries.length, 1)
             T.deepEqual(entries[0], { level: 3, text: "\u00a7" })
@@ -152,6 +152,17 @@ QtObject {
             // Empty facts = no column at all.
             T.equal(HoldColumn.marksVariant({ xkb: "AD01" },
                 HoldColumn.columnEntries(facts)), false)
+        })
+
+        T.test("AltGr dead keys surface in hold-column entries with dead metadata", function () {
+            var entries = HoldColumn.columnEntries([
+                { text: "'" }, { text: "\"" },
+                { none: "dead_acute" }, { none: "dead_diaeresis" }
+            ])
+            T.equal(entries.length, 2)
+            T.deepEqual(entries[0], { level: 3, text: "\u00b4", dead: true, deadSym: "dead_acute" })
+            T.deepEqual(entries[1], { level: 4, text: "\u00a8", dead: true, deadSym: "dead_diaeresis" })
+            T.equal(HoldColumn.marksVariant({ xkb: "AC11", chr: "'", chrShift: "\"" }, entries), true)
         })
 
         Qt.exit(T.report("hold column"))

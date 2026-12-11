@@ -460,6 +460,18 @@ lasting rules are §107.
   (separating `wl-paste` from `wl-copy`), `ffmpeg`, `qt6-multimedia`, and old
   Qt (`< 6.12.1`) report their exact cause.
 
+- **§126 Dead-key legends, hold-strip diacritics, and local NFC composition.**
+  `daemon/src/keymap.rs` already reports XKB `dead_*` keysyms as
+  `{ none: "dead_*" }`. `KeyboardLayout.js` maps the 22 European `dead_*`
+  keysyms via `DEAD_KEY_INFO` (`levelDisplay`, `deadKeyGlyph`,
+  `deadKeyUnderModifiers`, `composeDeadKey`) so layouts such as `de`, `fr`,
+  `es`, `pl`, and `us(altgr-intl)` draw their real diacritic legends (`´`,
+  `` ` ``, `^`, `¨`, `~`, `¸`, …) tinted subtly in `safeAccentOnPanel` rather
+  than retaining built-in US punctuation (`=/+`, `[/{`, `'/"`). `HoldColumn.js`
+  surfaces AltGr dead levels in the hold strip with `dead: true`, normal app
+  typing still sends the real XKB position/chord so clients compose natively,
+  and on-screen emoji search composes pending dead keys via Unicode NFC.
+
 ## Dead ends — do not retry
 
 - Mirroring the seat keymap, or rate-limiting its symptoms (§3).

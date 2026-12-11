@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import qs.Commons
 import "EmojiPage.js" as EmojiGrid
+import "KeyboardLayout.js" as Layout
 import "UiStrings.js" as UiStrings
 
 // The panel's own emoji page. Lives on the settings overlay window beside
@@ -103,6 +104,9 @@ Rectangle {
     // rule). A blank string is no query: the group slice shows, and search
     // is not asked (its empty answer is for found-nothing, not not-searching).
     property string query: ""
+    // Pending dead keysym from an on-screen dead key while search is armed
+    // (composed with the next typed OSK letter via Layout.composeDeadKey).
+    property string pendingDeadSym: ""
     // Whether the keys feed the search. Disarmed when the page opens so
     // opening the emoji drawer never steals keyboard focus from the active
     // client (decisions §52). Armed when the user clicks the search field;
@@ -170,10 +174,42 @@ Rectangle {
     }
 
     function applyQueryEdit(action, text) {
+        if (action === "dead") {
+            var sym = String(text || "")
+            if (sym === "") return
+            if (emojiRoot.pendingDeadSym === "") {
+                emojiRoot.pendingDeadSym = sym
+                return
+            }
+            if (emojiRoot.pendingDeadSym === sym) {
+                emojiRoot.pendingDeadSym = ""
+                var glyph = Layout.deadKeyGlyph(sym)
+                if (glyph !== "") emojiRoot.applyQueryEdit("char", glyph)
+                return
+            }
+            var prevGlyph = Layout.deadKeyGlyph(emojiRoot.pendingDeadSym)
+            emojiRoot.pendingDeadSym = ""
+            if (prevGlyph !== "") emojiRoot.applyQueryEdit("char", prevGlyph)
+            emojiRoot.pendingDeadSym = sym
+            return
+        }
+        if (action === "backspace" && emojiRoot.pendingDeadSym !== "") {
+            emojiRoot.pendingDeadSym = ""
+            return
+        }
+        var effectiveAction = action
+        var effectiveText = text
+        if (emojiRoot.pendingDeadSym !== "" && (action === "char" || action === "space")) {
+            var composed = Layout.composeDeadKey(emojiRoot.pendingDeadSym,
+                action === "space" ? " " : text)
+            emojiRoot.pendingDeadSym = ""
+            effectiveAction = "char"
+            effectiveText = composed
+        }
         if (searchInput.enabled && searchInput.text === emojiRoot.query) {
             var lo = Math.min(searchInput.selectionStart, searchInput.selectionEnd)
             var hi = Math.max(searchInput.selectionStart, searchInput.selectionEnd)
-            if (action === "backspace") {
+            if (effectiveAction === "backspace") {
                 if (lo !== hi) {
                     searchInput.remove(lo, hi)
                 } else if (lo > 0) {
@@ -190,9 +226,9 @@ Rectangle {
                 emojiRoot.query = searchInput.text
                 return
             }
-            var insert = action === "char"
-                ? String(text === undefined || text === null ? "" : text)
-                : action === "space" ? " " : ""
+            var insert = effectiveAction === "char"
+                ? String(effectiveText === undefined || effectiveText === null ? "" : effectiveText)
+                : effectiveAction === "space" ? " " : ""
             if (insert === "") return
             var room = Math.max(0, searchInput.maximumLength - (searchInput.length - (hi - lo)))
             if (insert.length > room) insert = insert.slice(0, room)
@@ -202,7 +238,7 @@ Rectangle {
             return
         }
         var step = EmojiGrid.editQueryAt(emojiRoot.query, emojiRoot.query.length,
-            emojiRoot.query.length, action, text, 64)
+            emojiRoot.query.length, effectiveAction, effectiveText, 64)
         emojiRoot.query = step.text
         if (searchInput.text !== step.text) searchInput.text = step.text
         searchInput.cursorPosition = step.cursor
@@ -219,12 +255,14 @@ Rectangle {
     function pasteIntoSearch(text) {
         var inserted = EmojiGrid.searchPasteText(text, 64)
         if (inserted === "") return
+        emojiRoot.pendingDeadSym = ""
         emojiRoot.applyQueryEdit("char", inserted)
     }
 
     onVisibleChanged: {
         if (visible) {
             emojiRoot.query = ""
+            emojiRoot.pendingDeadSym = ""
             searchInput.text = ""
             searchInput.focus = false
             fallbackKeyScope.focus = false
@@ -235,6 +273,7 @@ Rectangle {
                 emojiRoot.usageRecords)
             Qt.callLater(grid.positionViewAtBeginning)
         } else {
+            emojiRoot.pendingDeadSym = ""
             searchInput.focus = false
             fallbackKeyScope.focus = false
         }
@@ -248,6 +287,7 @@ Rectangle {
             if (searchInput.enabled) searchInput.forceActiveFocus()
             else fallbackKeyScope.forceActiveFocus()
         } else {
+            emojiRoot.pendingDeadSym = ""
             searchInput.focus = false
             fallbackKeyScope.focus = false
         }
@@ -510,7 +550,10 @@ Rectangle {
                     Accessible.name: emojiRoot.searchArmed
                         ? UiStrings.tr("emoji.access.searchArmed", emojiRoot.uiLang)
                         : UiStrings.tr("emoji.access.searchDisarmed", emojiRoot.uiLang)
-                    onTextEdited: emojiRoot.query = text
+                    onTextEdited: {
+                        emojiRoot.pendingDeadSym = ""
+                        emojiRoot.query = text
+                    }
                     // If the async Qt >= 6.12.1 probe completes while search is
                     // already armed on fallbackKeyScope, hand focus over cleanly.
                     onEnabledChanged: {
@@ -609,6 +652,7 @@ Rectangle {
                         Accessible.name: UiStrings.tr("emoji.clearSearch", emojiRoot.uiLang)
                         onClicked: function (mouse) {
                             emojiRoot.pointerSourceObserved(mouse.source)
+                            emojiRoot.pendingDeadSym = ""
                             emojiRoot.query = ""
                         }
                     }

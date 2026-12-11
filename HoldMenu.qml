@@ -236,7 +236,8 @@ Item {
                         anchors.centerIn: parent
                         text: entry.text
                         color: gated ? menu.textDim
-                            : entryCard.dragActive ? menu.lockedText : menu.inkMain
+                            : entryCard.dragActive ? menu.lockedText
+                            : entry.dead ? menu.accent : menu.inkMain
                         font.family: menu.glyphTypeface
                         font.pixelSize: menu.capGlyphSize
                     }

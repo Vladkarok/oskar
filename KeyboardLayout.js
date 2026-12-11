@@ -480,6 +480,82 @@ function raltSelectsLevel3(capsFacts) {
     return false
 }
 
+// XKB dead_* keysyms -> display glyph and Unicode combining mark for local
+// NFC composition (on-screen emoji search). The helper emits dead keys as
+// `{ none: "dead_*" }`; resolving them here keeps European layouts (de/fr/es/pl/
+// us(altgr-intl)) honest instead of leaking built-in US legends (decisions §126).
+var DEAD_KEY_INFO = {
+    dead_acute:       { glyph: "\u00b4", combining: "\u0301" }, // ´
+    dead_grave:       { glyph: "`",      combining: "\u0300" }, // `
+    dead_circumflex:  { glyph: "^",      combining: "\u0302" }, // ^
+    dead_diaeresis:   { glyph: "\u00a8", combining: "\u0308" }, // ¨
+    dead_tilde:       { glyph: "~",      combining: "\u0303" }, // ~
+    dead_macron:      { glyph: "\u00af", combining: "\u0304" }, // ¯
+    dead_breve:       { glyph: "\u02d8", combining: "\u0306" }, // ˘
+    dead_abovedot:    { glyph: "\u02d9", combining: "\u0307" }, // ˙
+    dead_abovering:   { glyph: "\u00b0", combining: "\u030a" }, // °
+    dead_doubleacute: { glyph: "\u02dd", combining: "\u030b" }, // ˝
+    dead_caron:       { glyph: "\u02c7", combining: "\u030c" }, // ˇ
+    dead_cedilla:     { glyph: "\u00b8", combining: "\u0327" }, // ¸
+    dead_ogonek:      { glyph: "\u02db", combining: "\u0328" }, // ˛
+    dead_belowdot:    { glyph: "\u25cc\u0323", combining: "\u0323" },
+    dead_belowcomma:  { glyph: "\u25cc\u0326", combining: "\u0326" },
+    dead_belowmacron: { glyph: "\u02cd", combining: "\u0331" },
+    dead_hook:        { glyph: "\u25cc\u0309", combining: "\u0309" },
+    dead_horn:        { glyph: "\u25cc\u031b", combining: "\u031b" },
+    dead_stroke:      { glyph: "\u25cc\u0337", combining: "\u0337" },
+    dead_currency:    { glyph: "\u00a4", combining: "" },
+    dead_greek:       { glyph: "\u03bc", combining: "" },
+    dead_iota:        { glyph: "\u037a", combining: "\u0345" }
+}
+
+function deadKeyGlyph(sym) {
+    if (typeof sym !== "string" || sym === "") return ""
+    var info = Object.prototype.hasOwnProperty.call(DEAD_KEY_INFO, sym)
+        ? DEAD_KEY_INFO[sym] : null
+    return info ? info.glyph : ""
+}
+
+// Resolve one keymap level fact (`{ text }` or `{ none }`) to `{ text, deadSym }`,
+// or null when the level is neither drawable nor a recognized dead key.
+function levelDisplay(entry) {
+    if (!entry) return null
+    if (typeof entry.text === "string" && entry.text !== "")
+        return { text: entry.text, deadSym: "" }
+    if (typeof entry.none === "string" && entry.none !== "") {
+        var glyph = deadKeyGlyph(entry.none)
+        if (glyph !== "") return { text: glyph, deadSym: entry.none }
+    }
+    return null
+}
+
+// Compose one pending dead keysym with a typed character for local search
+// input (emoji search on-screen keys). Uses standard Unicode NFC canonical
+// composition when a precomposed character exists; dead+space or dead+self
+// emits the spacing diacritic; uncomposable pairs emit glyph + nextChar.
+function composeDeadKey(deadSym, nextChar) {
+    var info = (typeof deadSym === "string"
+        && Object.prototype.hasOwnProperty.call(DEAD_KEY_INFO, deadSym))
+        ? DEAD_KEY_INFO[deadSym] : null
+    var ch = String(nextChar === undefined || nextChar === null ? "" : nextChar)
+    if (!info) return ch
+    if (ch === "" || ch === " " || ch === info.glyph) return info.glyph
+    if (info.combining !== "" && typeof String.prototype.normalize === "function") {
+        var combined = (ch + info.combining).normalize("NFC")
+        if (combined.length === 1) return combined
+    }
+    return info.glyph + ch
+}
+
+function deadKeyUnderModifiers(capData, capsOn, shiftOn, altgrOn) {
+    if (!capData || capData.exact === true) return ""
+    var effectiveShift = isLetterKey(capData) ? (capsOn !== shiftOn) : shiftOn
+    if (altgrOn === true && (capData.chrAlt || capData.chrAltShift))
+        return effectiveShift ? (capData.deadAltShiftSym || "") : (capData.deadAltSym || "")
+    if (effectiveShift && capData.chrShift) return capData.deadShiftSym || ""
+    return capData.deadBaseSym || ""
+}
+
 function charUnderModifiers(capData, capsOn, shiftOn, altgrOn) {
     if (capData.exact === true) {
         return (capData.dual === true && shiftOn && capData.chrShift)
@@ -504,6 +580,10 @@ function charUnderModifiers(capData, capsOn, shiftOn, altgrOn) {
 /// authorities can never disagree about it.
 function capOverlay(capData, symbols, misses) {
     var levels = Array.isArray(symbols) ? symbols : []
+    var displayAt = function (index) {
+        if (index >= levels.length) return null
+        return levelDisplay(levels[index])
+    }
     var textAt = function (index) {
         if (index >= levels.length) return UNRESOLVED
         var answer = levels[index]
@@ -550,26 +630,40 @@ function capOverlay(capData, symbols, misses) {
 
     // A main-page cap keeps whichever of its two built-in characters the
     // keymap failed to supply, so the overlay carries only the levels that
-    // resolved.
+    // resolved (including recognized XKB dead_* diacritics).
     var overlay = {}
-    var base = textAt(0)
-    if (base !== UNRESOLVED) overlay.chr = base
-    else if (!drawsFixedLabel(capData)) misses.push(capData.xkb + "=" + missToken(0))
+    var base = displayAt(0)
+    if (base !== null) {
+        overlay.chr = base.text
+        if (base.deadSym !== "") overlay.deadBaseSym = base.deadSym
+    } else if (!drawsFixedLabel(capData)) {
+        misses.push(capData.xkb + "=" + missToken(0))
+    }
 
     if (levels.length > 1) {
-        var shifted = textAt(1)
-        if (shifted !== UNRESOLVED) overlay.chrShift = shifted
-        else if (!drawsFixedLabel(capData)) misses.push(capData.xkb + "^=" + missToken(1))
+        var shifted = displayAt(1)
+        if (shifted !== null) {
+            overlay.chrShift = shifted.text
+            if (shifted.deadSym !== "") overlay.deadShiftSym = shifted.deadSym
+        } else if (!drawsFixedLabel(capData)) {
+            misses.push(capData.xkb + "^=" + missToken(1))
+        }
     }
     // Levels 3 and 4 (AltGr / AltGr+Shift) are optional: attach when drawable
-    // so activating AltGr updates main-grid legends to match what gets typed.
+    // or a recognized dead key so activating AltGr updates main-grid legends.
     if (levels.length > 2) {
-        var alt3 = textAt(2)
-        if (alt3 !== UNRESOLVED && alt3 !== "") overlay.chrAlt = alt3
+        var alt3 = displayAt(2)
+        if (alt3 !== null) {
+            overlay.chrAlt = alt3.text
+            if (alt3.deadSym !== "") overlay.deadAltSym = alt3.deadSym
+        }
     }
     if (levels.length > 3) {
-        var alt4 = textAt(3)
-        if (alt4 !== UNRESOLVED && alt4 !== "") overlay.chrAltShift = alt4
+        var alt4 = displayAt(3)
+        if (alt4 !== null) {
+            overlay.chrAltShift = alt4.text
+            if (alt4.deadSym !== "") overlay.deadAltShiftSym = alt4.deadSym
+        }
     }
     return overlay
 }

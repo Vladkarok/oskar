@@ -586,6 +586,16 @@ QtObject {
             T.equal(shiftAct[1].event.altgr, true)
             T.equal(shiftAct[1].event.level3Position, "LVL3")
             T.equal(shiftAct[1].event.exact, true)
+
+            var deadSearch = CapPress.resolveTypeCap({ xkb: "AE12", chr: "\u00b4", deadBaseSym: "dead_acute" }, {
+                searchMode: true, searchChar: "\u00b4", searchDeadSym: "dead_acute",
+                shiftActive: false, isAlphabetic: false, configureStamp: 4
+            })
+            T.deepEqual(deadSearch, [
+                { op: "sound" },
+                { op: "searchChar" },
+                { op: "searchInput", action: "dead", text: "dead_acute" }
+            ])
         })
 
         T.test("resolveHoldEntry builds exact press+release with LVL3 and guards readiness/search", function () {

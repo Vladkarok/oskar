@@ -771,6 +771,63 @@ QtObject {
             T.equal(gone.chr, "\u2603")
         })
 
+        T.test("dead keys resolve to diacritic legends across de/fr/es/pl/us(altgr-intl) and compose cleanly", function () {
+            // de AE12: dead_acute / dead_grave (must NOT retain US =/+)
+            var misses = []
+            var deOv = Layout.capOverlay({ xkb: "AE12", chr: "=", chrShift: "+" },
+                [{ none: "dead_acute" }, { none: "dead_grave" }, { none: "dead_cedilla" }], misses)
+            T.equal(misses.length, 0)
+            T.equal(deOv.chr, "\u00b4")
+            T.equal(deOv.chrShift, "`")
+            T.equal(deOv.chrAlt, "\u00b8")
+            T.equal(deOv.deadBaseSym, "dead_acute")
+            T.equal(deOv.deadShiftSym, "dead_grave")
+            T.equal(deOv.deadAltSym, "dead_cedilla")
+            T.equal(Layout.deadKeyUnderModifiers(deOv, false, false, false), "dead_acute")
+            T.equal(Layout.deadKeyUnderModifiers(deOv, false, true, false), "dead_grave")
+            T.equal(Layout.deadKeyUnderModifiers(deOv, false, false, true), "dead_cedilla")
+
+            // fr AD11: dead_circumflex / dead_diaeresis (must NOT retain US [/{)
+            var frOv = Layout.capOverlay({ xkb: "AD11", chr: "[", chrShift: "{" },
+                [{ none: "dead_circumflex" }, { none: "dead_diaeresis" }], misses)
+            T.equal(misses.length, 0)
+            T.equal(frOv.chr, "^")
+            T.equal(frOv.chrShift, "\u00a8")
+            T.equal(frOv.deadBaseSym, "dead_circumflex")
+            T.equal(frOv.deadShiftSym, "dead_diaeresis")
+
+            // es AC11: dead_acute / dead_diaeresis (must NOT retain US '/")
+            var esOv = Layout.capOverlay({ xkb: "AC11", chr: "'", chrShift: "\"" },
+                [{ none: "dead_acute" }, { none: "dead_diaeresis" }, { text: "{" }], misses)
+            T.equal(misses.length, 0)
+            T.equal(esOv.chr, "\u00b4")
+            T.equal(esOv.chrShift, "\u00a8")
+            T.equal(esOv.chrAlt, "{")
+            T.equal(Layout.deadKeyUnderModifiers(esOv, false, false, true), "")
+
+            // us(altgr-intl) AC11: printable '/" at L1-2, dead acute/diaeresis at L3-4
+            var intlOv = Layout.capOverlay({ xkb: "AC11", chr: "'", chrShift: "\"" },
+                [{ text: "'" }, { text: "\"" }, { none: "dead_acute" }, { none: "dead_diaeresis" }], misses)
+            T.equal(misses.length, 0)
+            T.equal(intlOv.chr, "'")
+            T.equal(intlOv.chrShift, "\"")
+            T.equal(intlOv.chrAlt, "\u00b4")
+            T.equal(intlOv.chrAltShift, "\u00a8")
+            T.equal(Layout.charUnderModifiers(intlOv, false, false, true), "\u00b4")
+            T.equal(Layout.deadKeyUnderModifiers(intlOv, false, false, true), "dead_acute")
+            T.equal(Layout.deadKeyUnderModifiers(intlOv, false, true, true), "dead_diaeresis")
+
+            // NFC composition for local search input
+            T.equal(Layout.composeDeadKey("dead_acute", "e"), "\u00e9")
+            T.equal(Layout.composeDeadKey("dead_diaeresis", "u"), "\u00fc")
+            T.equal(Layout.composeDeadKey("dead_tilde", "n"), "\u00f1")
+            T.equal(Layout.composeDeadKey("dead_ogonek", "a"), "\u0105")
+            T.equal(Layout.composeDeadKey("dead_circumflex", "E"), "\u00ca")
+            T.equal(Layout.composeDeadKey("dead_acute", " "), "\u00b4")
+            T.equal(Layout.composeDeadKey("dead_acute", "\u00b4"), "\u00b4")
+            T.equal(Layout.composeDeadKey("dead_acute", "b"), "\u00b4b")
+        })
+
         Qt.exit(T.report("keyboard layout"))
     }
 }
