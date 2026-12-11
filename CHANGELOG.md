@@ -3,6 +3,23 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.4.0
+
+### Added
+
+- **Optional Omarchy dictation button** in the keyboard header: detects Omarchy's configured dictation backend (from `omarchy/defaults/dictation`) without spawning any process on normal opens, shows the dictation toggle chip when available, and triggers `omarchy-dictation toggle`.
+- **Dwell v2 (complete click-free operation)**: dwell typing now covers the full interface — chrome chips, the language chooser, the emoji page, Settings, hold-strip variants, and modifier latches — with a 1.5× dwell delay on chrome and anti-lockout guards on the dwell toggle and its reset chip.
+- **XKB dead keys & diacritic composition**: `dead_*` keysyms resolve cleanly on keycaps and hold-strip variants (with contrast-checked dead-key ink), and emoji search composes dead accents with following letters via NFC with a visible preedit badge.
+- **Custom control-key colour**: Appearance → Custom now includes a dedicated `Control key background` colour row (`control_key_background`) alongside typing keys, accent, border, and panel background, with visible `✓ Apply` and `Cancel` buttons in the colour editor.
+
+### Changed
+
+- **Key grid ergonomics & tonal hierarchy**: clearer tonal separation between typing, control, and landmark keys across dark, light, and high-contrast themes; bottom-row `&123` / `Fn` / emoji placement refined; AltGr legends gated on `RALT` actually mapping `ISO_Level3_Shift`; horizontal hold strip upgraded with diacritics and fitted cleanly above Row 1.
+- **Emoji search click-to-focus & focus shield**: clicking Emoji Search focuses a native Qt `TextInput` (gated on the Qt ≥ 6.12.1 runtime probe) with a background input shield (`overlayBox \ shieldHole`) so moving the pointer across the screen to OSKar's keys under Hyprland `follow_mouse = 1` keeps search armed, while any background click or scroll disarms back to the previous window without closing the emoji card.
+- **Touch ergonomics & compact viewports**: touch mode scales targets across the Emoji page, Settings popover, colour editor, and language menu (≥ 44 px targets, hold-to-repeat steppers, drag-safe colour plane) and clamps overlays cleanly on compact viewports.
+- **Live Omarchy bar inset**: Settings and Emoji overlays read Omarchy's live `shell.bar` position, size, and hidden state so top, bottom, left, right, or hidden bars are never overlapped.
+- **Settings & Emoji usability**: sticky Settings section header, improved emoji search ranking, and explicit degraded-state hints and recovery actions when the helper or clipboard tool is unavailable.
+
 ## 0.3.3
 
 ### Security
