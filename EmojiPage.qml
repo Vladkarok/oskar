@@ -177,7 +177,15 @@ Rectangle {
                 if (lo !== hi) {
                     searchInput.remove(lo, hi)
                 } else if (lo > 0) {
-                    searchInput.remove(lo - 1, lo)
+                    var stepBack = 1
+                    if (lo >= 2) {
+                        var trail = searchInput.text.charCodeAt(lo - 1)
+                        var lead = searchInput.text.charCodeAt(lo - 2)
+                        if (trail >= 0xDC00 && trail <= 0xDFFF
+                                && lead >= 0xD800 && lead <= 0xDBFF)
+                            stepBack = 2
+                    }
+                    searchInput.remove(lo - stepBack, lo)
                 }
                 emojiRoot.query = searchInput.text
                 return
@@ -503,6 +511,14 @@ Rectangle {
                         ? UiStrings.tr("emoji.access.searchArmed", emojiRoot.uiLang)
                         : UiStrings.tr("emoji.access.searchDisarmed", emojiRoot.uiLang)
                     onTextEdited: emojiRoot.query = text
+                    // If the async Qt >= 6.12.1 probe completes while search is
+                    // already armed on fallbackKeyScope, hand focus over cleanly.
+                    onEnabledChanged: {
+                        if (enabled && emojiRoot.searchArmed && fallbackKeyScope.activeFocus) {
+                            fallbackKeyScope.focus = false
+                            searchInput.forceActiveFocus()
+                        }
+                    }
                     onActiveFocusChanged: {
                         if (activeFocus && !emojiRoot.searchArmed) {
                             emojiRoot.searchArmRequested()

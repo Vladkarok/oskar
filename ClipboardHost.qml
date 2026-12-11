@@ -292,6 +292,9 @@ Item {
 
     function request(emoji, clientClass, before) {
         if (root.wlClipboardMissing) {
+            // Re-probe so installing wl-clipboard mid-session recovers without
+            // having to close and reopen the panel.
+            root.refreshPreview()
             root.flashRefused(UiStrings.tr("hint.wlClipboardMissing", root.uiLang))
             return
         }

@@ -18,7 +18,14 @@ import "HintLine.js" as HintLine
 Item {
     id: root
 
+    // Omarchy injects the plugin shell API via `shell` (`shell.bar`: position,
+    // barHidden, barSize, barSizeFor(screenName)); `hostShell` stays as an alias
+    // for standalone test harnesses.
+    property var shell: null
     property var hostShell: null
+    readonly property var activeBar: (root.shell && root.shell.bar)
+        ? root.shell.bar
+        : (root.hostShell && root.hostShell.bar ? root.hostShell.bar : null)
     property var panelManifest: null
     property bool opened: false  // Omarchy shell-IPC: isPluginOpen reads it
     // The surface maps only once the summon has chosen its output. The
@@ -1366,16 +1373,23 @@ Item {
     Process {
         id: unitProbe
         property bool sawExit: false
-        // Whether the helper's user unit exists at all. Asked each time the
-        // helper reads as stopped — an install can land mid-session — and
-        // cleared by any connection, which answers for itself.
+        // Whether the helper's user unit exists at all: exit 0 = not-found,
+        // exit 1 = installed unit, exit 2 = systemctl error (keeps retrying
+        // instead of misclassifying an error as installed).
         command: ["bash", "-c",
-            "[ \"$(systemctl --user show oskar.service -p LoadState --value)\" = not-found ]"]
+            "st=$(systemctl --user show oskar.service -p LoadState --value 2>/dev/null) || exit 2; "
+            + "[ -n \"$st\" ] || exit 2; "
+            + "[ \"$st\" = not-found ]"]
         onExited: (exitCode, exitStatus) => {
             sawExit = true
             unitProbeWatchdog.stop()
-            root.serviceMissing = exitCode === 0 && exitStatus === 0
-            root.unitKnownInstalled = !root.serviceMissing
+            if (exitStatus === 0 && exitCode === 0) {
+                root.serviceMissing = true
+                root.unitKnownInstalled = false
+            } else if (exitStatus === 0 && exitCode === 1) {
+                root.serviceMissing = false
+                root.unitKnownInstalled = true
+            }
             root.unitProbeSettled = true
         }
         onRunningChanged: {
@@ -2688,11 +2702,11 @@ Item {
             id: settingsLayerHost
             anchors.fill: parent
             z: 0
-            barPosition: (root.hostShell && root.hostShell.bar && root.hostShell.bar.position)
-                ? String(root.hostShell.bar.position) : "top"
-            barHidden: !!(root.hostShell && root.hostShell.bar && root.hostShell.bar.barHidden)
+            barPosition: (root.activeBar && root.activeBar.position)
+                ? String(root.activeBar.position) : "top"
+            barHidden: !!(root.activeBar && root.activeBar.barHidden)
             barSize: {
-                var bar = root.hostShell ? root.hostShell.bar : null
+                var bar = root.activeBar
                 if (bar) {
                     if (typeof bar.barSizeFor === "function" && panel.screen)
                         return bar.barSizeFor(panel.screen.name)

@@ -449,7 +449,7 @@ lasting rules are §107.
   extreme themes; `SettingsFacade.editorSeedColor` preserves translucent alpha
   for both opening seed and live updates in the colour editor; `gearGlyph` uses
   a hollow ring + outer teeth so its axle is genuinely transparent;
-  `SettingsLayer` reads the live Omarchy bar (`hostShell.bar.position`,
+  `SettingsLayer` reads the live Omarchy bar (`shell.bar.position`,
   `barSizeFor(screenName)` including notch floor, `barHidden`) through
   `SettingsPlacement.usableOutput` and clips its `inputMask` to the usable
   rectangle so tall overlays never cover the bar on any edge; disabled
