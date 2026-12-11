@@ -180,8 +180,10 @@ function press(state, cap, delegate, facts) {
 /// goes out NOW — one character, the current chord rules and latches —
 /// unless readiness dropped meanwhile, or the touch profile's slide-off
 /// rule applies (a lift outside the cap cancels; the mouse types wherever
-/// the button comes up). The release after the threshold opened the menu
-/// is the hold's own and sends nothing; the menu stands for its pick.
+/// the button comes up). After the threshold opened the menu, a release
+/// over a dragged variant picks it (or closes if readiness dropped); without
+/// a variant, mouse keeps the menu standing for a click while touch folds
+/// the menu and types the base cap if lifted inside (slow-tap recovery).
 ///
 /// Otherwise the release lifts what the press sent, and a pointer still
 /// on the cap re-arms the rest — a click ends where it began, and a

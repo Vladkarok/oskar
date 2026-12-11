@@ -322,7 +322,7 @@ Rectangle {
                 MouseArea {
                     id: planeArea
                     anchors.fill: parent
-                    preventStealing: !editor.touchMode || !editorFlickable.interactive
+                    preventStealing: true
 
                     function move(mouse) {
                         editor.workHue = plane.width > 0
@@ -377,7 +377,7 @@ Rectangle {
                 MouseArea {
                     id: valueArea
                     anchors.fill: parent
-                    preventStealing: !editor.touchMode || !editorFlickable.interactive
+                    preventStealing: true
 
                     function move(mouse) {
                         editor.workVal = valueBar.height > 0
