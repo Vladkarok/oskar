@@ -114,10 +114,22 @@ QtObject {
             })
             T.equal(installed.actions.length, 1)
             T.equal(installed.actions[0].op, "startProbe")
-            installed = Dictation.step(installed.state, {
-                type: "probeExited", seq: installed.actions[0].seq, ok: true
+            // A second on-disk rewrite arriving mid-probe marks probeDirty so a
+            // pre-install failure immediately chains one fresh post-install probe.
+            var midInstall = Dictation.step(installed.state, {
+                type: "configLoaded", text: "superwhisper\n", changedOnDisk: true
             })
-            T.equal(installed.state.available, true)
+            T.deepEqual(midInstall.actions, [])
+            T.equal(midInstall.state.probeDirty, true)
+            var chained = Dictation.step(midInstall.state, {
+                type: "probeExited", seq: installed.actions[0].seq, ok: false
+            })
+            T.equal(chained.actions.length, 1)
+            T.equal(chained.actions[0].op, "startProbe")
+            var settled = Dictation.step(chained.state, {
+                type: "probeExited", seq: chained.actions[0].seq, ok: true
+            })
+            T.equal(settled.state.available, true)
         })
 
         T.test("switching backend mid-probe stops the old probe and chains the new one on exit", function () {

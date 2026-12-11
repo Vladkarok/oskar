@@ -145,6 +145,10 @@ function step(state, event) {
             if (!next.probing) {
                 if (next.ready) startProbe(next, actions)
                 else next.probeDirty = true
+            } else if (diskReprobe) {
+                // An on-disk rewrite arrived while a pre-install probe was
+                // already in flight: chain one fresh probe once it exits.
+                next.probeDirty = true
             }
         }
         break

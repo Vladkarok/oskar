@@ -18,6 +18,7 @@ Item {
     readonly property bool available: machine.available
     readonly property bool busy: machine.toggling
     readonly property string backend: machine.backend
+    property bool shuttingDown: false
 
     // Queue same-path reloads arriving while FileView already has a read in
     // flight so rapid rewrites are never coalesced away with stale content.
@@ -36,7 +37,7 @@ Item {
     }
 
     function requestConfigReload(fromDiskChange) {
-        if (configFile.path === "") return
+        if (shuttingDown || host.defaultsPath === "" || !(host.active || host.machine.ready)) return
         if (configLoading) {
             configReloadQueued = true
             if (fromDiskChange) configQueuedDiskChange = true
@@ -48,6 +49,7 @@ Item {
     }
 
     function drainQueuedReload() {
+        if (shuttingDown) return
         configLoading = false
         if (!configReloadQueued) return
         var disk = configQueuedDiskChange
@@ -63,12 +65,15 @@ Item {
         // When the file already existed, FileView's `watchChanges` notifies live.
         // Only reload on re-open when no backend was loaded yet (a nonexistent
         // file cannot be watched by QFileSystemWatcher until it is created).
-        if (wasReady && configFile.path !== "" && host.machine.backend === "") {
+        if (wasReady && host.defaultsPath !== "" && host.machine.backend === "") {
             requestConfigReload(false)
         }
     }
 
-    Component.onDestruction: dispatch({ type: "destroyed" })
+    Component.onDestruction: {
+        shuttingDown = true
+        dispatch({ type: "destroyed" })
+    }
 
     FileView {
         id: configFile
@@ -77,23 +82,19 @@ Item {
         path: host.active || host.machine.ready ? host.defaultsPath : ""
         watchChanges: true
         printErrors: false
-        onPathChanged: {
-            if (path !== "") {
-                host.configLoading = true
-                host.configDiskChange = false
-            }
-        }
         onLoaded: {
             var disk = host.configDiskChange
             host.configDiskChange = false
             host.dispatch({ type: "configLoaded", text: text(), changedOnDisk: disk })
-            host.drainQueuedReload()
+            // Drain asynchronously: Quickshell keeps the previous FileView
+            // operation active until `loaded` returns and drops synchronous reloads.
+            Qt.callLater(host.drainQueuedReload)
         }
         onFileChanged: host.requestConfigReload(true)
         onLoadFailed: {
             host.configDiskChange = false
             host.dispatch({ type: "configMissing" })
-            host.drainQueuedReload()
+            Qt.callLater(host.drainQueuedReload)
         }
     }
 
@@ -110,7 +111,9 @@ Item {
                 probeKillTimer.stop()
                 var failedSeq = seq
                 Qt.callLater(function () {
-                    host.dispatch({ type: "probeExited", seq: failedSeq, ok: false })
+                    if (!host.shuttingDown) {
+                        host.dispatch({ type: "probeExited", seq: failedSeq, ok: false })
+                    }
                 })
             }
         }
@@ -138,10 +141,13 @@ Item {
         interval: 2000
         onTriggered: {
             if (!host.machine.probing) return
-            if (probeProc.running && !probeProc.killEscalated) {
-                probeProc.killEscalated = true
-                probeProc.signal(9)
-                restart()
+            if (probeProc.running) {
+                if (!probeProc.killEscalated) {
+                    probeProc.killEscalated = true
+                    probeProc.signal(9)
+                }
+                // Never free the logical slot while QProcess still holds the
+                // old child, or a new start would queue onto the same Process.
                 return
             }
             probeProc.didStart = false
@@ -163,7 +169,9 @@ Item {
                 toggleKillTimer.stop()
                 var failedSeq = seq
                 Qt.callLater(function () {
-                    host.dispatch({ type: "toggleExited", seq: failedSeq, ok: false })
+                    if (!host.shuttingDown) {
+                        host.dispatch({ type: "toggleExited", seq: failedSeq, ok: false })
+                    }
                 })
             }
         }
@@ -194,10 +202,13 @@ Item {
         interval: 2000
         onTriggered: {
             if (!host.machine.toggling) return
-            if (toggleProc.running && !toggleProc.killEscalated) {
-                toggleProc.killEscalated = true
-                toggleProc.signal(9)
-                restart()
+            if (toggleProc.running) {
+                if (!toggleProc.killEscalated) {
+                    toggleProc.killEscalated = true
+                    toggleProc.signal(9)
+                }
+                // Never free the logical slot while QProcess still holds the
+                // old child, or a new start would queue onto the same Process.
                 return
             }
             toggleProc.didStart = false
@@ -213,6 +224,15 @@ Item {
         for (var i = 0; i < actions.length; i++) {
             var a = actions[i]
             if (a.op === "startProbe") {
+                if (probeProc.running) {
+                    var busyPSeq = a.seq
+                    Qt.callLater(function () {
+                        if (!host.shuttingDown) {
+                            host.dispatch({ type: "probeExited", seq: busyPSeq, ok: false })
+                        }
+                    })
+                    continue
+                }
                 probeProc.didStart = false
                 probeProc.killEscalated = false
                 probeProc.seq = a.seq
@@ -223,7 +243,9 @@ Item {
                     probeWatchdog.stop()
                     var pSeq = a.seq
                     Qt.callLater(function () {
-                        host.dispatch({ type: "probeExited", seq: pSeq, ok: false })
+                        if (!host.shuttingDown) {
+                            host.dispatch({ type: "probeExited", seq: pSeq, ok: false })
+                        }
                     })
                 }
             } else if (a.op === "stopProbe") {
@@ -234,7 +256,9 @@ Item {
                     if (!probeProc.running) {
                         var spSeq = probeProc.seq
                         Qt.callLater(function () {
-                            host.dispatch({ type: "probeExited", seq: spSeq, ok: false })
+                            if (!host.shuttingDown) {
+                                host.dispatch({ type: "probeExited", seq: spSeq, ok: false })
+                            }
                         })
                     } else {
                         probeKillTimer.restart()
@@ -242,10 +266,21 @@ Item {
                 } else if (host.machine.probing) {
                     var spIdleSeq = probeProc.seq
                     Qt.callLater(function () {
-                        host.dispatch({ type: "probeExited", seq: spIdleSeq, ok: false })
+                        if (!host.shuttingDown) {
+                            host.dispatch({ type: "probeExited", seq: spIdleSeq, ok: false })
+                        }
                     })
                 }
             } else if (a.op === "startToggle") {
+                if (toggleProc.running) {
+                    var busyTSeq = a.seq
+                    Qt.callLater(function () {
+                        if (!host.shuttingDown) {
+                            host.dispatch({ type: "toggleExited", seq: busyTSeq, ok: false })
+                        }
+                    })
+                    continue
+                }
                 toggleProc.didStart = false
                 toggleProc.killEscalated = false
                 toggleProc.seq = a.seq
@@ -256,7 +291,9 @@ Item {
                     toggleWatchdog.stop()
                     var tSeq = a.seq
                     Qt.callLater(function () {
-                        host.dispatch({ type: "toggleExited", seq: tSeq, ok: false })
+                        if (!host.shuttingDown) {
+                            host.dispatch({ type: "toggleExited", seq: tSeq, ok: false })
+                        }
                     })
                 }
             } else if (a.op === "stopToggle") {
@@ -267,7 +304,9 @@ Item {
                     if (!toggleProc.running) {
                         var stSeq = toggleProc.seq
                         Qt.callLater(function () {
-                            host.dispatch({ type: "toggleExited", seq: stSeq, ok: false })
+                            if (!host.shuttingDown) {
+                                host.dispatch({ type: "toggleExited", seq: stSeq, ok: false })
+                            }
                         })
                     } else {
                         toggleKillTimer.restart()
@@ -275,7 +314,9 @@ Item {
                 } else if (host.machine.toggling) {
                     var stIdleSeq = toggleProc.seq
                     Qt.callLater(function () {
-                        host.dispatch({ type: "toggleExited", seq: stIdleSeq, ok: false })
+                        if (!host.shuttingDown) {
+                            host.dispatch({ type: "toggleExited", seq: stIdleSeq, ok: false })
+                        }
                     })
                 }
             } else if (a.op === "notifyFailed") {
