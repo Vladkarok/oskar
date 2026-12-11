@@ -21,7 +21,17 @@ QtObject {
         })
 
         T.test("non-zero top inset keeps docked and floating overlays below the top bar", function () {
-            var insetOutput = { x: 0, y: 26, w: 1920, h: 1054 }
+            var insetOutput = Place.usableOutput(1920, 1080, "top", 26, false)
+            T.deepEqual(insetOutput, { x: 0, y: 26, w: 1920, h: 1054 })
+            T.deepEqual(Place.usableOutput(1920, 1080, "bottom", 26, false),
+                { x: 0, y: 0, w: 1920, h: 1054 })
+            T.deepEqual(Place.usableOutput(1920, 1080, "left", 28, false),
+                { x: 28, y: 0, w: 1892, h: 1080 })
+            T.deepEqual(Place.usableOutput(1920, 1080, "right", 28, false),
+                { x: 0, y: 0, w: 1892, h: 1080 })
+            T.deepEqual(Place.usableOutput(1920, 1080, "top", 26, true),
+                { x: 0, y: 0, w: 1920, h: 1080 })
+
             var dockedBand = Place.overlayBand("docked", insetOutput,
                 { x: 0, y: 0, w: 1920, h: 340 })
             T.deepEqual(dockedBand, { x: 0, y: 740, w: 1920, h: 340 })
@@ -30,6 +40,16 @@ QtObject {
             var pos = Place.centreInLeftover(insetOutput, dockedBand, { w: 500, h: 700 })
             T.equal(pos.y >= 26, true)
             T.equal(pos.y + 700 <= dockedBand.y, true)
+
+            // Floating band above inset clamps cleanly inside usable output.
+            var highBand = { x: 0, y: 0, w: 800, h: 10 }
+            var clampedLeftover = Place.leftoverRect(insetOutput, highBand)
+            T.equal(clampedLeftover.y >= 26, true)
+            // Mask clipping trims any rect overlapping the bar edge.
+            T.deepEqual(Place.clipRect({ x: 100, y: 0, w: 400, h: 200 }, insetOutput),
+                { x: 100, y: 26, w: 400, h: 174 })
+            T.deepEqual(Place.clipRect({ x: 100, y: 0, w: 400, h: 20 }, insetOutput),
+                { x: 0, y: 0, w: 0, h: 0 })
         })
 
         T.test("settings sit at leftover centre, not glued to the band", function () {

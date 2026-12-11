@@ -470,8 +470,11 @@ back. This list is the contract: a change that is not here is a bug.
   pastes it into the focused app by the paste chord. OSKar's own fields
   (the emoji search, a colour field) take text only: a click there with
   hidden content or an image on the clipboard shows "Only text pastes
-  here" and reads nothing. Ctrl+V and Shift+Insert in a colour field are
-  the chip's click, and a middle click there pastes nothing. Only content
+  here" and reads nothing. Ctrl+V and Shift+Insert in OSKar's text fields
+  (colour fields and the emoji search `TextInput`) are routed to the chip's
+  bounded read, and a middle click there pastes nothing; standard text
+  selection and Copy/Cut in those fields follow Qt's normal clipboard
+  behaviour. Only content
   offered with that type is recognised as secret, and a secret that appears and is replaced again
   between the two checks of a single read could be read. From the panel's first
   paint until the shell exits, it also watches
@@ -494,8 +497,8 @@ back. This list is the contract: a change that is not here is a bug.
   clipboard stays there after the shell restarts or the plugin is
   disabled, until something else is copied. The **Copy** button of the
   "not installed" and "needs updating" notices writes the install command
-  to the clipboard when you click it; that copy belongs to the shell and
-  is gone when the shell exits.
+  (plus `&& omarchy-restart-shell` when updating) to the clipboard when you
+  click it; that copy belongs to the shell and is gone when the shell exits.
 - **`input:kb_file` (Hyprland, runtime only).** As soon as the shell
   loads the plugin and the helper answers — whether or not the panel is
   open — the panel asks the helper to point `input:kb_file` at its

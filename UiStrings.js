@@ -643,6 +643,16 @@ var STRINGS = {
         ru: "Нажмите для поиска эмодзи",
         uk: "Натисніть для пошуку емодзі"
     },
+    "emoji.access.searchArmed": {
+        en: "Search field — typing goes here",
+        ru: "Поле поиска — ввод идёт сюда",
+        uk: "Поле пошуку — введення йде сюди"
+    },
+    "emoji.access.searchDisarmed": {
+        en: "Search field — click to type here",
+        ru: "Поле поиска — нажмите для ввода",
+        uk: "Поле пошуку — натисніть для введення"
+    },
     "action.close": {
         en: "Close",
         ru: "Закрыть",

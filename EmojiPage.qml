@@ -170,17 +170,38 @@ Rectangle {
     }
 
     function applyQueryEdit(action, text) {
-        var useCaret = searchInput.enabled && searchInput.text === emojiRoot.query
-        var selStart = useCaret ? searchInput.selectionStart : emojiRoot.query.length
-        var selEnd = useCaret ? searchInput.selectionEnd : emojiRoot.query.length
-        var step = EmojiGrid.editQueryAt(emojiRoot.query, selStart, selEnd, action, text, 64)
+        if (searchInput.enabled && searchInput.text === emojiRoot.query) {
+            var lo = Math.min(searchInput.selectionStart, searchInput.selectionEnd)
+            var hi = Math.max(searchInput.selectionStart, searchInput.selectionEnd)
+            if (action === "backspace") {
+                if (lo !== hi) {
+                    searchInput.remove(lo, hi)
+                } else if (lo > 0) {
+                    searchInput.remove(lo - 1, lo)
+                }
+                emojiRoot.query = searchInput.text
+                return
+            }
+            var insert = action === "char"
+                ? String(text === undefined || text === null ? "" : text)
+                : action === "space" ? " " : ""
+            if (insert === "") return
+            var room = Math.max(0, searchInput.maximumLength - (searchInput.length - (hi - lo)))
+            if (insert.length > room) insert = insert.slice(0, room)
+            if (lo !== hi) searchInput.remove(lo, hi)
+            if (insert !== "") searchInput.insert(lo, insert)
+            emojiRoot.query = searchInput.text
+            return
+        }
+        var step = EmojiGrid.editQueryAt(emojiRoot.query, emojiRoot.query.length,
+            emojiRoot.query.length, action, text, 64)
         emojiRoot.query = step.text
         if (searchInput.text !== step.text) searchInput.text = step.text
         searchInput.cursorPosition = step.cursor
     }
 
     // One intercepted keyboard cap, applied to the standing query at the
-    // TextInput's current cursor/selection.
+    // TextInput's current cursor/selection (preserving native undo).
     function applySearchKey(action, text) {
         emojiRoot.applyQueryEdit(action, text)
     }
@@ -198,6 +219,7 @@ Rectangle {
             emojiRoot.query = ""
             searchInput.text = ""
             searchInput.focus = false
+            fallbackKeyScope.focus = false
             emojiRoot.tonePickerOpen = false
             emojiRoot.activeGroup = emojiRoot.usageRecords.length > 0
                 ? "__usage__" : EmojiGrid.allGroups()[0]
@@ -206,16 +228,20 @@ Rectangle {
             Qt.callLater(grid.positionViewAtBeginning)
         } else {
             searchInput.focus = false
+            fallbackKeyScope.focus = false
         }
     }
 
-    // The TextInput holds scene focus only while the search is armed and the
-    // runtime Qt >= 6.12.1 guard permits writable text inputs (decisions §120).
+    // The TextInput holds scene focus while armed on Qt >= 6.12.1 (decisions
+    // §52, §120). On older Qt where TextInput stays read-only/disabled, the
+    // non-TextInput fallbackKeyScope handles physical typing and Escape safely.
     onSearchArmedChanged: {
         if (searchArmed) {
             if (searchInput.enabled) searchInput.forceActiveFocus()
+            else fallbackKeyScope.forceActiveFocus()
         } else {
             searchInput.focus = false
+            fallbackKeyScope.focus = false
         }
     }
 
@@ -229,7 +255,20 @@ Rectangle {
             emojiRoot.usageSnapshotRecords)
     }
 
-    Keys.onEscapePressed: emojiRoot.dismissed()
+    // Old-Qt (< 6.12.1) fallback focus target: routes physical typing and
+    // Escape without ever exposing a writable TextInput (decisions §120).
+    FocusScope {
+        id: fallbackKeyScope
+        width: 0
+        height: 0
+        Keys.onPressed: function (event) {
+            if (searchInput.enabled || !emojiRoot.searchArmed) return
+            var action = EmojiGrid.searchKeyAction(event)
+            if (action === "") return
+            event.accepted = true
+            emojiRoot.physicalSearchInput(action, event.text)
+        }
+    }
 
     // ---- geometry ----
     //
@@ -393,6 +432,25 @@ Rectangle {
                     ? tokens.focusBorderWidth
                     : tokens.normalBorderWidth
 
+                // Stops clicks inside the field's padding/gutters from falling
+                // through to the card's background disarm handler.
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: false
+                    cursorShape: Qt.IBeamCursor
+                    z: 0
+                    onClicked: function (mouse) {
+                        emojiRoot.pointerSourceObserved(mouse.source)
+                        if (!emojiRoot.searchArmed) emojiRoot.searchArmRequested()
+                        if (searchInput.enabled) {
+                            searchInput.forceActiveFocus()
+                            searchInput.cursorPosition = searchInput.positionAt(
+                                Math.max(0, Math.min(searchInput.width, mouse.x - searchInput.x)),
+                                Math.max(0, Math.min(searchInput.height, mouse.y - searchInput.y)))
+                        }
+                    }
+                }
+
                 Text {
                     id: searchPlaceholder
                     anchors {
@@ -442,8 +500,8 @@ Rectangle {
                     persistentSelection: true
                     Accessible.role: Accessible.EditableText
                     Accessible.name: emojiRoot.searchArmed
-                        ? "Search field — typing goes here"
-                        : "Search field — click to type here"
+                        ? UiStrings.tr("emoji.access.searchArmed", emojiRoot.uiLang)
+                        : UiStrings.tr("emoji.access.searchDisarmed", emojiRoot.uiLang)
                     onTextEdited: emojiRoot.query = text
                     onActiveFocusChanged: {
                         if (activeFocus && !emojiRoot.searchArmed) {
@@ -458,6 +516,7 @@ Rectangle {
                             return
                         }
                         if (event.key === Qt.Key_Escape) {
+                            if (searchInput.preeditText !== "") return
                             event.accepted = true
                             emojiRoot.physicalSearchInput("escape", "")
                             return
@@ -468,8 +527,9 @@ Rectangle {
                 }
 
                 // First click while disarmed (or on Qt < 6.12.1 where TextInput
-                // stays readOnly/disabled) arms search and forwards the press
-                // straight into searchInput so cursor placement lands in one click.
+                // stays readOnly/disabled) arms search on release so Hyprland's
+                // Exclusive prime never cuts across a held mouse button, and
+                // places the caret at the clicked offset.
                 MouseArea {
                     id: searchArmOverlay
                     anchors {
@@ -481,11 +541,12 @@ Rectangle {
                     z: 2
                     enabled: !emojiRoot.searchArmed || !searchInput.enabled
                     cursorShape: Qt.IBeamCursor
+                    Accessible.ignored: searchInput.enabled
                     Accessible.role: Accessible.Button
                     Accessible.name: emojiRoot.searchArmed
-                        ? "Search field — typing goes here"
-                        : "Search field — click to type here"
-                    onPressed: function (mouse) {
+                        ? UiStrings.tr("emoji.access.searchArmed", emojiRoot.uiLang)
+                        : UiStrings.tr("emoji.access.searchDisarmed", emojiRoot.uiLang)
+                    onClicked: function (mouse) {
                         emojiRoot.pointerSourceObserved(mouse.source)
                         if (!emojiRoot.searchArmed) {
                             emojiRoot.searchArmRequested()
@@ -493,7 +554,9 @@ Rectangle {
                         }
                         if (searchInput.enabled) {
                             searchInput.forceActiveFocus()
-                            mouse.accepted = false
+                            searchInput.cursorPosition = searchInput.positionAt(
+                                Math.max(0, Math.min(searchInput.width, mouse.x - searchInput.x)),
+                                Math.max(0, Math.min(searchInput.height, mouse.y - searchInput.y)))
                         }
                     }
                 }

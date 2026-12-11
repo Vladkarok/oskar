@@ -46,18 +46,16 @@ Item {
     // a sibling of this component inside the settings window.
     property var emojiPage: null
 
-    // Reserve the Omarchy top bar's height so Settings / Emoji overlays never
-    // overlap the bar (leaving bar clicks outside the dismiss mask too).
-    property real topInset: 0
+    // Live Omarchy bar edge and thickness (per screen, including notch floor);
+    // hidden bars leave the full output usable.
+    property string barPosition: "top"
+    property real barSize: 0
+    property bool barHidden: false
 
     readonly property bool overlayOpen: root.surfaces.overlayOpen
     readonly property bool emojiPageSolo: root.surfaces.emojiPageSolo
-    readonly property var overlayBox: ({
-        x: 0,
-        y: Math.max(0, root.topInset),
-        w: root.width,
-        h: Math.max(0, root.height - Math.max(0, root.topInset))
-    })
+    readonly property var overlayBox: SettingsPlacement.usableOutput(
+        root.width, root.height, root.barPosition, root.barSize, root.barHidden)
     readonly property var bandBox: SettingsPlacement.overlayBand(
         root.settings.mode, overlayBox,
         { x: root.card.x, y: root.card.y, w: root.card.width, h: root.card.height })
@@ -73,43 +71,55 @@ Item {
         overlayBox, bandBox,
         { w: root.emojiPage.width, h: root.emojiPage.height })
 
-    // The input mask the window binds: empty until an overlay opens,
-    // then the leftover (or, with only the page standing, the page's
-    // own rectangle — the solo non-modal pass-through) unioned with the
-    // popover's, the editor's and the page's rects, so Custom on the
-    // band still receives clicks without a bounding-box over keys.
+    readonly property var clippedPopoverMask: settingsPopover.visible
+        ? SettingsPlacement.clipRect(
+            { x: settingsPopover.x, y: settingsPopover.y,
+              w: settingsPopover.width, h: settingsPopover.height },
+            root.overlayBox)
+        : ({ x: 0, y: 0, w: 0, h: 0 })
+    readonly property var clippedEditorMask: customColorEditor.visible
+        ? SettingsPlacement.clipRect(
+            { x: customColorEditor.x, y: customColorEditor.y,
+              w: customColorEditor.width, h: customColorEditor.height },
+            root.overlayBox)
+        : ({ x: 0, y: 0, w: 0, h: 0 })
+    readonly property var clippedEmojiMask: root.emojiPage.visible
+        ? SettingsPlacement.clipRect(
+            { x: root.emojiPage.x, y: root.emojiPage.y,
+              w: root.emojiPage.width, h: root.emojiPage.height },
+            root.overlayBox)
+        : ({ x: 0, y: 0, w: 0, h: 0 })
+    readonly property var clippedBaseMask: root.overlayOpen
+        ? (root.emojiPageSolo ? clippedEmojiMask
+            : SettingsPlacement.clipRect(root.leftoverBox, root.overlayBox))
+        : ({ x: 0, y: 0, w: 0, h: 0 })
+
+    // The input mask the window binds: clipped to `overlayBox` so no overlay or
+    // dismiss area ever swallows clicks meant for the Omarchy bar.
     readonly property Region inputMask: Region {
-        x: root.overlayOpen
-            ? (root.emojiPageSolo ? root.emojiPage.x
-                : root.leftoverBox.x) : 0
-        y: root.overlayOpen
-            ? (root.emojiPageSolo ? root.emojiPage.y
-                : root.leftoverBox.y) : 0
-        width: root.overlayOpen
-            ? (root.emojiPageSolo ? root.emojiPage.width
-                : root.leftoverBox.w) : 0
-        height: root.overlayOpen
-            ? (root.emojiPageSolo ? root.emojiPage.height
-                : root.leftoverBox.h) : 0
+        x: root.clippedBaseMask.x
+        y: root.clippedBaseMask.y
+        width: root.clippedBaseMask.w
+        height: root.clippedBaseMask.h
         Region {
-            x: settingsPopover.x
-            y: settingsPopover.y
-            width: settingsPopover.visible ? settingsPopover.width : 0
-            height: settingsPopover.visible ? settingsPopover.height : 0
+            x: root.clippedPopoverMask.x
+            y: root.clippedPopoverMask.y
+            width: root.clippedPopoverMask.w
+            height: root.clippedPopoverMask.h
             intersection: Intersection.Combine
         }
         Region {
-            x: customColorEditor.x
-            y: customColorEditor.y
-            width: customColorEditor.visible ? customColorEditor.width : 0
-            height: customColorEditor.visible ? customColorEditor.height : 0
+            x: root.clippedEditorMask.x
+            y: root.clippedEditorMask.y
+            width: root.clippedEditorMask.w
+            height: root.clippedEditorMask.h
             intersection: Intersection.Combine
         }
         Region {
-            x: root.emojiPage.x
-            y: root.emojiPage.y
-            width: root.emojiPage.visible ? root.emojiPage.width : 0
-            height: root.emojiPage.visible ? root.emojiPage.height : 0
+            x: root.clippedEmojiMask.x
+            y: root.clippedEmojiMask.y
+            width: root.clippedEmojiMask.w
+            height: root.clippedEmojiMask.h
             intersection: Intersection.Combine
         }
     }
@@ -222,11 +232,12 @@ Item {
         ? editorLoader.item : editorStandIn
 
     // Fail-closed runtime check for QTBUG-149610 (decisions §120): reads the
-    // loaded libQt6Quick version of this Quickshell process on first Settings
-    // open so plugin-only upgrades on Qt < 6.12.1 keep colour fields read-only.
+    // loaded libQt6Quick version once as soon as the layer loads so both
+    // Emoji search and Settings colour fields are ready on a fresh session,
+    // while plugin-only upgrades on Qt < 6.12.1 keep every TextInput read-only.
     FileView {
         id: qtQuickMaps
-        path: popoverLoader.active || editorLoader.active ? "/proc/self/maps" : ""
+        path: root.surfaces ? "/proc/self/maps" : ""
         watchChanges: false
         printErrors: false
         onLoaded: {

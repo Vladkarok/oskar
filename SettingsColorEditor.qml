@@ -36,7 +36,7 @@ Rectangle {
         if (!surfaces || surfaces.customEditorField === ""
             || surfaces.customEditorField !== editor.fieldName)
             return editor.oldColor
-        return settings.effectiveColor(surfaces.customEditorField)
+        return settings.editorSeedColor(surfaces.customEditorField)
     }
 
     signal dismissed()

@@ -1024,12 +1024,15 @@ function readableInkOn(surface, foreground, baseMix, minRatio) {
 }
 
 // Pick the highest-contrast text colour on a solid fill (locked/active keys,
-// selected text): prefers `preferred`, falls back to `fallback`, then pure
-// black or white if both theme endpoints sit too close to `fill`.
+// selected text): keeps `preferred` when it already achieves >= 4.5:1, else
+// tries `fallback`, and finally pure black/white so mid-grays like #777777
+// still clear WCAG AA (4.5:1).
 function inkOnFill(fill, preferred, fallback) {
     var bg = colorChannels(fill) || { r: 0, g: 0, b: 0, a: 1 }
     var p = colorChannels(preferred)
     var f = colorChannels(fallback)
+    if (p && contrastRatio(p, bg) >= 4.5)
+        return { r: p.r, g: p.g, b: p.b, a: 1 }
     var best = p || f || { r: 1, g: 1, b: 1, a: 1 }
     var bestC = contrastRatio(best, bg)
     if (f) {
@@ -1037,8 +1040,8 @@ function inkOnFill(fill, preferred, fallback) {
         if (fc > bestC) { best = f; bestC = fc }
     }
     if (bestC < 4.5) {
-        var dark = { r: 0.06, g: 0.06, b: 0.06, a: 1 }
-        var light = { r: 0.98, g: 0.98, b: 0.98, a: 1 }
+        var dark = { r: 0, g: 0, b: 0, a: 1 }
+        var light = { r: 1, g: 1, b: 1, a: 1 }
         var dc = contrastRatio(dark, bg)
         var lc = contrastRatio(light, bg)
         if (dc > bestC && dc >= lc) { best = dark; bestC = dc }

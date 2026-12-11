@@ -63,6 +63,8 @@ Rectangle {
         forceActiveFocus()
         resetRowDrafts()
         popoverRoot.resetAllArmed = false
+        if (settings && (settings.configurationError !== "" || settings.stateError !== ""))
+            contentFlickable.contentY = 0
     }
 
     // Because `popoverLoader` creates this item lazily when `popoverOpen` is

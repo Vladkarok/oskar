@@ -33,7 +33,9 @@ Item {
     property var clipboardReadState: ClipboardPaste.readInitial()
     property var emojiTxnState: ClipboardPaste.txnInitial()
     property bool emojiPickRefused: false
-    property bool wlClipboardMissing: false
+    property bool wlPasteMissing: false
+    property bool wlCopyMissing: false
+    readonly property bool wlClipboardMissing: wlPasteMissing || wlCopyMissing
 
     signal pickSettled(string emoji)
 
@@ -138,13 +140,34 @@ Item {
 
     BoundedRead {
         id: clipboardTypes
+        // Separate wl-paste from wl-copy so ordinary Paste still works if only
+        // wl-paste is present, while Emoji picking knows when either tool is
+        // absent. If wl-paste later becomes available while open, restart watch.
         command: ["setsid", "bash", "-c",
-            "command -v wl-paste >/dev/null && command -v wl-copy >/dev/null || exit 127; "
+            "command -v wl-paste >/dev/null || exit 127; "
+            + "command -v wl-copy >/dev/null || printf '__OSKAR_NO_WLCOPY__\\n'; "
             + "wl-paste --list-types | head -c 4096"]
         onAnswered: (seq, exitCode, text) => {
-            root.wlClipboardMissing = (exitCode === 127)
+            var wasPasteMissing = root.wlPasteMissing
+            var typesText = text || ""
+            if (exitCode === 127) {
+                root.wlPasteMissing = true
+                root.wlCopyMissing = true
+            } else {
+                root.wlPasteMissing = false
+                if (typesText.indexOf("__OSKAR_NO_WLCOPY__\n") === 0) {
+                    root.wlCopyMissing = true
+                    typesText = typesText.slice("__OSKAR_NO_WLCOPY__\n".length)
+                } else {
+                    root.wlCopyMissing = false
+                }
+                if (wasPasteMissing && root.opened && !clipboardWatch.running) {
+                    clipboardWatch.running = false
+                    clipboardWatch.running = true
+                }
+            }
             var res = ClipboardPaste.refreshTypesResult(
-                root.refreshState, root.chip, seq, text, exitCode, clipboardCount.busy)
+                root.refreshState, root.chip, seq, typesText, exitCode, clipboardCount.busy)
             root.refreshState = res.state
             root.chip = res.chip
             if (res.clearGoneTimer) clipboardGoneTimer.stop()

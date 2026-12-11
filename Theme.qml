@@ -261,11 +261,12 @@ QtObject {
         ConfigFile.keyPressMix(pressedFillAlpha,
             ConfigFile.keyHoverMix(hoverFillAlpha)))
     readonly property color keyForeground: textColor
-    // Contrast-floored secondary key ink (shifted legends & hold dots), overlay
-    // card chrome, locked-key knockout ink, and panel-safe accent ink so light
-    // and high-contrast themes stay crisp everywhere.
+    // Contrast-floored secondary key ink (checked against hover fill so rest,
+    // hover, and press stay legible), overlay card chrome, locked-key knockout
+    // ink (compositing translucent accent onto panel first), and panel-safe
+    // accent ink so light and high-contrast themes stay crisp everywhere.
     readonly property color secondaryKeyInk: {
-        var c = ConfigFile.readableInkOn(typingKeyFill, keyForeground, 0.65, 4.5)
+        var c = ConfigFile.readableInkOn(keyHoverFill, keyForeground, 0.65, 4.5)
         return Qt.rgba(c.r, c.g, c.b, 1)
     }
     readonly property color cardSurfaceColor: mixColor(panelBackground, keyForeground,
@@ -277,11 +278,13 @@ QtObject {
         return Qt.rgba(c.r, c.g, c.b, 1)
     }
     readonly property color lockedInk: {
-        var c = ConfigFile.inkOnFill(accent, background, keyForeground)
+        var paintedAccent = ConfigFile.compositeOnto(panelBackground, accent)
+        var c = ConfigFile.inkOnFill(paintedAccent, background, keyForeground)
         return Qt.rgba(c.r, c.g, c.b, 1)
     }
     readonly property color safeAccentOnPanel: {
-        var c = ConfigFile.accentInkOn(panelBackground, accent, keyForeground)
+        var paintedAccent = ConfigFile.compositeOnto(panelBackground, accent)
+        var c = ConfigFile.accentInkOn(panelBackground, paintedAccent, keyForeground)
         return Qt.rgba(c.r, c.g, c.b, 1)
     }
     // Omarchy horizontal bar height (0 outside a shell with Style.bar), used by

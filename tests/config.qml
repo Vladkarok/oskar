@@ -1351,6 +1351,14 @@ QtObject {
             var accent = Config.hexToRgb("#1e66f5")
             var knock = Config.inkOnFill(accent, accent, Config.hexToRgb("#4c4f69"))
             T.equal(Config.contrastRatio(knock, accent) >= 4.5, true)
+            // Mid-gray #777777 falls back to pure black/white (>= 4.5:1) when theme inks miss.
+            var mid = Config.hexToRgb("#777777")
+            var midInk = Config.inkOnFill(mid, Config.hexToRgb("#555555"), Config.hexToRgb("#999999"))
+            T.equal(Config.contrastRatio(midInk, mid) >= 4.5, true)
+            // Preferred ink already >= 4.5:1 is kept even if fallback is slightly higher.
+            var pref = Config.hexToRgb("#d8d8d8")
+            var kept = Config.inkOnFill(Config.hexToRgb("#111111"), pref, Config.hexToRgb("#ffffff"))
+            T.equal(Config.toHex(kept).toLowerCase(), "#d8d8d8")
 
             // Accent matching panel falls back to foreground for edges/status text.
             var panel = Config.hexToRgb("#000000")

@@ -256,7 +256,7 @@ QtObject {
             T.equal(u.emojiOpen, true)
             T.equal(u.emojiSearchActive, false)
             T.equal(u.focusMode, "none")
-            T.deepEqual(suite.events, ["park:popover", "emoji:clear", "prime:stop"])
+            T.deepEqual(suite.events, ["emoji:clear", "park:popover", "prime:stop"])
 
             // Second Escape closes the emoji page.
             u.escapeEmoji()
@@ -269,14 +269,18 @@ QtObject {
             u.escapeEmoji()
             T.equal(u.emojiOpen, false)
 
-            // Gear opens popover and closes emoji + language menu; toggling emoji closes popover + editor.
+            // Gear opens popover and closes emoji + clears armed flag + language menu.
             u.toggleEmoji()
+            u.armEmojiSearch()
+            T.equal(u.emojiSearchArmed, true)
             suite.events = []
             u.toggleGear()
             T.equal(u.emojiOpen, false)
+            T.equal(u.emojiSearchArmed, false)
             T.equal(u.popoverOpen, true)
             T.equal(u.emojiPageSolo, false)
             T.equal(suite.events.indexOf("langMenu:close") >= 0, true)
+            T.equal(suite.events.indexOf("park:popover") >= 0, true)
 
             // Outside click with custom editor open closes ONLY the editor, keeping popover.
             u.openCustomEditor("accentColor", "Accent")

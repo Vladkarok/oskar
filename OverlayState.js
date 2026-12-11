@@ -58,6 +58,14 @@ function computeFocusOwner(s) {
 }
 
 function finalize(prev, next, actions) {
+    if (!next.emojiOpen) next.emojiSearchArmed = false
+    if (prev.emojiSearchArmed && !next.emojiSearchArmed && !next.hexEditing) {
+        var alreadyParked = false
+        for (var i = 0; i < actions.length; i++) {
+            if (actions[i].op === "parkFocus") { alreadyParked = true; break }
+        }
+        if (!alreadyParked) actions.push({ op: "parkFocus", inEditor: false })
+    }
     var owner = computeFocusOwner(next)
     var primed = next.focusPrimed
     if (owner === "none") {
@@ -197,8 +205,6 @@ function toggleEmoji(state) {
         // search only borrows keyboard focus when the user clicks the field.
         next.emojiSearchArmed = false
     } else {
-        if (next.emojiSearchArmed)
-            actions.push({ op: "parkFocus", inEditor: false })
         next.emojiOpen = false
         next.emojiSearchArmed = false
     }
@@ -208,8 +214,6 @@ function toggleEmoji(state) {
 function closeEmoji(state) {
     var next = clone(state)
     var actions = []
-    if (next.emojiSearchArmed)
-        actions.push({ op: "parkFocus", inEditor: false })
     next.emojiOpen = false
     next.emojiSearchArmed = false
     return finalize(state, next, actions)
@@ -226,8 +230,6 @@ function armEmojiSearch(state) {
 function disarmEmojiSearch(state, clearQuery) {
     var next = clone(state)
     var actions = []
-    if (next.emojiSearchArmed)
-        actions.push({ op: "parkFocus", inEditor: false })
     next.emojiSearchArmed = false
     if (clearQuery) actions.push({ op: "clearEmojiQuery" })
     return finalize(state, next, actions)

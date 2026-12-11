@@ -58,7 +58,7 @@ for f in SettingsColorRow.qml SettingsColorEditor.qml EmojiPage.qml; do
     exit 1
   fi
 done
-echo "qml check: every colour-field text item keeps its §119 paste and §120 runtime guards"
+echo "qml check: every Qt text item keeps its §119 paste and §120 runtime guards"
 
 qmllint=""
 for candidate in /usr/lib/qt6/bin/qmllint "$(command -v qmllint || true)"; do

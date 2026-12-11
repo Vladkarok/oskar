@@ -223,11 +223,15 @@ lasting rules are §107.
 - **§52 The emoji search borrows the keyboard only on click.** Opening the
   emoji drawer leaves `searchArmed` false and `WlrKeyboardFocus.None`, so
   picking a recent/common emoji never steals compositor focus from the active
-  app. Clicking the real `TextInput` arms search (75 ms Exclusive prime, then
-  OnDemand) with §119 bounded paste and §120 runtime `readOnly` guards, giving
-  native caret editing, dead keys, and IME alongside cursor-aware on-screen
-  key insertion; every disarm drops one flag and parks Qt focus, and a pick
-  disarms before it delivers.
+  app; while disarmed, both physical and on-screen Escape go to the focused app
+  (close the drawer with `×` or `☺`). Clicking the real `TextInput` arms search
+  on release (75 ms Exclusive prime, then OnDemand) with §119 bounded paste and
+  §120 runtime `readOnly` guards, giving native caret editing, dead keys, and
+  IME alongside undo-preserving on-screen key insertion (and a non-TextInput
+  `FocusScope` fallback on Qt < 6.12.1). Escape while armed (outside an active
+  IME preedit) disarms, clears, and returns input to the app; every disarm or
+  close clears `emojiSearchArmed` and parks Qt focus, and a pick disarms before
+  it delivers.
 - **§53 Settle guard.** For 10 s after a new helper connection, an
   uncommanded group flip is held until it stays for 1 s; the user's click is
   never held (`SettleGuard.js`; amended by §115).
@@ -438,18 +442,22 @@ lasting rules are §107.
   exact emoji names first, and adds a sticky Settings header with `×` and
   section jumps.
 
-- **§125 Light/high-contrast floors, top-bar inset, and degraded-UX clarity.**
+- **§125 Light/high-contrast floors, live bar inset, and degraded-UX clarity.**
   Pure WCAG helpers in `Config.js` (`readableInkOn`, `cardTintMix`, `edgeAlpha`,
   `inkOnFill`, `accentInkOn`, `controlKeyStep`) keep secondary legends, overlay
   hints, borders, locked keys, and control-key boundaries legible on light and
   extreme themes; `SettingsFacade.editorSeedColor` preserves translucent alpha
-  when opening the colour editor; `gearGlyph` uses a hollow ring + outer teeth
-  so its axle is genuinely transparent; `SettingsLayer` reserves Omarchy's top
-  bar (`barHeight`) via `SettingsPlacement.overlayBand` so tall overlays never
-  overlap the bar; disabled `pasteButton` yields header width to active error
-  notices; `unitProbeSettled` prevents the first-run `"not running"`→`"not
-  installed"` flash; malformed `config.json`/`state.json` warnings sit at the
-  top of Settings; missing `wl-clipboard`, `ffmpeg`, `qt6-multimedia`, and old
+  for both opening seed and live updates in the colour editor; `gearGlyph` uses
+  a hollow ring + outer teeth so its axle is genuinely transparent;
+  `SettingsLayer` reads the live Omarchy bar (`hostShell.bar.position`,
+  `barSizeFor(screenName)` including notch floor, `barHidden`) through
+  `SettingsPlacement.usableOutput` and clips its `inputMask` to the usable
+  rectangle so tall overlays never cover the bar on any edge; disabled
+  `pasteButton` yields header width to active error notices; `unitProbeSettled`
+  (with watchdog + spawn-failure settle) prevents the first-run `"not running"`→
+  `"not installed"` flash; malformed `config.json`/`state.json` warnings sit at
+  the top of Settings and reset scroll on open; missing `wl-clipboard`
+  (separating `wl-paste` from `wl-copy`), `ffmpeg`, `qt6-multimedia`, and old
   Qt (`< 6.12.1`) report their exact cause.
 
 ## Dead ends — do not retry

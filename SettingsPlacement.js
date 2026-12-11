@@ -13,6 +13,35 @@ function validBox(box) {
         && box.w > 0 && box.h > 0)
 }
 
+// Usable overlay rectangle excluding the visible Omarchy bar on whichever edge
+// it sits ("top" | "bottom" | "left" | "right"). Hidden or zero-size bars keep
+// the full output.
+function usableOutput(width, height, barPosition, barSize, barHidden) {
+    var w = isFinite(width) && width > 0 ? width : 0
+    var h = isFinite(height) && height > 0 ? height : 0
+    var inset = (!barHidden && isFinite(barSize) && barSize > 0) ? barSize : 0
+    var pos = String(barPosition || "top").toLowerCase()
+    if (pos === "bottom") return { x: 0, y: 0, w: w, h: Math.max(0, h - inset) }
+    if (pos === "left") return { x: Math.min(inset, w), y: 0, w: Math.max(0, w - inset), h: h }
+    if (pos === "right") return { x: 0, y: 0, w: Math.max(0, w - inset), h: h }
+    return { x: 0, y: Math.min(inset, h), w: w, h: Math.max(0, h - inset) }
+}
+
+// Clip a surface rect `{ x, y, w, h }` to `bounds` so input masks never spill
+// onto the bar edge or non-positive usable areas.
+function clipRect(rect, bounds) {
+    if (!validBox(bounds) || !rect || !isFinite(rect.x) || !isFinite(rect.y)
+            || !isFinite(rect.w) || !isFinite(rect.h)
+            || rect.w <= 0 || rect.h <= 0)
+        return { x: 0, y: 0, w: 0, h: 0 }
+    var x1 = Math.max(bounds.x, rect.x)
+    var y1 = Math.max(bounds.y, rect.y)
+    var x2 = Math.min(bounds.x + bounds.w, rect.x + rect.w)
+    var y2 = Math.min(bounds.y + bounds.h, rect.y + rect.h)
+    if (x2 <= x1 || y2 <= y1) return { x: 0, y: 0, w: 0, h: 0 }
+    return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 }
+}
+
 // Overlay-local keyboard band. Docked is a bottom strip of the overlay;
 // floating uses the card's own rect inside a full-screen keyboard window.
 function overlayBand(mode, overlay, card) {
@@ -35,13 +64,17 @@ function leftoverRect(output, band) {
     if (!validBox(output)) return { x: 0, y: 0, w: 0, h: 0 }
     if (!band || !isFinite(band.y) || !isFinite(band.h))
         return { x: output.x, y: output.y, w: output.w, h: output.h }
-    var aboveH = Math.max(0, band.y - output.y)
-    var belowH = Math.max(0, (output.y + output.h) - (band.y + band.h))
+    var outTop = output.y
+    var outBottom = output.y + output.h
+    var clampedBandTop = Math.max(outTop, Math.min(outBottom, band.y))
+    var clampedBandBottom = Math.max(outTop, Math.min(outBottom, band.y + band.h))
+    var aboveH = Math.max(0, clampedBandTop - outTop)
+    var belowH = Math.max(0, outBottom - clampedBandBottom)
     if (aboveH === 0 && belowH === 0)
         return { x: output.x, y: output.y, w: output.w, h: output.h }
     if (aboveH >= belowH)
-        return { x: output.x, y: output.y, w: output.w, h: aboveH }
-    return { x: output.x, y: band.y + band.h, w: output.w, h: belowH }
+        return { x: output.x, y: outTop, w: output.w, h: aboveH }
+    return { x: output.x, y: clampedBandBottom, w: output.w, h: belowH }
 }
 
 // Cap a surface to leftover (minus gap). Scroll lives inside the card;

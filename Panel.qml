@@ -237,9 +237,11 @@ Item {
             // Deferred out of the event dispatch: running a state change
             // inside a bound-signal frame on this path can crash the shell
             // with a SIGSEGV, and there is no reason for it to run inside
-            // one.
+            // one. Capture the arm generation so a late callback cannot disarm
+            // a fresher search click.
+            var armGen = root.emojiArmSeq
             Qt.callLater(function () {
-                if (root.emojiSearchActive) {
+                if (root.emojiSearchActive && root.emojiArmSeq === armGen) {
                     settingsSurfaces.disarmEmojiSearch(false)
                     console.log("[oskar] emoji search disarmed: focus moved to",
                         root.focusedClientClass() || "an unnamed client")
@@ -247,6 +249,8 @@ Item {
             })
         }
     }
+    property int emojiArmSeq: 0
+    onEmojiSearchActiveChanged: if (emojiSearchActive) emojiArmSeq += 1
 
     function emojiPickSettled() {
         settingsSurfaces.disarmEmojiSearch(true)
@@ -503,19 +507,26 @@ Item {
     // program called oskar first. A non-zero exit reports back on the hint line.
     Process {
         id: retryProcess
+        property bool sawExit: false
         command: ["bash", "-c",
             "d=\"$HOME/.config/omarchy/plugins/io.github.vladkarok.oskar\"; "
             + "if [ -f \"$d/bin/oskar\" ]; then exec bash \"$d/bin/oskar\" start; "
             + "elif [ -x /usr/bin/oskar ]; then exec /usr/bin/oskar start; "
             + "else exit 127; fi"]
         onExited: (exitCode, exitStatus) => {
+            sawExit = true
             if (exitCode !== 0 || exitStatus !== 0)
+                root.flashRefused(UiStrings.tr("hint.retryFailed", root.uiLang))
+        }
+        onRunningChanged: {
+            if (!running && !sawExit)
                 root.flashRefused(UiStrings.tr("hint.retryFailed", root.uiLang))
         }
     }
 
     function retryService() {
         if (retryProcess.running) return
+        retryProcess.sawExit = false
         retryProcess.running = true
     }
 
@@ -1354,14 +1365,36 @@ Item {
 
     Process {
         id: unitProbe
+        property bool sawExit: false
         // Whether the helper's user unit exists at all. Asked each time the
         // helper reads as stopped — an install can land mid-session — and
         // cleared by any connection, which answers for itself.
         command: ["bash", "-c",
             "[ \"$(systemctl --user show oskar.service -p LoadState --value)\" = not-found ]"]
         onExited: (exitCode, exitStatus) => {
+            sawExit = true
+            unitProbeWatchdog.stop()
             root.serviceMissing = exitCode === 0 && exitStatus === 0
             root.unitKnownInstalled = !root.serviceMissing
+            root.unitProbeSettled = true
+        }
+        onRunningChanged: {
+            if (running) {
+                sawExit = false
+                unitProbeWatchdog.restart()
+            } else {
+                unitProbeWatchdog.stop()
+                // Failed spawn (no onExited) must not trap first-run in "starting".
+                if (!sawExit) root.unitProbeSettled = true
+            }
+        }
+    }
+    Timer {
+        id: unitProbeWatchdog
+        interval: 3000
+        repeat: false
+        onTriggered: {
+            if (unitProbe.running) unitProbe.running = false
             root.unitProbeSettled = true
         }
     }
@@ -1854,7 +1887,7 @@ Item {
                     // sooner on a one-layout seat.
                     width: shape === "hidden"
                         ? 0
-                        : Math.min(langName.implicitWidth + keyboard.cellGap * 3,
+                        : Math.min(langRow.implicitWidth + keyboard.cellGap * 3,
                             Math.max(tokens.space(96), Math.round(dragBar.width * 0.28)))
                     height: tokens.space(30)
                     radius: tokens.cornerRadius
@@ -1871,20 +1904,37 @@ Item {
                     border.width: tokens.normalBorderWidth
                     z: 2
 
-                    Text {
-                        id: langName
+                    Row {
+                        id: langRow
                         anchors { centerIn: parent }
-                        width: Math.min(implicitWidth, Math.max(0, parent.width - keyboard.cellGap * 2))
-                        elide: Text.ElideRight
-                        text: langCtl.shape === "menu"
-                            ? keyboard.activeLayoutName + " \u25be"
-                            : keyboard.activeLayoutName
-                        // Same fact as the fill above: the label must not read
-                        // live while the fill reads disabled, or the other way.
-                        color: keyboard.switchKeyboards.length > 0 ? tokens.foreground : tokens.muted
-                        font.family: tokens.fontFamily
-                        font.pixelSize: tokens.fontBodySmall
-                        font.bold: true  // hint
+                        spacing: tokens.space(3)
+                        readonly property real maxRowWidth: Math.max(0,
+                            langCtl.width - keyboard.cellGap * 2)
+
+                        Text {
+                            id: langName
+                            width: Math.min(implicitWidth, Math.max(0,
+                                langRow.maxRowWidth
+                                - (langChevron.visible ? langChevron.implicitWidth + langRow.spacing : 0)))
+                            elide: Text.ElideRight
+                            text: keyboard.activeLayoutName
+                            // Same fact as the fill above: the label must not read
+                            // live while the fill reads disabled, or the other way.
+                            color: keyboard.switchKeyboards.length > 0 ? tokens.foreground : tokens.muted
+                            font.family: tokens.fontFamily
+                            font.pixelSize: tokens.fontBodySmall
+                            font.bold: true  // hint
+                        }
+
+                        Text {
+                            id: langChevron
+                            visible: langCtl.shape === "menu"
+                            text: "\u25be"
+                            color: keyboard.switchKeyboards.length > 0 ? tokens.foreground : tokens.muted
+                            font.family: tokens.fontFamily
+                            font.pixelSize: tokens.fontBodySmall
+                            font.bold: true
+                        }
                     }
 
                     ChromeChip {
@@ -2638,7 +2688,19 @@ Item {
             id: settingsLayerHost
             anchors.fill: parent
             z: 0
-            topInset: chromeTokens.barHeight
+            barPosition: (root.hostShell && root.hostShell.bar && root.hostShell.bar.position)
+                ? String(root.hostShell.bar.position) : "top"
+            barHidden: !!(root.hostShell && root.hostShell.bar && root.hostShell.bar.barHidden)
+            barSize: {
+                var bar = root.hostShell ? root.hostShell.bar : null
+                if (bar) {
+                    if (typeof bar.barSizeFor === "function" && panel.screen)
+                        return bar.barSizeFor(panel.screen.name)
+                    if (bar.barSize > 0) return bar.barSize
+                }
+                return chromeTokens.barHeight
+            }
+            onOverlayBoxChanged: root.applyEmojiPosition()
             settings: settingsFacade
             surfaces: settingsSurfaces
             tokens: tokens
@@ -2708,9 +2770,8 @@ Item {
             }
             onSkinToneChosen: function (tone) { root.chooseEmojiSkinTone(tone) }
             onDismissed: settingsSurfaces.closeEmoji()
-            // Physical typing while the search is armed. The
-            // page routed the raw event through EmojiGrid.searchKeyAction;
-            // what lands here is the same action the caps would have sent.
+            // Escape from the search TextInput, or routed physical typing on
+            // Qt < 6.12.1 where TextInput stays read-only.
             onPhysicalSearchInput: function (action, text) {
                 root.applyEmojiSearchInput(action, text)
             }

@@ -1068,9 +1068,19 @@ def body():
         if state()["emojiSearchActive"] is not False:
             raise Failure("opening the emoji page must not steal focus "
                           f"into search: {state()}")
+        wait_for(lambda: state()["qtClipboardSafe"] is True, 5,
+                 "fresh-session Qt >= 6.12.1 probe before Settings ever opens")
         click(point_of("emojisearch", pid), settle=0.5)
         wait_for(lambda: state()["emojiSearchActive"] is True, 5,
                  "clicking the emoji search field to arm search")
+        # Prove physical keyboard input lands directly in the TextInput on a
+        # fresh session (before Settings has ever been opened), then erase it.
+        sendkey("x")
+        wait_for(lambda: state()["query"] == "x", 5,
+                 "physical keystroke to land in Emoji TextInput on a fresh session")
+        sendkey("backspace")
+        wait_for(lambda: state()["query"] == "", 5,
+                 "physical backspace to clear Emoji TextInput")
         for position in ("AD06", "AC01", "AD06"):
             click(point_of(f"cap:{position}", pid), settle=0.3)
         wait_for(lambda: state()["query"] == "yay", 5,
@@ -1083,9 +1093,9 @@ def body():
         smiley = "\U0001F603".encode()
         wait_typed(lambda b: smiley in b[len(before):], 8,
                    "a pick of the searched emoji")
-        ok("the emoji page opened without stealing focus; clicking search "
-           "armed 'yay' (client stayed idle), and picking put the emoji "
-           "into the client")
+        ok("the emoji page opened without stealing focus; fresh-session "
+           "physical typing and OSK caps both searched 'yay' (client stayed "
+           "idle), and picking put the emoji into the client")
         click(point_of("cap:emoji", pid), settle=0.8)
         wait_for(lambda: state()["emojiOpen"] is False, 5,
                  "the emoji key to close the page")
