@@ -52,13 +52,10 @@ Item {
     // panel itself — ends the interception with it.
     property bool searchMode: false
     onSearchModeChanged: {
-        // The search arm of typeCap is immediate by contract:
-        // a hold that began before the page opened must not grow a menu
-        // over it, and its release can only lift what its press sent —
-        // which for a deferred hold is nothing. A dwell dies with it:
-        // the emoji page is excluded chrome (Dwell.eligible), so a rest
-        // standing when the page opened never fires into the query.
-        if (searchMode) capPressFold("search")
+        // Entering search folds any hold/menu/rest; leaving search folds any
+        // in-progress search dwell so a query character never leaks into the
+        // focused client window.
+        capPressFold(searchMode ? "search" : "rest")
     }
 
     // ---- the hold column ----
@@ -1456,14 +1453,14 @@ Item {
         return capPressRun(CapPress.cancel(capPress, capData, delegate,
             capPressFacts())).consumed
     }
-    function capEntered(capData, delegate) {
+    function capEntered(capData, delegate, pointerPos) {
         capPressRun(CapPress.enter(capPress, capData, delegate, capPressFacts(),
-            Date.now()))
+            Date.now(), pointerPos))
     }
     function capPointerMoved(capData, delegate, x, y) {
         var moved = CapPress.pointerMoved(capPress, x, y)
         capPress = moved.state
-        if (moved.cleared) capEntered(capData, delegate)
+        if (moved.cleared) capEntered(capData, delegate, { x: x, y: y })
     }
     function entryEntered(entry, delegate) {
         capPressRun(CapPress.enterEntry(capPress, entry, delegate,
@@ -1498,19 +1495,16 @@ Item {
         }
     }
 
-    function pickHoldEntry(entry) {
+    function pickHoldEntry(entry, pickPos) {
         var cap = holdMenu.cap
+        var pos = pickPos || holdMenu.lastPickPos
         closeHoldMenu()
-        if (entry && entry.isBase) {
-            if (cap && root.inputReady && !root.searchMode) {
-                typeCap(cap)
-                releaseKey()
-            }
-            return
-        }
+        if (pos && isFinite(pos.x) && isFinite(pos.y))
+            capPress = CapPress.notePickAt(capPress, pos.x, pos.y, capPressFacts())
         runCapDispatch(CapPress.resolveHoldEntry(cap, entry, {
             inputReady: root.inputReady,
             searchMode: root.searchMode,
+            shiftActive: shiftActive(),
             isAlphabetic: cap ? isAlphabeticCap(cap) : false,
             configureStamp: session.sends
         }))
@@ -1710,7 +1704,7 @@ Item {
             function holdReady() {
                 dwellFillAnim.stop()
                 dwellUnderline.visible = true
-                dwellUnderline.width = dwellHost.width
+                dwellUnderline.width = Math.max(0, dwellHost.width - root.cellGap)
             }
             function stopFill() {
                 dwellFillAnim.stop()
@@ -2147,7 +2141,10 @@ Item {
                                 // and ends; cancellation is on leave, never
                                 // on motion inside the cap (Dwell.move's
                                 // rule, for the trembling hand dwell is for).
-                                onEntered: root.capEntered(capData, capDelegate)
+                                onEntered: {
+                                    var pt = capHit.mapToItem(root, capHit.mouseX, capHit.mouseY)
+                                    root.capEntered(capData, capDelegate, pt)
+                                }
                                 onExited: root.capExited(capDelegate)
 
                                 // What is left on the click is only the
@@ -2252,7 +2249,7 @@ Item {
             deadSym: Layout.deadKeyUnderModifiers(cap, root.capsOn, root.shiftOn, root.altgrLayerActive)
         })
         // The pick's dispatch to typing — the chord is the keyboard's.
-        pickEntry: (entry) => root.pickHoldEntry(entry)
+        pickEntry: (entry, pickPos) => root.pickHoldEntry(entry, pickPos)
         // The dwell machine's entry arm: the machine and the fire path
         // are the keyboard's; only the menu's affordance moved.
         dwellEnterEntry: (entry, delegate) => root.entryEntered(entry, delegate)

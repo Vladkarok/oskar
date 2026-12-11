@@ -515,10 +515,15 @@ lasting rules are §107.
   (characters + `BackSpace` + `Escape`), `MENU_APPROACH_GRACE_MS = 350` ms
   diagonal approach grace when moving to a dwell-opened strip, and a
   `POST_PICK_MOVE_PX = 6` px stationary-pointer guard after picking an entry.
-  Reusable `DwellTrigger.qml` (no `MouseArea`) extends latched 1.5× dwell to
-  `ChromeChip`, `Retry`/`Copy`, `LanguageMenu`, `EmojiPage`, `SettingsPopover`,
-  and `SettingsResetChip`. `SettingsPopover` dims the Dwell controls with an
-  explanatory hint while Touch input profile is active (`dwellPossible === false`).
+  Reusable `DwellTrigger.qml` (thin shell over pure `Dwell.chromeStep`, no
+  `MouseArea`) extends latched 1.5× dwell to `ChromeChip`, `Retry`/`Copy`,
+  `LanguageMenu`, `EmojiPage`, `SettingsPopover`, and `SettingsResetChip`,
+  latching on physical press/click and on becoming active while hovered so
+  controls never double-fire or self-toggle. To prevent unintended paste or
+  click-free lockout, the header paste chip (hover-to-peek), the Dwell toggle
+  switch itself, and the Touch input-profile option are excluded from dwell
+  activation; `SettingsPopover` dims the Dwell controls with an explanatory
+  hint while the explicit Touch input profile is active.
 
 ## Dead ends — do not retry
 

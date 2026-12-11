@@ -498,21 +498,6 @@ Rectangle {
                         }
                     }
                 }
-                DwellTrigger {
-                    anchors.fill: undefined
-                    anchors.left: parent.left
-                    anchors.right: clearChip.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    active: emojiRoot.dwellActive && !emojiRoot.searchArmed
-                    hovered: searchArmOverlay.containsMouse
-                    canTrigger: searchArmOverlay.enabled && !searchArmOverlay.pressed
-                    delayMs: emojiRoot.dwellDelayMs
-                    accentColor: tokens.accent
-                    onTriggered: {
-                        if (!emojiRoot.searchArmed) emojiRoot.searchArmRequested()
-                    }
-                }
 
                 Text {
                     id: searchPlaceholder
@@ -650,6 +635,7 @@ Rectangle {
                     Accessible.name: emojiRoot.searchArmed
                         ? UiStrings.tr("emoji.access.searchArmed", emojiRoot.uiLang)
                         : UiStrings.tr("emoji.access.searchDisarmed", emojiRoot.uiLang)
+                    onPressed: searchArmDwell.latch()
                     onClicked: function (mouse) {
                         emojiRoot.pointerSourceObserved(mouse.source)
                         if (!emojiRoot.searchArmed) {
@@ -665,6 +651,7 @@ Rectangle {
                     }
                 }
                 DwellTrigger {
+                    id: searchArmDwell
                     anchors.fill: undefined
                     anchors.left: parent.left
                     anchors.right: clearChip.left
@@ -711,6 +698,7 @@ Rectangle {
                         hoverEnabled: true
                         Accessible.role: Accessible.Button
                         Accessible.name: UiStrings.tr("emoji.clearSearch", emojiRoot.uiLang)
+                        onPressed: clearDwell.latch()
                         onClicked: function (mouse) {
                             emojiRoot.pointerSourceObserved(mouse.source)
                             emojiRoot.pendingDeadSym = ""
@@ -718,6 +706,7 @@ Rectangle {
                         }
                     }
                     DwellTrigger {
+                        id: clearDwell
                         active: emojiRoot.dwellActive && clearChip.visible
                         hovered: clearArea.containsMouse
                         canTrigger: !clearArea.pressed
@@ -895,6 +884,7 @@ Rectangle {
                             ? UiStrings.tr("emoji.recent", emojiRoot.uiLang)
                             : parent.groupValue
                         onPressed: function (mouse) {
+                            tabDwell.latch()
                             emojiRoot.pointerSourceObserved(mouse.source)
                         }
                         onClicked: function (mouse) {
@@ -909,6 +899,7 @@ Rectangle {
                         }
                     }
                     DwellTrigger {
+                        id: tabDwell
                         active: emojiRoot.dwellActive
                         hovered: tabArea.containsMouse
                         canTrigger: !tabArea.pressed
@@ -1019,12 +1010,14 @@ Rectangle {
                                     Accessible.role: Accessible.Button
                                     Accessible.name: UiStrings.tr("access.insert",
                                         emojiRoot.uiLang, [modelData.name])
+                                    onPressed: frequentDwell.latch()
                                     onClicked: function (mouse) {
                                         emojiRoot.pointerSourceObserved(mouse.source)
                                         emojiRoot.emojiChosen(modelData, false)
                                     }
                                 }
                                 DwellTrigger {
+                                    id: frequentDwell
                                     active: emojiRoot.dwellActive
                                     hovered: frequentArea.containsMouse
                                     canTrigger: !frequentArea.pressed
@@ -1082,6 +1075,7 @@ Rectangle {
                         // history — decides the tone flag, with exactly the
                         // two facts that chose this grid's model:
                         // history repeats its exact stored sequence.
+                        onPressed: cellDwell.latch()
                         onClicked: function (mouse) {
                             if (!entry) return
                             emojiRoot.pointerSourceObserved(mouse.source)
@@ -1091,11 +1085,13 @@ Rectangle {
                         }
                     }
                     DwellTrigger {
+                        id: cellDwell
                         active: emojiRoot.dwellActive && !!entry
                         hovered: cellArea.containsMouse
                         canTrigger: !cellArea.pressed
                         delayMs: emojiRoot.dwellDelayMs
                         chromeScale: false
+                        resetKey: entry ? entry.emoji : ""
                         accentColor: tokens.accent
                         onTriggered: {
                             if (!entry) return
@@ -1202,6 +1198,7 @@ Rectangle {
                                 emojiRoot.uiLang)
                             : modelData.label
                         onPressed: function (mouse) {
+                            toneChoiceDwell.latch()
                             emojiRoot.pointerSourceObserved(mouse.source)
                         }
                         onClicked: function (mouse) {
@@ -1211,6 +1208,7 @@ Rectangle {
                         }
                     }
                     DwellTrigger {
+                        id: toneChoiceDwell
                         active: emojiRoot.dwellActive && emojiRoot.tonePickerOpen
                         hovered: toneChoiceArea.containsMouse
                         canTrigger: !toneChoiceArea.pressed

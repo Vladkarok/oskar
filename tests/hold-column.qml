@@ -183,6 +183,8 @@ QtObject {
             T.deepEqual(deadBase[0], { level: 1, text: "\u00b4", isBase: true, dead: true, deadSym: "dead_acute" })
             // Empty base returns a copy of entries unchanged.
             T.equal(HoldColumn.withBaseEntry("", entries, "").length, 2)
+            // Deduplicates when base text already matches an entry (e.g. AltGr latched).
+            T.equal(HoldColumn.withBaseEntry("§", entries, "").length, 2)
         })
 
         Qt.exit(T.report("hold column"))

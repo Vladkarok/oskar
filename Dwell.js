@@ -1,39 +1,14 @@
 .pragma library
 .import "HoldColumn.js" as HoldColumn
 
-// Dwell-to-type: hover a cap for D milliseconds and it types, press+release
-// as one click. The rest's clock, pinned by tests/dwell.qml: CapPress.js
-// drives it as one phase of a cap press and maps its crossings onto the
-// SAME press paths a physical click takes. The clock owns every
-// timing-shaped decision and reads no clock of its own: `now` is always
-// injected, which is what makes the seam testable.
-//
-// Beside the clock:
-//
-//   eligible — which caps dwell at all. Dwell is an INPUT affordance:
-//     character caps (Space included — its fixed label is the panel's own
-//     drawing of a real character), the sticky modifiers (a dwell on Shift
-//     latches Shift, exactly what a click does), and the keysym caps
-//     (BackSpace, Enter, Tab, the arrows — the nav caps exist because they
-//     are pointer-unreachable, and for a dwell user they are the point).
-//     The panel's own chrome never dwells: the gear, the language chip,
-//     the paste chip and the emoji page's cells are not caps and never
-//     route through this rule, and the grid's own command caps (close,
-//     page, emoji, fn, caps) are named excluded so that edge is a
-//     decision, not an accident — resting the pointer while traversing the
-//     board must never close the panel, flip the page, open a picker, or
-//     toggle a semantic layer under the pointer's feet, because those
-//     actions re-render or destroy the surface the pointer is resting on.
-//     A gated keyboard dwells nothing (no press path), and the emoji
-//     search arm never dwells — the page is excluded chrome, and its
-//     search is immediate by contract.
-//
-//   the menu window — the span between the type and the menu is DERIVED
-//     from HoldColumn.HOLD_THRESHOLD_MS, not copied: one hold vocabulary,
-//     and the two numbers cannot drift.
-//
-// Whether a press defers in dwell mode, and the rest on a hold-menu
-// entry, are CapPress.js's: they compose this clock with the press.
+// Dwell-to-type (decisions §54 amended by §128): hover a cap for D milliseconds
+// and it types, press+release as one click. On column caps, crossing D enters
+// "pending" without emitting yet: leaving during [D, menuDelay) commits the
+// base cap once, while continuing to menuDelay opens the hold strip with the
+// base cap as entry 0 (eliminating "eé" double-output). Command caps and panel
+// chrome dwell at 1.5x delay behind a leave-before-rearm latch; emoji search
+// dwells locally. All timing and chrome-trigger state logic lives here as pure
+// functions pinned by tests/dwell.qml.
 
 /// The delay's designed window, in milliseconds: 400 is faster than a
 /// deliberate pause, 2000 slower than anyone would wait, ~800 reads as
@@ -65,7 +40,7 @@ var POST_PICK_MOVE_PX = 6
 /// discipline; everything else carrying a `key` is a modifier or a keysym
 /// cap, and both are input.
 var COMMAND_CAPS = { close: true, page: true, emoji: true, fn: true, caps: true }
-var SEARCH_KEYS = { BackSpace: true, Escape: true, space: true }
+var SEARCH_KEYS = { BackSpace: true, Escape: true }
 
 /// Clamp a delay into the designed window. Validation owns the file
 /// (Config.js); this owns the timer, for whatever the QML boundary hands
@@ -218,4 +193,69 @@ function progress(state, now) {
     if (!isFinite(fraction) || fraction < 0) return 0
     if (fraction > 1) return 1
     return fraction
+}
+
+// ---- Pure chrome-dwell trigger reducer (§121) ----
+//
+// Drives DwellTrigger.qml so arming, latching, physical-click suppression,
+// active-while-hovered latching (prevents Dwell switch turning itself back off),
+// and delegate-reuse resets live in one tested pure state machine.
+
+function chromeInitial() {
+    return { armed: false, latched: false }
+}
+
+function chromeStep(state, event, ctx) {
+    var s = state || chromeInitial()
+    var active = !!(ctx && ctx.active)
+    var hovered = !!(ctx && ctx.hovered)
+    var canTrigger = !!(ctx && ctx.canTrigger)
+    var delayMs = ctx && isFinite(ctx.delayMs) ? Math.max(1, Math.round(ctx.delayMs)) : DELAY_DEFAULT_MS
+
+    if (event === "press") {
+        // Physical press/click cancels any countdown and latches until leave
+        // so releasing the button never re-arms and double-fires.
+        return { state: { armed: false, latched: hovered }, op: "cancel", ms: 0 }
+    }
+    if (event === "hover") {
+        if (!hovered)
+            return { state: { armed: false, latched: false }, op: "cancel", ms: 0 }
+        if (active && canTrigger && !s.latched)
+            return { state: { armed: true, latched: false }, op: "arm", ms: delayMs }
+        return { state: { armed: false, latched: s.latched }, op: "none", ms: 0 }
+    }
+    if (event === "active") {
+        if (!active)
+            return { state: { armed: false, latched: false }, op: "cancel", ms: 0 }
+        // Becoming active while pointer is ALREADY resting (e.g. clicking the
+        // Dwell switch ON) latches until leave so the control never self-toggles.
+        if (hovered)
+            return { state: { armed: false, latched: true }, op: "cancel", ms: 0 }
+        return { state: { armed: false, latched: false }, op: "none", ms: 0 }
+    }
+    if (event === "canTrigger") {
+        if (!canTrigger)
+            return { state: { armed: false, latched: s.latched }, op: "cancel", ms: 0 }
+        if (active && hovered && !s.latched && !s.armed)
+            return { state: { armed: true, latched: false }, op: "arm", ms: delayMs }
+        return { state: s, op: "none", ms: 0 }
+    }
+    if (event === "reset") {
+        // Recycled delegate under hover (e.g. EmojiPage grid entry changed):
+        // clear stale latch/countdown and arm cleanly for the new item.
+        if (active && hovered && canTrigger)
+            return { state: { armed: true, latched: false }, op: "arm", ms: delayMs }
+        return { state: { armed: false, latched: false }, op: "cancel", ms: 0 }
+    }
+    if (event === "delay") {
+        if (s.armed && active && hovered && canTrigger)
+            return { state: { armed: true, latched: false }, op: "arm", ms: delayMs }
+        return { state: s, op: "none", ms: 0 }
+    }
+    if (event === "fire") {
+        if (s.armed && active && hovered && canTrigger)
+            return { state: { armed: false, latched: true }, op: "fire", ms: 0 }
+        return { state: { armed: false, latched: s.latched }, op: "cancel", ms: 0 }
+    }
+    return { state: s, op: "none", ms: 0 }
 }

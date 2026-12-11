@@ -1758,12 +1758,14 @@ Item {
                             anchors.rightMargin: -root.chromeHitGrow28.right
                             anchors.topMargin: -root.chromeHitGrow28.up
                             anchors.bottomMargin: -root.chromeHitGrow28.down
+                            onPressed: copyDwell.latch()
                             onClicked: function (mouse) {
                                 root.observePointerSource(mouse.source)
                                 root.copyInstallCommand()
                             }
                         }
                         DwellTrigger {
+                            id: copyDwell
                             active: root.chromeDwellActive
                             hovered: copyArea.containsMouse
                             canTrigger: copyArea.enabled && !copyArea.pressed
@@ -1802,12 +1804,14 @@ Item {
                             anchors.rightMargin: -root.chromeHitGrow28.right
                             anchors.topMargin: -root.chromeHitGrow28.up
                             anchors.bottomMargin: -root.chromeHitGrow28.down
+                            onPressed: retryDwell.latch()
                             onClicked: function (mouse) {
                                 root.observePointerSource(mouse.source)
                                 root.retryService()
                             }
                         }
                         DwellTrigger {
+                            id: retryDwell
                             active: root.chromeDwellActive
                             hovered: retryArea.containsMouse
                             canTrigger: retryArea.enabled && !retryArea.pressed
@@ -1981,6 +1985,7 @@ Item {
                         text: keyboard.activeLayoutName
                         tooltipText: ""
                         grow: root.chromeHitGrow30
+                        enabled: keyboard.switchKeyboards.length > 0
                         hoverShows: false
                         holdHelp: false
                         dwellActive: root.chromeDwellActive
@@ -2524,9 +2529,10 @@ Item {
                     grow: root.chromeHitGrow30
                     enabled: root.pasteEnabled
                     hoverShows: root.inputAfford.tooltipHoverShows
-                    dwellActive: root.chromeDwellActive
-                    dwellDelayMs: root.dwellDelayMs
-                    dwellAccent: tokens.accent
+                    // Deliberately excluded from dwell: hovering the paste chip
+                    // invites peeking the clipboard preview and must never
+                    // unexpectedly paste potentially sensitive text (decisions §128).
+                    dwellActive: false
                     // On touch a hold peeks and releasing it pastes nothing;
                     // in mouse mode hover peeks and a long press still pastes.
                     readonly property bool holdPeeks: !root.inputAfford.tooltipHoverShows
@@ -2663,6 +2669,7 @@ Item {
                                         : UiStrings.tr("access.switchTo",
                                             root.uiLang, [entry.title])
                                     onPressed: function (mouse) {
+                                        menuRowDwell.latch()
                                         root.observePointerSource(mouse.source)
                                     }
                                     onClicked: function (mouse) {
@@ -2673,6 +2680,7 @@ Item {
                                     }
                                 }
                                 DwellTrigger {
+                                    id: menuRowDwell
                                     active: root.chromeDwellActive && languageMenu.opened
                                     hovered: menuRowHit.containsMouse
                                     canTrigger: !menuRowHit.pressed

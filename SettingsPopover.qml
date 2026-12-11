@@ -317,6 +317,7 @@ Rectangle {
     // stands.
     component SettingsSwitch: ToggleSwitch {
         id: sw
+        property bool allowDwell: true
         x: popoverRoot.controlColumnX - cursorPad
         foreground: tokens.foreground
         accent: tokens.accent
@@ -324,8 +325,12 @@ Rectangle {
         // The ring's pad is part of the geometry above; it stays while the
         // switch refuses clicks.
         cursorRing: true
+        // Latch on any toggle (physical click or dwell) so the switch never
+        // double-toggles while the pointer stays parked over it.
+        Component.onCompleted: sw.toggled.connect(swDwell.latch)
         DwellTrigger {
-            active: popoverRoot.dwellActive
+            id: swDwell
+            active: popoverRoot.dwellActive && sw.allowDwell
             hovered: sw.containsMouse
             canTrigger: sw.interactive && !sw.busy
             delayMs: popoverRoot.dwellDelayMs
@@ -341,30 +346,54 @@ Rectangle {
     // and the static check gates on exactly that message.
     component SettingsChoice: ButtonGroup {
         id: choice
+        // Values excluded from dwell (e.g. "touch" on inputProfileControl so a
+        // pure-dwell user cannot accidentally disable hover-based dwell).
+        property var dwellSkipValues: []
         property int dwellHoverIndex: -1
         property int dwellLatchedIndex: -1
         signal picked(string value)
-        Component.onCompleted: {
-            choice.changed.connect(choice.picked)
-            choice.hovered.connect(function (idx, isHovered) {
-                if (isHovered) {
-                    choice.dwellHoverIndex = idx
-                    choice.armDwell()
-                } else if (choice.dwellHoverIndex === idx) {
-                    choice.dwellHoverIndex = -1
-                    choice.dwellLatchedIndex = -1
-                    choiceDwellTimer.stop()
-                }
-            })
+        function clearDwell() {
+            choiceDwellTimer.stop()
+            choice.dwellHoverIndex = -1
+            choice.dwellLatchedIndex = -1
+            choice.cursorIndex = -1
         }
         function armDwell() {
             choiceDwellTimer.stop()
-            if (!popoverRoot.dwellActive || !choice.enabled) return
+            choice.cursorIndex = -1
+            if (!popoverRoot.visible || !popoverRoot.dwellActive || !choice.enabled) return
             if (choice.dwellHoverIndex < 0 || choice.dwellHoverIndex >= choice.options.length) return
             if (choice.dwellHoverIndex === choice.dwellLatchedIndex) return
-            if (choice.optionValue(choice.options[choice.dwellHoverIndex]) === choice.value) return
+            var v = choice.optionValue(choice.options[choice.dwellHoverIndex])
+            if (v === choice.value) return
+            if (choice.dwellSkipValues && choice.dwellSkipValues.indexOf(v) >= 0) return
+            choice.cursorIndex = choice.dwellHoverIndex
             choiceDwellTimer.interval = Math.max(1, Dwell.chromeDelayFor(popoverRoot.dwellDelayMs))
             choiceDwellTimer.restart()
+        }
+        Component.onCompleted: {
+            choice.changed.connect(function (v) {
+                choiceDwellTimer.stop()
+                choice.cursorIndex = -1
+                if (choice.dwellHoverIndex >= 0) choice.dwellLatchedIndex = choice.dwellHoverIndex
+                choice.picked(v)
+            })
+            choice.hovered.connect(function (idx, isHovered) {
+                if (isHovered) {
+                    if (choice.dwellLatchedIndex !== idx) choice.dwellLatchedIndex = -1
+                    choice.dwellHoverIndex = idx
+                    choice.armDwell()
+                } else if (choice.dwellHoverIndex === idx) {
+                    choice.clearDwell()
+                } else if (choice.dwellLatchedIndex === idx) {
+                    choice.dwellLatchedIndex = -1
+                }
+            })
+        }
+        Connections {
+            target: popoverRoot
+            function onVisibleChanged() { if (!popoverRoot.visible) choice.clearDwell() }
+            function onDwellActiveChanged() { if (!popoverRoot.dwellActive) choice.clearDwell() }
         }
         x: popoverRoot.controlColumnX
         focusable: false
@@ -378,9 +407,11 @@ Rectangle {
             id: choiceDwellTimer
             repeat: false
             onTriggered: {
+                choice.cursorIndex = -1
                 if (!popoverRoot.visible || !popoverRoot.dwellActive || !choice.enabled) return
                 if (choice.dwellHoverIndex < 0 || choice.dwellHoverIndex >= choice.options.length) return
                 var v = choice.optionValue(choice.options[choice.dwellHoverIndex])
+                if (choice.dwellSkipValues && choice.dwellSkipValues.indexOf(v) >= 0) return
                 choice.dwellLatchedIndex = choice.dwellHoverIndex
                 if (v !== choice.value) choice.picked(v)
             }
@@ -441,6 +472,7 @@ Rectangle {
             Accessible.role: Accessible.Button
             Accessible.name: stepButton.accessName
             onPressed: {
+                stepDwell.latch()
                 stepButton.heldRepeated = false
                 if (popoverRoot.touchMode && stepButton.canStep && stepButton.enabled)
                     repeatDelay.restart()
@@ -462,6 +494,7 @@ Rectangle {
             }
         }
         DwellTrigger {
+            id: stepDwell
             active: popoverRoot.dwellActive
             hovered: stepArea.containsMouse
             canTrigger: stepButton.enabled && stepButton.canStep && !stepArea.pressed
@@ -655,6 +688,7 @@ Rectangle {
                     hoverEnabled: true
                     Accessible.role: Accessible.Button
                     Accessible.name: UiStrings.tr("action.close", popoverRoot.lang)
+                    onPressed: closeDwell.latch()
                     onClicked: {
                         if (!popoverRoot.surfaces) return
                         if (popoverRoot.surfaces.customEditorField !== "")
@@ -663,6 +697,7 @@ Rectangle {
                     }
                 }
                 DwellTrigger {
+                    id: closeDwell
                     active: popoverRoot.dwellActive
                     hovered: settingsCloseHit.containsMouse
                     canTrigger: !settingsCloseHit.pressed
@@ -723,9 +758,11 @@ Rectangle {
                         hoverEnabled: true
                         Accessible.role: Accessible.Button
                         Accessible.name: jumpLabel.text
+                        onPressed: jumpDwell.latch()
                         onClicked: popoverRoot.jumpToSection(jumpItem.target)
                     }
                     DwellTrigger {
+                        id: jumpDwell
                         active: popoverRoot.dwellActive
                         hovered: jumpHit.containsMouse
                         canTrigger: !jumpHit.pressed
@@ -978,6 +1015,9 @@ Rectangle {
                 SettingsChoice {
                     id: inputProfileControl
                     anchors.verticalCenter: parent.verticalCenter
+                    // Refuse dwelling "touch" so a click-free user cannot
+                    // accidentally disable hover-based dwell (decisions §128).
+                    dwellSkipValues: ["touch"]
                     readonly property var profileLabels: ({
                         auto: UiStrings.tr("settings.profile.auto", popoverRoot.lang),
                         mouse: UiStrings.tr("settings.profile.mouse", popoverRoot.lang),
@@ -1255,17 +1295,22 @@ Rectangle {
             Item {
                 width: parent.width
                 height: popoverRoot.rowHeight
-                opacity: settings.healthy && popoverRoot.dwellPossible ? 1 : 0.55
+                opacity: settings.healthy
+                    && settings.inputProfile !== "touch" ? 1 : 0.55
 
                 SettingsRowLabel {
                     id: dwellRowLabel
                     text: UiStrings.tr("settings.row.dwellTyping", popoverRoot.lang)
                 }
 
+                // Always clickable when healthy so a user in `auto` mode who
+                // tapped the gear can still enable dwell, and a user with a
+                // saved override can clear it. Dwell-to-toggle is disabled on
+                // this switch itself so a click-free user cannot lock out dwell.
                 SettingsSwitch {
                     id: dwellSwitch
                     anchors.verticalCenter: parent.verticalCenter
-                    interactive: settings.healthy && popoverRoot.dwellPossible
+                    allowDwell: false
                     checked: settings.dwellEnabled
                     Accessible.role: Accessible.CheckBox
                     Accessible.name: dwellRowLabel.text
@@ -1283,12 +1328,11 @@ Rectangle {
                     settings: popoverRoot.settings
                     surfaces: popoverRoot.surfaces
                     overrideName: "dwellEnabled"
-                    active: popoverRoot.dwellPossible
                 }
             }
 
             SettingsHint {
-                visible: !popoverRoot.dwellPossible
+                visible: settings.inputProfile === "touch"
                 text: UiStrings.tr("settings.hint.dwellTouchDisabled", popoverRoot.lang)
             }
 

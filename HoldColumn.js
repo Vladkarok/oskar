@@ -88,6 +88,12 @@ function withBaseEntry(baseText, entries, deadSym) {
     var list = Array.isArray(entries) ? entries.slice() : []
     var text = baseText ? String(baseText) : ""
     if (text === "") return list
+    // Avoid duplicating an existing strip entry (e.g. when AltGr is latched
+    // and charUnderModifiers already resolves to level 3).
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].text === text && !!list[i].dead === !!deadSym)
+            return list
+    }
     var base = { level: 1, text: text, isBase: true }
     if (deadSym) {
         base.dead = true

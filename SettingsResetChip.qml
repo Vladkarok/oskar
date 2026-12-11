@@ -54,12 +54,14 @@ Item {
         Accessible.role: Accessible.Button
         Accessible.name: UiStrings.tr("access.resetSetting", settings.uiLang)
         enabled: settings.healthy && resetChip.active
+        onPressed: resetDwell.latch()
         onClicked: {
             settings.clearOverride(resetChip.overrideName)
             resetChip.resetClicked()
         }
     }
     DwellTrigger {
+        id: resetDwell
         active: !!(surfaces && surfaces.dwellActive)
         hovered: resetChipArea.containsMouse
         canTrigger: resetChipArea.enabled && !resetChipArea.pressed

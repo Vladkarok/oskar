@@ -330,6 +330,40 @@ QtObject {
                 false)
         })
 
+        T.test("chromeStep latches on physical press, active-while-hovered, and resets cleanly on delegate reuse", function () {
+            var ctx = { active: true, hovered: true, canTrigger: true, delayMs: 1200 }
+            // Turning dwell ON while pointer is already resting latches instead
+            // of arming (prevents Dwell switch from turning itself back off).
+            var act = Dwell.chromeStep(Dwell.chromeInitial(), "active", ctx)
+            T.equal(act.op, "cancel")
+            T.equal(act.state.latched, true)
+            T.equal(act.state.armed, false)
+            // Leave clears latch; re-enter arms.
+            var left = Dwell.chromeStep(act.state, "hover",
+                { active: true, hovered: false, canTrigger: true, delayMs: 1200 })
+            T.equal(left.state.latched, false)
+            var armed = Dwell.chromeStep(left.state, "hover", ctx)
+            T.equal(armed.op, "arm")
+            T.equal(armed.ms, 1200)
+            // Physical press latches so release (canTrigger -> true) does not
+            // re-arm and double-fire while pointer stays parked.
+            var pressed = Dwell.chromeStep(armed.state, "press", ctx)
+            T.equal(pressed.op, "cancel")
+            T.equal(pressed.state.latched, true)
+            var released = Dwell.chromeStep(pressed.state, "canTrigger", ctx)
+            T.equal(released.op, "none")
+            T.equal(released.state.armed, false)
+            // Delegate reuse under hover resets stale latch and re-arms cleanly.
+            var reused = Dwell.chromeStep(pressed.state, "reset", ctx)
+            T.equal(reused.op, "arm")
+            T.equal(reused.state.latched, false)
+            // Fire triggers once and latches until leave.
+            var fired = Dwell.chromeStep(reused.state, "fire", ctx)
+            T.equal(fired.op, "fire")
+            T.equal(fired.state.latched, true)
+            T.equal(Dwell.chromeStep(fired.state, "fire", ctx).op, "cancel")
+        })
+
         Qt.exit(T.report("dwell"))
     }
 }

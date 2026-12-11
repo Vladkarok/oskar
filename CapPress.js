@@ -19,32 +19,35 @@
 // after committing the new state, so an action that re-enters the reducer
 // (a typed key rebuilding the rows) reduces from the committed state.
 //
-// State: { hold, rest }.
+// State: { hold, rest, latchedDelegate, latchedKey, postPickGuard, menuGraceUntil }.
 //   hold — a deferred press waiting for its release or the threshold:
 //     { cap, delegate }. Nothing was sent at the press.
 //   rest — a dwell in progress: { clock, cap, entry, delegate }, where
-//     `clock` is Dwell.js's machine and exactly one of cap/entry is set
-//     (a cap rest, or a rest on a hold-menu entry).
-//   Delegates are opaque handles compared by identity; the reducer never
-//   calls them, it names them in fill/stopFill/openMenu actions.
+//     `clock` is Dwell.js's machine and exactly one of cap/entry is set.
+//   latchedDelegate / latchedKey — leave-before-rearm latch after a command
+//     cap or modifier fires (latchedKey survives row rebuilds so &123/Fn never
+//     loop under a parked pointer).
+//   postPickGuard — { active, x, y } stationary guard after any HoldMenu pick
+//     until pointer motion reaches Dwell.POST_PICK_MOVE_PX.
+//   menuGraceUntil — diagonal approach grace deadline (ms) after dwell opens
+//     HoldMenu so clipping a neighbour cap en route does not fold the strip.
 //
 // Facts (read at the moment of each event, never cached):
 //   { profile, dwellEnabled, searchMode, inputReady, delayMs,
-//     columnFor(cap) -> entries, menuOpen, menuDelegate }
-//   menuDelegate is the standing menu's held delegate, null when no menu
-//   stands.
+//     columnFor(cap) -> entries, menuOpen, menuDelegate, modifierStateFor }
 //
 // Actions, run in order:
-//   typeCap{cap} · releaseKey · special{cap} (triggerSpecial, no lock) ·
-//   openMenu{cap, delegate} · closeMenu · pickEntry{entry} ·
+//   typeCap{cap} · releaseKey · special{cap, lockShift?} ·
+//   openMenu{cap, delegate, includeBase?} · closeMenu · pickEntry{entry} ·
 //   arm{timer: "hold"|"dwell", ms} · disarm{timer} ·
-//   fill{delegate, ms} · stopFill{delegate}
+//   fill{delegate, ms} · fillReady{delegate} · stopFill{delegate}
 
 function initial() {
     return {
         hold: null,
         rest: null,
         latchedDelegate: null,
+        latchedKey: null,
         postPickGuard: null,
         menuGraceUntil: 0
     }
@@ -126,12 +129,15 @@ function withState(state, hold, rest, extra) {
         hold: hold,
         rest: rest,
         latchedDelegate: base.latchedDelegate || null,
+        latchedKey: base.latchedKey || null,
         postPickGuard: base.postPickGuard || null,
         menuGraceUntil: base.menuGraceUntil || 0
     }
     if (extra) {
         if (Object.prototype.hasOwnProperty.call(extra, "latchedDelegate"))
             next.latchedDelegate = extra.latchedDelegate
+        if (Object.prototype.hasOwnProperty.call(extra, "latchedKey"))
+            next.latchedKey = extra.latchedKey
         if (Object.prototype.hasOwnProperty.call(extra, "postPickGuard"))
             next.postPickGuard = extra.postPickGuard
         if (Object.prototype.hasOwnProperty.call(extra, "menuGraceUntil"))
@@ -279,26 +285,59 @@ function cancel(state, cap, delegate, facts) {
     return { state: next, actions: actions, consumed: false }
 }
 
-/// The pointer entered a cap's hit area. A previous rest dies (a new
-/// enter always supersedes). Respects:
-/// - D10 diagonal approach grace: entering a neighbouring cap while moving
-///   toward a dwell-opened hold strip does not close the strip or arm the cap.
-/// - D6 post-pick stationary guard: after a hold-strip pick closes the strip,
-///   a newly revealed cap underneath will not arm until pointerMoved observes
-///   >= POST_PICK_MOVE_PX motion.
-/// - Leave-before-rearm latch: a command cap or modifier that just fired stays
-///   latched until the pointer leaves that delegate.
-function enter(state, cap, delegate, facts, now) {
+// Commit a column cap whose rest crossed `delay` ("pending") when the pointer
+// departs — either via leave(A) OR via enter(B) arriving before leave(A)
+// (Qt delivers hover enter on the new sibling before exit on the old sibling).
+function commitPendingRest(rest, facts, actions) {
+    if (!rest || !rest.cap || !rest.clock || rest.clock.phase !== "pending")
+        return
+    if (!facts || facts.inputReady !== true || facts.searchMode === true
+            || rest.cap.unavailable === true)
+        return
+    actions.push({ type: "typeCap", cap: rest.cap })
+    actions.push({ type: "releaseKey" })
+}
+
+/// The pointer entered a cap's hit area. A previous rest dies (committing a
+/// pending column cap first so enter-before-exit order never loses the base
+/// letter). Respects D10 approach grace, D6 post-pick stationary guard, and
+/// leave-before-rearm latching (surviving row rebuilds by latchedKey).
+function enter(state, cap, delegate, facts, now, pointerPos) {
     var actions = []
     var s = state || initial()
     if (!dwellArms(facts)) return { state: dropRest(s, actions), actions: actions }
     if (facts.menuOpen === true && s.menuGraceUntil > 0 && now < s.menuGraceUntil)
         return { state: s, actions: actions }
+    // Commit any pending column cap on the previous delegate BEFORE dropRest,
+    // because Qt delivers capB.onEntered before capA.onExited on touching caps.
+    if (s.rest && s.rest.delegate !== delegate)
+        commitPendingRest(s.rest, facts, actions)
     var next = withState(dropRest(s, actions), s.hold, null, { menuGraceUntil: 0 })
-    if (next.postPickGuard && next.postPickGuard.active)
+    // If postPickGuard is active and we have fresh pointer coordinates that
+    // already moved >= POST_PICK_MOVE_PX from the pick origin, clear it now so
+    // fast jumps onto another cap never stall.
+    if (next.postPickGuard && next.postPickGuard.active) {
+        if (pointerPos && isFinite(pointerPos.x) && isFinite(pointerPos.y)
+                && next.postPickGuard.x !== null && next.postPickGuard.y !== null) {
+            var dx = pointerPos.x - next.postPickGuard.x
+            var dy = pointerPos.y - next.postPickGuard.y
+            if (Math.sqrt(dx * dx + dy * dy) >= Dwell.POST_PICK_MOVE_PX)
+                next = withState(next, next.hold, next.rest, { postPickGuard: null })
+            else
+                return { state: next, actions: actions }
+        } else {
+            return { state: next, actions: actions }
+        }
+    }
+    var capKey = cap && cap.key ? cap.key : null
+    var sameLatched = (next.latchedDelegate && next.latchedDelegate === delegate)
+        || (next.latchedKey && capKey && next.latchedKey === capKey)
+    if (sameLatched)
         return { state: next, actions: actions }
-    if (next.latchedDelegate && next.latchedDelegate === delegate)
-        return { state: next, actions: actions }
+    // Moving onto a different cap releases any stale latch left across a rebuild.
+    if (next.latchedDelegate || next.latchedKey)
+        next = withState(next, next.hold, next.rest,
+            { latchedDelegate: null, latchedKey: null })
     if (facts.menuOpen === true) actions.push({ type: "closeMenu" })
     if (!Dwell.eligible(cap, facts.searchMode, facts.inputReady))
         return { state: next, actions: actions }
@@ -311,9 +350,21 @@ function enter(state, cap, delegate, facts, now) {
     return { state: next, actions: actions }
 }
 
+/// Arm the post-pick stationary guard after ANY HoldMenu pick (click or dwell)
+/// at keyboard coordinates (x, y) so a newly revealed cap underneath will not
+/// immediately dwell-type while the pointer is still parked.
+function notePickAt(state, x, y, facts) {
+    var s = state || initial()
+    if (!dwellArms(facts)) return s
+    var px = isFinite(x) ? x : null
+    var py = isFinite(y) ? y : null
+    return withState(s, s.hold, s.rest,
+        { postPickGuard: { active: true, x: px, y: py }, menuGraceUntil: 0 })
+}
+
 /// Pointer motion in keyboard coordinates: clears the post-pick stationary
 /// guard once the pointer moves at least Dwell.POST_PICK_MOVE_PX px from its
-/// first post-pick sample.
+/// pick origin (or first post-pick sample if unseeded).
 function pointerMoved(state, x, y) {
     var s = state || initial()
     var g = s.postPickGuard
@@ -360,18 +411,15 @@ function leave(state, delegate, facts) {
     var actions = []
     var next = s
     if (s.latchedDelegate && s.latchedDelegate === delegate)
-        next = withState(next, next.hold, next.rest, { latchedDelegate: null })
+        next = withState(next, next.hold, next.rest,
+            { latchedDelegate: null, latchedKey: null })
     if (!next.rest || next.rest.delegate !== delegate)
         return { state: next, actions: actions }
     var rest = next.rest
     var left = Dwell.leave(rest.clock)
     next = dropRest(next, actions)
-    if (left.action === "commit" && rest.cap && facts
-            && facts.inputReady === true && facts.searchMode !== true
-            && rest.cap.unavailable !== true) {
-        actions.push({ type: "typeCap", cap: rest.cap })
-        actions.push({ type: "releaseKey" })
-    }
+    if (left.action === "commit")
+        commitPendingRest(rest, facts, actions)
     return { state: next, actions: actions }
 }
 
@@ -451,7 +499,7 @@ function restFire(state, actions, facts) {
     var next = state
     if (Dwell.isCommandCap(cap)) {
         next = withState(state, state.hold, state.rest,
-            { latchedDelegate: rest.delegate })
+            { latchedDelegate: rest.delegate, latchedKey: cap.key })
         actions.push({ type: "special", cap: cap })
         return { state: next, actions: actions }
     }
@@ -463,13 +511,13 @@ function restFire(state, actions, facts) {
     if (cap.key === "shift" && typeof facts.modifierStateFor === "function"
             && facts.modifierStateFor(cap) === "latched") {
         next = withState(state, state.hold, state.rest,
-            { latchedDelegate: rest.delegate })
+            { latchedDelegate: rest.delegate, latchedKey: cap.key })
         actions.push({ type: "special", cap: cap, lockShift: true })
         return { state: next, actions: actions }
     }
     if (Modifiers.isModifier(cap.key)) {
         next = withState(state, state.hold, state.rest,
-            { latchedDelegate: rest.delegate })
+            { latchedDelegate: rest.delegate, latchedKey: cap.key })
     }
     actions.push({ type: "special", cap: cap })
     if (facts.searchMode !== true && Layout.positionForKeysym(cap.key))
@@ -530,8 +578,10 @@ function invalidate(state, reason) {
         actions.push({ type: "closeMenu" })
     next = withState(dropRest(next, actions), next.hold, null,
         { menuGraceUntil: 0,
-          postPickGuard: reason === "closing" || reason === "search" ? null : next.postPickGuard,
-          latchedDelegate: reason === "closing" || reason === "rows" ? null : next.latchedDelegate })
+          postPickGuard: (reason === "closing" || reason === "search" || reason === "rest")
+              ? null : next.postPickGuard,
+          latchedDelegate: reason === "closing" ? null : next.latchedDelegate,
+          latchedKey: reason === "closing" ? null : next.latchedKey })
     if (reason === "rows") actions.push({ type: "releaseKey" })
     return { state: next, actions: actions }
 }
@@ -607,9 +657,17 @@ function resolveTypeCap(capData, ctx) {
     ]
 }
 
-/// Translate one hold-column menu entry pick into an exact-level press+release.
+/// Translate one hold-column menu entry pick into ordered actions for
+/// Keyboard.qml. Entry 0 on dwell-opened strips carries `isBase: true` and
+/// routes through `resolveTypeCap` + release so all pick logic lives here (§121).
 function resolveHoldEntry(cap, entry, ctx) {
     if (!cap || !entry || !ctx.inputReady || ctx.searchMode) return []
+    if (entry.isBase === true) {
+        var base = resolveTypeCap(cap, ctx)
+        if (base.length === 0) return []
+        base.push({ op: "modifierEvent", event: { type: "release" } })
+        return base
+    }
     var chord = Layout.levelChord(entry.level)
     return [
         { op: "sound" },

@@ -352,6 +352,14 @@ QtObject {
             // At DELAY: enters pending + fillReady WITHOUT typing base yet.
             T.deepEqual(kinds(ready), ["arm:dwell", "fillReady"])
             T.equal(action(ready, "arm").ms, MENU - DELAY)
+            // H1 regression: Qt delivers capB.onEntered BEFORE capA.onExited on
+            // touching caps. Moving directly from pending capA to capB must
+            // STILL commit capA's base letter before arming capB.
+            var moveDirect = CapPress.enter(ready.state, letterCap(), capB, f, DELAY + 50)
+            T.deepEqual(kinds(moveDirect), ["typeCap", "releaseKey", "stopFill", "disarm:dwell", "arm:dwell", "fill"])
+            T.equal(action(moveDirect, "typeCap").cap.xkb, columnCap().xkb)
+            // Follow-up leave(capA) is then a harmless no-op (no double-type).
+            T.deepEqual(kinds(CapPress.leave(moveDirect.state, capA, f)), [])
             // Leaving during pending commits the base cap once.
             var committed = CapPress.leave(ready.state, capA, f)
             T.deepEqual(kinds(committed), ["stopFill", "disarm:dwell", "typeCap", "releaseKey"])
@@ -410,10 +418,17 @@ QtObject {
             var cFire = CapPress.tick(cEnter.state, "dwell",
                 dwellFacts({ inputReady: false }), Dwell.chromeDelayFor(DELAY))
             T.deepEqual(sends(cFire), ["special"])
-            // Latched until leave: re-entering same delegate does not re-arm.
-            var blocked = CapPress.enter(cFire.state, cmd, capA,
+            // Latched until leave — AND survives row rebuilds ("rows") even if
+            // the Repeater recreates the delegate (H2: prevents &123/Fn loop).
+            var rebuilt = CapPress.invalidate(cFire.state, "rows")
+            var newDelegate = { name: "recreated page delegate" }
+            var blockedAfterRebuild = CapPress.enter(rebuilt.state, cmd, newDelegate,
                 dwellFacts({ inputReady: false }), Dwell.chromeDelayFor(DELAY) + 50)
-            T.deepEqual(kinds(blocked), ["stopFill", "disarm:dwell"])
+            T.deepEqual(kinds(blockedAfterRebuild), ["disarm:dwell"])
+            // Moving onto a different cap clears the latch and arms normally.
+            var otherCap = CapPress.enter(rebuilt.state, letterCap(), capB,
+                dwellFacts({}), Dwell.chromeDelayFor(DELAY) + 80)
+            T.equal(action(otherCap, "arm").ms, DELAY)
             var left = CapPress.leave(cFire.state, capA, dwellFacts({ inputReady: false }))
             var rearmed = CapPress.enter(left.state, cmd, capA,
                 dwellFacts({ inputReady: false }), Dwell.chromeDelayFor(DELAY) + 100)
@@ -494,6 +509,15 @@ QtObject {
             var armed = CapPress.enter(m3.state, letterCap(), capB,
                 dwellFacts({}), DELAY + 50)
             T.deepEqual(kinds(armed), ["disarm:dwell", "arm:dwell", "fill"])
+            // Seeded notePickAt (covers click picks too) clears immediately
+            // when entering another cap >= POST_PICK_MOVE_PX away (H4).
+            var clicked = CapPress.notePickAt(CapPress.initial(), 200, 150, dwellFacts({}))
+            var stillParked = CapPress.enter(clicked, letterCap(), capB,
+                dwellFacts({}), DELAY + 60, { x: 202, y: 151 })
+            T.deepEqual(kinds(stillParked), ["disarm:dwell"])
+            var jumpedFar = CapPress.enter(clicked, letterCap(), capB,
+                dwellFacts({}), DELAY + 70, { x: 250, y: 150 })
+            T.deepEqual(kinds(jumpedFar), ["disarm:dwell", "arm:dwell", "fill"])
         })
 
         T.test("entry dwell refuses where the pick would, and re-targets on a new enter", function () {
@@ -673,6 +697,17 @@ QtObject {
             T.equal(act[1].event.level3Position, "LVL3")
             T.equal(act[1].event.exact, true)
             T.equal(act[2].event.type, "release")
+            // Base entry (entry 0 on dwell-opened strips) resolves inside
+            // resolveHoldEntry via resolveTypeCap + release (§121).
+            var baseAct = CapPress.resolveHoldEntry(columnCap(),
+                { level: 1, text: "3", isBase: true }, {
+                inputReady: true, searchMode: false, shiftActive: false,
+                isAlphabetic: false, configureStamp: 2
+            })
+            T.deepEqual(baseAct.map(function (a) { return a.op }), ["sound", "modifierEvent", "modifierEvent"])
+            T.equal(baseAct[1].event.position, columnCap().xkb)
+            T.equal(baseAct[1].event.altgr, false)
+            T.equal(baseAct[2].event.type, "release")
         })
 
         T.test("resolveSpecial covers command caps, modifier double-click sound dedupe, and searchMode keys", function () {

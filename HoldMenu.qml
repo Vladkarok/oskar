@@ -80,6 +80,9 @@ Item {
     property real capBottom: 0
     // Index of the entry highlighted by press-hold-slide, or -1 when idle.
     property int draggedIndex: -1
+    // Last hovered/clicked pointer coordinates inside an entry (in keyboard
+    // coordinates) to seed CapPress's post-pick stationary guard (D6).
+    property var lastPickPos: null
 
     function entryIndexAt(point) {
         if (!menu.menuOpen || !point || !holdMenu.visible) return -1
@@ -142,6 +145,7 @@ Item {
         menu.delegate = delegate
         menu.entries = entries
         menu.draggedIndex = -1
+        menu.lastPickPos = null
         menu.capX = point.x + delegate.width / 2
         menu.capTop = point.y
         menu.capBottom = point.y + delegate.height
@@ -152,6 +156,7 @@ Item {
     function close() {
         menu.menuOpen = false
         menu.draggedIndex = -1
+        menu.lastPickPos = null
         menu.cap = null
         menu.delegate = null
         menu.entries = []
@@ -316,11 +321,17 @@ Item {
                         // bounds decide the rest; moving between entries
                         // re-targets (the enter supersedes), the gap
                         // crossing is the shield's, and a leave cancels.
-                        onEntered: menu.dwellEnterEntry(entry, entryCard)
+                        onEntered: {
+                            menu.lastPickPos = entryHit.mapToItem(menu, entryHit.mouseX, entryHit.mouseY)
+                            menu.dwellEnterEntry(entry, entryCard)
+                        }
+                        onPositionChanged: function (mouse) {
+                            menu.lastPickPos = entryHit.mapToItem(menu, mouse.x, mouse.y)
+                        }
                         onExited: menu.dwellLeave(entryCard)
-                        onClicked: {
+                        onClicked: function (mouse) {
                             if (gated) return
-                            menu.pickEntry(entry)
+                            menu.pickEntry(entry, entryHit.mapToItem(menu, mouse.x, mouse.y))
                         }
                     }
                 }
