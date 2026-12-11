@@ -154,16 +154,18 @@ Item {
         // (and falls below only on Row 0 where there is no room above the grid),
         // with an elevated popup surface and accent outline so it never melts
         // into the caps underneath.
-        readonly property real aboveY: menu.capTop - height - menu.cellGap
-        readonly property real belowY: menu.capBottom + menu.cellGap
+        readonly property real pad: Math.max(3, Math.round(menu.cellGap * 0.55))
+        readonly property real gap: Math.max(3, Math.round(menu.cellGap * 0.55))
+        readonly property real aboveY: menu.capTop - height - gap
+        readonly property real belowY: menu.capBottom + gap
         x: Math.max(menu.cellGap,
             Math.min(menu.capX - width / 2,
                 parent.width - width - menu.cellGap))
-        y: Math.max(menu.cellGap,
+        y: Math.max(0,
             Math.min(aboveY >= 0 ? aboveY : belowY,
                 parent.height - height - menu.cellGap))
-        width: menuList.childrenRect.width + menu.cellGap * 2
-        height: menuList.childrenRect.height + menu.cellGap * 2
+        width: menuList.childrenRect.width + pad * 2
+        height: menuList.childrenRect.height + pad * 2
         radius: menu.capCorner
         color: menu.popupsBackground
         border.color: menu.accent.a > 0 ? menu.accent : menu.capEdge
@@ -186,10 +188,10 @@ Item {
             id: menuList
             anchors {
                 top: parent.top
-                topMargin: menu.cellGap
+                topMargin: holdMenu.pad
                 horizontalCenter: parent.horizontalCenter
             }
-            spacing: menu.cellGap
+            spacing: holdMenu.pad
 
             Repeater {
                 id: entryRepeater
@@ -201,7 +203,7 @@ Item {
                     readonly property bool gated: !menu.inputReady
                     readonly property bool dragActive: menu.draggedIndex === index
                     width: menu.capRowHeight
-                    height: menu.capRowHeight
+                    height: Math.round(menu.capRowHeight * 0.86)
                     radius: menu.capCorner
                     color: dragActive && !gated
                         ? menu.accent

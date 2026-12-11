@@ -289,6 +289,7 @@ Item {
     // bindings twice per typed key; scalar properties notify only on change.
     readonly property bool capsOn: !!modifierState.caps
     readonly property bool fnOn: !!modifierState.fn
+    onFnOnChanged: rebuildRowModel()
     readonly property string shiftMod: modifierState.shift
     readonly property string ctrlMod: modifierState.ctrl
     readonly property string altMod: modifierState.alt
