@@ -403,6 +403,15 @@ lasting rules are §107.
     write coalescing, retry-once-unless-newer, stand-off filtering, and the
     0600 writer script. The remaining §121 chip exceptions (language, mode,
     paste, tone) moved onto `ChromeChip.qml`.
+- **§123 Optional dictation chip delegates to `omarchy-dictation`.** The header
+  shows a microphone chip only when `$XDG_CONFIG_HOME/omarchy/defaults/dictation`
+  names a valid backend (`^[a-z0-9][a-z0-9-]*$`) and `omarchy-dictation`,
+  `omarchy-dictation-<backend>`, and `<backend>` are all on `PATH` (Omarchy's
+  own `dictation.lua` contract), probed lazily after `panelPainted` so startup
+  and `open_to_frame` pay nothing. Click runs `["omarchy-dictation", "toggle"]`
+  through `DictationHost.qml` + `Dictation.js`, keeping OSKar decoupled from
+  any specific STT backend (Superwhisper, Voxtype, Hex, or future adapters) and
+  adding zero dependencies.
 
 ## Dead ends — do not retry
 

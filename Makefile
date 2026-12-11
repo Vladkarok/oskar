@@ -24,7 +24,7 @@ PLUGIN_RUNTIME := Panel.qml BarWidget.qml Keyboard.qml HelperLink.qml PasteChord
 	LanguageControl.js HoldColumn.js SocketWatch.js Dwell.js \
 	InputProfile.js HintLine.js CapPress.js ReadLane.js BoundedRead.qml \
 	UiStrings.js \
-	ClipboardPaste.js HoverTooltip.qml ChromeChip.qml KeyClickSound.qml \
+	ClipboardPaste.js Dictation.js DictationHost.qml HoverTooltip.qml ChromeChip.qml KeyClickSound.qml \
 	ChordAcks.js HelperReplies.js ShareQueue.js PasteChords.js GapsNudge.js \
 	SettingsPopover.qml SettingsColorRow.qml SettingsColorEditor.qml \
 	SettingsConfirmChip.qml SettingsResetChip.qml DragLine.qml \

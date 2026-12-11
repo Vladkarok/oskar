@@ -1080,6 +1080,12 @@ Item {
         }
     }
 
+    DictationHost {
+        id: dictationHost
+        active: root.panelPainted
+        onFailed: root.flashRefused(UiStrings.tr("hint.dictationFailed", root.uiLang))
+    }
+
     // One transient channel for refused clicks and one-shot notices: a
     // refused click must be VISIBLE, in both modes — the paste chip
     // refused under a transaction, the language chip refused under a
@@ -1592,7 +1598,8 @@ Item {
                     width: 0
                     height: 0
                     x: (pasteButton.visible ? pasteButton.x - dragBar.x
-                        : modeChip.x) - keyboard.cellGap * 2
+                        : (dictationBtn.visible ? dictationBtn.x : modeChip.x))
+                        - keyboard.cellGap * 2
                 }
 
                 Text {
@@ -1839,6 +1846,106 @@ Item {
                                 return
                             }
                             languageMenu.open()
+                        }
+                    }
+                }
+
+                // Optional dictation toggle chip (decisions §123): shown only
+                // when Omarchy's configured dictation backend (superwhisper,
+                // voxtype, hex, …) is actually installed; collapsed to zero
+                // width otherwise so it adds no chrome or layout shift.
+                Rectangle {
+                    id: dictationBtn
+                    visible: dictationHost.available
+                    anchors {
+                        right: modeChip.left
+                        rightMargin: dictationHost.available ? keyboard.cellGap : 0
+                        bottom: parent.bottom
+                        bottomMargin: keyboard.cellGap
+                    }
+                    width: dictationHost.available ? tokens.space(30) : 0
+                    height: tokens.space(30)
+                    radius: tokens.cornerRadius
+                    color: dictationHost.busy
+                        ? Util.alpha(tokens.foreground, tokens.normalFillAlpha)
+                        : dictationHit.pressed ? tokens.accent
+                        : dictationHit.containsMouse
+                            ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
+                            : Util.alpha(tokens.foreground, tokens.normalFillAlpha)
+                    border.color: Util.alpha(
+                        dictationHit.containsMouse && !dictationHost.busy
+                            ? tokens.accent : tokens.foreground,
+                        tokens.pressedFillAlpha)
+                    border.width: tokens.normalBorderWidth
+                    opacity: dictationHost.busy ? 0.55 : 1
+                    z: 2
+
+                    // Drawn microphone, matching pasteGlyph's pattern so the
+                    // icon never depends on Nerd Font glyphs in the theme font.
+                    Item {
+                        id: dictationGlyph
+                        anchors { centerIn: parent }
+                        width: tokens.space(14)
+                        height: tokens.space(16)
+                        readonly property color ink: dictationHit.pressed && !dictationHost.busy
+                            ? tokens.background
+                            : dictationHit.containsMouse && !dictationHost.busy
+                                ? tokens.accent : tokens.foreground
+                        readonly property real stroke: Math.max(1.2, tokens.space(1.4))
+
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 0
+                            width: Math.max(4, Math.round(parent.width * 0.42))
+                            height: Math.max(6, Math.round(parent.height * 0.52))
+                            radius: width / 2
+                            color: dictationGlyph.ink
+                        }
+                        Item {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: Math.round(parent.height * 0.34)
+                            width: Math.max(8, Math.round(parent.width * 0.78))
+                            height: Math.max(5, Math.round(parent.height * 0.38))
+                            clip: true
+                            Rectangle {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: -Math.round(parent.height * 0.55)
+                                width: parent.width
+                                height: Math.round(parent.height * 1.55)
+                                radius: width / 2
+                                color: "#00000000"
+                                border.color: dictationGlyph.ink
+                                border.width: dictationGlyph.stroke
+                            }
+                        }
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: Math.round(parent.height * 0.70)
+                            width: dictationGlyph.stroke
+                            height: Math.max(2, Math.round(parent.height * 0.22))
+                            color: dictationGlyph.ink
+                        }
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: Math.round(parent.height * 0.88)
+                            width: Math.max(6, Math.round(parent.width * 0.52))
+                            height: dictationGlyph.stroke
+                            radius: height / 2
+                            color: dictationGlyph.ink
+                        }
+                    }
+
+                    ChromeChip {
+                        id: dictationHit
+                        text: UiStrings.tr("access.dictation", root.uiLang)
+                        tooltipText: UiStrings.tr("tooltip.dictation",
+                            root.uiLang, [dictationHost.backend])
+                        grow: root.chromeHitGrow30
+                        enabled: !dictationHost.busy
+                        hoverShows: root.inputAfford.tooltipHoverShows
+                        onActivated: function (source) {
+                            root.observePointerSource(source)
+                            dictationHost.toggle()
                         }
                     }
                 }

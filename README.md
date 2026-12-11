@@ -472,7 +472,11 @@ back. This list is the contract: a change that is not here is a bug.
   here" and reads nothing. Ctrl+V and Shift+Insert in a colour field are
   the chip's click, and a middle click there pastes nothing. Only content
   offered with that type is recognised as secret, and a secret that appears and is replaced again
-  between the two checks of a single read could be read.
+  between the two checks of a single read could be read. After the panel paints,
+  it also watches `$XDG_CONFIG_HOME/omarchy/defaults/dictation` and checks with
+  `command -v` whether `omarchy-dictation`, its adapter, and the named backend
+  are on `PATH`, so the optional dictation button appears only when a dictation
+  backend is installed.
 - **The clipboard.** An emoji pick goes through the clipboard: the emoji
   replaces what the clipboard held, and a delivered pick leaves it there.
   A pick that fails puts back what was there before, as plain text, only
@@ -534,7 +538,8 @@ back. This list is the contract: a change that is not here is a bug.
   package** button opens a terminal that runs `omarchy pkg add hyprland`
   when you click it. **Retry** starts `oskar.service` through `oskar
   start`, which starts it only when the unit systemd resolves is
-  OSKar's.
+  OSKar's. When Omarchy's configured dictation backend is installed,
+  the header's microphone button runs `omarchy-dictation toggle`.
 - **Not put back after a crash or `SIGKILL`.** If the helper is killed
   outright, it cannot put `kb_file` back: the compositor stays on the
   published keymap until a Hyprland reload or logout (or until a helper
@@ -606,6 +611,7 @@ explains why it works that way.
 | `KeyboardLayout.js` | key rows, keysym tables, xkb position mapping |
 | `EmojiPage.qml`, `EmojiCatalog.js` | the panel's own emoji page over the keys; catalogue generated from vendored Unicode data (`third_party/emoji/`) |
 | `ClipboardPaste.js` | the emoji delivery transaction (a failed pick puts the previous text back) and the paste chip's target rule (colour field, emoji search, external client) |
+| `Dictation.js`, `DictationHost.qml` | optional header dictation chip: checks Omarchy's configured dictation backend (`omarchy/defaults/dictation`) and toggles it via `omarchy-dictation toggle` |
 | `ChordAcks.js` | reply correlation: every command one queue slot, every reply pops it — the paste chord's verdict is its own final line's ack |
 | `PasteChords.js` | the paste lifecycle: busy-gate, dispatch region, Wine pacing, lock-drift check, and ordered cancellation |
 | `ShareQueue.js` | the keymap-share scheduler: one share run at a time, the pending generation consumed on success |

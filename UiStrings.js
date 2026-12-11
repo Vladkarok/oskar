@@ -82,6 +82,11 @@ var STRINGS = {
         ru: "Сюда вставляется только текст",
         uk: "Сюди вставляється лише текст"
     },
+    "hint.dictationFailed": {
+        en: "Dictation did not start — check your dictation backend",
+        ru: "Диктовка не запустилась — проверьте настройки диктовки",
+        uk: "Диктування не запустилося — перевірте налаштування диктування"
+    },
     "hint.langMenuBlocked": {
         en: "Close the open page first — then switch language",
         ru: "Сначала закройте открытую страницу — потом смените язык",
@@ -207,6 +212,16 @@ var STRINGS = {
         en: "Paste",
         ru: "Вставить",
         uk: "Вставити"
+    },
+    "access.dictation": {
+        en: "Dictation",
+        ru: "Диктовка",
+        uk: "Диктування"
+    },
+    "tooltip.dictation": {
+        en: "Toggle dictation (%1)",
+        ru: "Диктовка (%1)",
+        uk: "Диктування (%1)"
     },
     // %1 is the layout's own title (keymap data, never translated here).
     "access.currentLayout": {

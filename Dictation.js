@@ -1,0 +1,235 @@
+.pragma library
+
+// Pure dictation availability and toggle state machine (decisions §123).
+//
+// Follows Omarchy's own dictation contract (`/usr/bin/omarchy-dictation` and
+// `/usr/share/omarchy/default/hypr/bindings/dictation.lua`): reads the default
+// backend name from `$XDG_CONFIG_HOME/omarchy/defaults/dictation`, probes that
+// `omarchy-dictation`, its adapter `omarchy-dictation-<backend>`, and the
+// `<backend>` program itself are installed, and toggles via
+// `["omarchy-dictation", "toggle"]`. No backend (superwhisper, voxtype, hex,
+// or any future adapter) is hardcoded here.
+
+var BACKEND_RE = /^[a-z0-9][a-z0-9-]*$/
+var TOGGLE_COMMAND = ["omarchy-dictation", "toggle"]
+var PROBE_SCRIPT =
+    'command -v omarchy-dictation >/dev/null 2>&1 && ' +
+    'command -v "omarchy-dictation-$1" >/dev/null 2>&1 && ' +
+    'command -v "$1" >/dev/null 2>&1'
+
+// Parse the first line of `omarchy/defaults/dictation` using the exact
+// allowlist enforced by `omarchy-default-dictation` and `dictation.lua`.
+function parseBackend(raw) {
+    if (typeof raw !== "string") return ""
+    var first = raw.split(/\r?\n/)[0]
+    if (typeof first !== "string") return ""
+    var trimmed = first.trim()
+    return BACKEND_RE.test(trimmed) ? trimmed : ""
+}
+
+// Resolve `$XDG_CONFIG_HOME/omarchy/defaults/dictation`, ignoring a relative
+// `XDG_CONFIG_HOME` per the XDG Base Directory Specification.
+function configPath(xdgConfigHome, home) {
+    var base = ""
+    if (typeof xdgConfigHome === "string" && xdgConfigHome.charAt(0) === "/") {
+        base = xdgConfigHome
+    } else if (typeof home === "string" && home.charAt(0) === "/") {
+        base = home.replace(/\/+$/, "") + "/.config"
+    }
+    if (base === "") return ""
+    return base.replace(/\/+$/, "") + "/omarchy/defaults/dictation"
+}
+
+// Fixed-script argv probe; `backend` passes strictly as positional `$1`,
+// never interpolated into shell text.
+function probeCommand(backend) {
+    var valid = parseBackend(backend)
+    if (valid === "") return null
+    return ["sh", "-c", PROBE_SCRIPT, "--", valid]
+}
+
+function initial() {
+    return {
+        backend: "",
+        available: false,
+        ready: false,
+        probeSeq: 0,
+        probeRunSeq: 0,
+        probing: false,
+        probeDirty: false,
+        toggleSeq: 0,
+        toggleRunSeq: 0,
+        toggling: false
+    }
+}
+
+function clone(s) {
+    return {
+        backend: s.backend,
+        available: s.available,
+        ready: s.ready,
+        probeSeq: s.probeSeq,
+        probeRunSeq: s.probeRunSeq,
+        probing: s.probing,
+        probeDirty: s.probeDirty,
+        toggleSeq: s.toggleSeq,
+        toggleRunSeq: s.toggleRunSeq,
+        toggling: s.toggling
+    }
+}
+
+function startProbe(next, actions) {
+    var cmd = probeCommand(next.backend)
+    if (!cmd) {
+        next.available = false
+        next.probeDirty = false
+        return
+    }
+    next.probeSeq += 1
+    next.probeRunSeq = next.probeSeq
+    next.probing = true
+    next.probeDirty = false
+    actions.push({ op: "startProbe", seq: next.probeSeq, command: cmd })
+}
+
+// Pure transition: `(state, event) -> { state, actions }`.
+//
+// `probing` tracks the physical probe Process slot so a second probe never
+// tries to start on top of a stopping Process; if config changes mid-probe,
+// `probeSeq` invalidates the in-flight run, `stopProbe` terminates it, and
+// `probeDirty` launches the fresh probe as soon as `probeExited` frees the
+// slot.
+function step(state, event) {
+    var next = clone(state || initial())
+    var actions = []
+    if (!event || typeof event.type !== "string") {
+        return { state: next, actions: actions }
+    }
+
+    switch (event.type) {
+    case "configLoaded": {
+        var backend = parseBackend(event.text)
+        if (backend === "") {
+            next.backend = ""
+            next.available = false
+            next.probeDirty = false
+            if (next.probing) {
+                next.probeSeq += 1
+                actions.push({ op: "stopProbe" })
+            }
+            break
+        }
+        var changed = backend !== next.backend
+        if (changed) {
+            next.backend = backend
+            next.available = false
+            next.probeDirty = true
+            if (next.probing) {
+                next.probeSeq += 1
+                actions.push({ op: "stopProbe" })
+            } else if (next.ready) {
+                startProbe(next, actions)
+            }
+        } else if (!next.available || next.probeDirty) {
+            // Re-probe when not yet verified available or marked dirty, unless
+            // a probe is already running (either for this backend or stopping
+            // to restart with it). Steady-state re-reads spawn nothing.
+            if (!next.probing) {
+                if (next.ready) startProbe(next, actions)
+                else next.probeDirty = true
+            }
+        }
+        break
+    }
+
+    case "configMissing": {
+        next.backend = ""
+        next.available = false
+        next.probeDirty = false
+        if (next.probing) {
+            next.probeSeq += 1
+            actions.push({ op: "stopProbe" })
+        }
+        break
+    }
+
+    case "opened": {
+        next.ready = true
+        if (next.backend !== "" && (next.probeDirty || !next.available) && !next.probing) {
+            startProbe(next, actions)
+        }
+        break
+    }
+
+    case "probeExited": {
+        if (!next.probing || event.seq !== next.probeRunSeq) break
+        var current = event.seq === next.probeSeq
+        next.probing = false
+        next.probeRunSeq = 0
+        if (current) {
+            next.available = event.exitCode === 0
+        }
+        if (next.ready && next.probeDirty && next.backend !== "") {
+            startProbe(next, actions)
+        }
+        break
+    }
+
+    case "probeTimedOut": {
+        if (!next.probing || event.seq !== next.probeSeq) break
+        next.probeSeq += 1
+        next.available = false
+        next.probeDirty = false
+        actions.push({ op: "stopProbe" })
+        break
+    }
+
+    case "toggle": {
+        if (!next.available || next.toggling) break
+        next.toggleSeq += 1
+        next.toggleRunSeq = next.toggleSeq
+        next.toggling = true
+        actions.push({ op: "startToggle", seq: next.toggleSeq, command: TOGGLE_COMMAND })
+        break
+    }
+
+    case "toggleExited": {
+        if (!next.toggling || event.seq !== next.toggleRunSeq) break
+        var toggleCurrent = event.seq === next.toggleSeq
+        next.toggling = false
+        next.toggleRunSeq = 0
+        if (toggleCurrent && event.exitCode !== 0) {
+            actions.push({ op: "notifyFailed" })
+            if (next.backend !== "") {
+                next.probeDirty = true
+                if (!next.probing && next.ready) startProbe(next, actions)
+            }
+        }
+        break
+    }
+
+    case "toggleTimedOut": {
+        if (!next.toggling || event.seq !== next.toggleSeq) break
+        next.toggleSeq += 1
+        actions.push({ op: "stopToggle" })
+        actions.push({ op: "notifyFailed" })
+        break
+    }
+
+    case "destroyed": {
+        next.ready = false
+        next.probeDirty = false
+        if (next.probing) {
+            next.probeSeq += 1
+            actions.push({ op: "stopProbe" })
+        }
+        if (next.toggling) {
+            next.toggleSeq += 1
+            actions.push({ op: "stopToggle" })
+        }
+        break
+    }
+    }
+
+    return { state: next, actions: actions }
+}
