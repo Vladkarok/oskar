@@ -35,9 +35,11 @@ Item {
     property int keyBorderWidth: 1
     property color popupsBackground: "transparent"
     property color capEdge: "transparent"
+    property color accent: "transparent"
     property color hoverFill: "transparent"
     property color textDim: "transparent"
     property color inkMain: "transparent"
+    property color lockedText: "transparent"
     property string glyphTypeface: ""
     property int capGlyphSize: 12
     // The typing gate the entries' disabled treatment reads.
@@ -68,6 +70,34 @@ Item {
     property real capX: 0
     property real capTop: 0
     property real capBottom: 0
+    // Index of the entry highlighted by press-hold-slide, or -1 when idle.
+    property int draggedIndex: -1
+
+    function entryIndexAt(point) {
+        if (!menu.menuOpen || !point || !holdMenu.visible) return -1
+        for (var i = 0; i < entryRepeater.count; i++) {
+            var item = entryRepeater.itemAt(i)
+            if (!item) continue
+            var p = menu.mapToItem(item, point.x, point.y)
+            if (p.x >= 0 && p.x <= item.width && p.y >= 0 && p.y <= item.height)
+                return i
+        }
+        return -1
+    }
+
+    function updateDrag(point) {
+        draggedIndex = entryIndexAt(point)
+    }
+
+    // Returns true if releasing over a highlighted variant picked it.
+    function commitDrag(point) {
+        var idx = entryIndexAt(point)
+        draggedIndex = -1
+        if (idx < 0 || idx >= menu.entries.length) return false
+        if (!menu.inputReady) return true
+        menu.pickEntry(menu.entries[idx])
+        return true
+    }
 
     /// The threshold fired: open the menu over the held cap, or leave
     /// the hold pending when the position turns out to have nothing to
@@ -83,6 +113,7 @@ Item {
         menu.cap = cap
         menu.delegate = delegate
         menu.entries = entries
+        menu.draggedIndex = -1
         menu.capX = point.x + delegate.width / 2
         menu.capTop = point.y
         menu.capBottom = point.y + delegate.height
@@ -92,6 +123,7 @@ Item {
 
     function close() {
         menu.menuOpen = false
+        menu.draggedIndex = -1
         menu.cap = null
         menu.delegate = null
         menu.entries = []
@@ -118,34 +150,30 @@ Item {
         visible: menu.menuOpen
         z: 5
 
-        // Above the held cap when the column fits there, below it when it
-        // does not (a row-0 hold has no room above), and never outside
-        // the keyboard's rect — that keeps the menu inside the card, i.e.
-        // inside the input mask, docked or floating. Anchors are baked at
-        // open (the component's open); the menu does not follow a card
-        // dragged under it.
+        // Compact horizontal strip: ~1 cap tall so it opens cleanly ABOVE Row 1
+        // (and falls below only on Row 0 where there is no room above the grid),
+        // with an elevated popup surface and accent outline so it never melts
+        // into the caps underneath.
         readonly property real aboveY: menu.capTop - height - menu.cellGap
         readonly property real belowY: menu.capBottom + menu.cellGap
         x: Math.max(menu.cellGap,
             Math.min(menu.capX - width / 2,
                 parent.width - width - menu.cellGap))
         y: Math.max(menu.cellGap,
-            Math.min(aboveY >= menu.cellGap ? aboveY : belowY,
+            Math.min(aboveY >= 0 ? aboveY : belowY,
                 parent.height - height - menu.cellGap))
         width: menuList.childrenRect.width + menu.cellGap * 2
         height: menuList.childrenRect.height + menu.cellGap * 2
         radius: menu.capCorner
         color: menu.popupsBackground
-        border.color: menu.capEdge
-        // The cap edge's own width, IN like the tokens the entries
-        // read — and not the upstream sketch's border line.
-        border.width: menu.keyBorderWidth
+        border.color: menu.accent.a > 0 ? menu.accent : menu.capEdge
+        border.width: Math.max(2, menu.keyBorderWidth)
 
         // The hover shield: the menu's padding and the gaps between
         // entries accept HOVER, not just presses, so a resting pointer
         // cannot fall through onto the caps hidden underneath and type
         // characters the user could not see. The entries' own hit areas
-        // sit above this shield (declared later inside the Column).
+        // sit above this shield (declared later inside the Row).
         MouseArea {
             anchors { fill: parent }
             hoverEnabled: true
@@ -154,30 +182,33 @@ Item {
             onClicked: menu.close()
         }
 
-        Column {
+        Row {
             id: menuList
             anchors {
                 top: parent.top
                 topMargin: menu.cellGap
                 horizontalCenter: parent.horizontalCenter
             }
-            spacing: menu.cellGap / 2
+            spacing: menu.cellGap
 
             Repeater {
+                id: entryRepeater
                 model: menu.entries
 
                 Rectangle {
                     id: entryCard
                     property var entry: modelData
-                    // The same disabled treatment the caps keep: an entry
-                    // that could not type draws dim and refuses its click,
-                    // and no click sound plays for it.
                     readonly property bool gated: !menu.inputReady
+                    readonly property bool dragActive: menu.draggedIndex === index
                     width: menu.capRowHeight
-                    height: Math.round(menu.capRowHeight * 0.8)
+                    height: menu.capRowHeight
                     radius: menu.capCorner
-                    color: entryHit.containsMouse && !gated
-                        ? menu.hoverFill : "transparent"
+                    color: dragActive && !gated
+                        ? menu.accent
+                        : entryHit.containsMouse && !gated
+                            ? menu.hoverFill : "transparent"
+                    border.color: dragActive && !gated ? menu.accent : "transparent"
+                    border.width: menu.keyBorderWidth
 
                     // The dwell affordance's two handles, the caps' own:
                     // start grows the foot underline over the rest's
@@ -198,7 +229,8 @@ Item {
                     Text {
                         anchors.centerIn: parent
                         text: entry.text
-                        color: gated ? menu.textDim : menu.inkMain
+                        color: gated ? menu.textDim
+                            : entryCard.dragActive ? menu.lockedText : menu.inkMain
                         font.family: menu.glyphTypeface
                         font.pixelSize: menu.capGlyphSize
                     }

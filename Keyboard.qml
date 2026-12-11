@@ -2058,7 +2058,16 @@ Item {
                                 // the press+release pair; after the threshold
                                 // it is the hold's own and types nothing,
                                 // leaving the menu standing for its pick.
+                                onPositionChanged: (mouse) => {
+                                    if (holdMenu.menuOpen && holdMenu.delegate === capDelegate) {
+                                        holdMenu.updateDrag(capHit.mapToItem(holdMenu, mouse.x, mouse.y))
+                                    }
+                                }
                                 onReleased: (mouse) => {
+                                    if (holdMenu.menuOpen && holdMenu.delegate === capDelegate
+                                            && holdMenu.commitDrag(capHit.mapToItem(holdMenu, mouse.x, mouse.y))) {
+                                        return
+                                    }
                                     // capHit still holds the grab, so the
                                     // release arrives here wherever the
                                     // pointer wandered, and contains() is
@@ -2164,13 +2173,15 @@ Item {
         capRowHeight: root.capRowHeight
         capCorner: root.capCorner
         keyBorderWidth: root.keyBorderWidth
-        // The menu is the held cap lifted: the caps' own fill, so the
-        // text colour chosen for the keys reads on it the same way.
-        popupsBackground: root.theme.keyFill
+        // Elevated popup surface with accent border so the hold strip stands
+        // cleanly apart from the keys behind it.
+        popupsBackground: root.theme.popupsBackground
         capEdge: root.capEdge
+        accent: root.theme.accent
         hoverFill: root.hoverFill
         textDim: root.textDim
         inkMain: root.inkMain
+        lockedText: root.lockedText
         glyphTypeface: root.glyphTypeface
         capGlyphSize: root.capGlyphSize
         inputReady: root.inputReady

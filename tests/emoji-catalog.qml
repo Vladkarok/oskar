@@ -263,15 +263,16 @@ QtObject {
             T.equal(containsName(chorne, "red heart"), false)
         })
 
-        T.test("English results and ordering are pinned: cat, star, 100", function () {
+        T.test("English results and ordering are pinned: cat, star, fire, 100", function () {
             var catNames = []
             var cat = Catalog.search("cat", 0)
             for (var i = 0; i < cat.length; i++) catNames.push(cat[i].name)
             T.deepEqual(catNames, [
+                "cat",
                 "grinning cat", "grinning cat with smiling eyes",
                 "cat with tears of joy", "smiling cat with heart-eyes",
                 "cat with wry smile", "kissing cat", "weary cat",
-                "crying cat", "pouting cat", "cat face", "cat", "black cat",
+                "crying cat", "pouting cat", "cat face", "black cat",
                 "palm up hand", "person playing handball",
                 "man playing handball", "woman playing handball",
                 "tiger face", "tiger", "leopard", "hook", "woozy face",
@@ -290,12 +291,16 @@ QtObject {
             var star = Catalog.search("star", 0)
             for (var s = 0; s < star.length; s++) starNames.push(star[s].name)
             T.deepEqual(starNames, [
-                "star-struck", "night with stars", "star", "glowing star",
+                "star",
+                "star-struck", "night with stars", "glowing star",
                 "shooting star", "star of David", "star and crescent",
                 "dotted six-pointed star", "eight-pointed star",
                 "face with peeking eye", "dizzy", "singer", "man singer",
                 "woman singer", "sparkles", "custard",
             ])
+            // Exact name match ranks #1 ahead of prefix compounds like "firefighter".
+            var fire = Catalog.search("fire", 5)
+            T.equal(fire[0].name, "fire")
             // CLDR ru/uk also publish "100" as a keyword (on other emoji
             // too); an ASCII query must keep seeing only the English hits,
             // in the English order.

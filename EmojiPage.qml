@@ -388,7 +388,7 @@ Rectangle {
         Item {
             id: headerRow
             width: parent.width
-            height: tokens.space(28)
+            height: tokens.space(32)
 
             Rectangle {
                 id: searchField
@@ -415,22 +415,18 @@ Rectangle {
                     id: searchLabel
                     anchors {
                         left: parent.left
-                        leftMargin: tokens.space(8)
+                        leftMargin: tokens.space(10)
                         right: clearChip.left
                         rightMargin: tokens.space(6)
                         verticalCenter: parent.verticalCenter
                     }
-                    // The query once there is one. Empty and armed (the
-                    // field is the keys' target): NOTHING — the caret is
-                    // the whole story, the placeholder word would only sit
-                    // under it. Empty and disarmed: the placeholder, in
-                    // the active layout's language.
+                    // Keep the placeholder visible while empty and armed so the
+                    // search destination is unmistakable; when disarmed (typing
+                    // goes to the focused app), say "Click to search emoji".
                     text: emojiRoot.query !== "" ? emojiRoot.query
-                        : (emojiRoot.searchArmed ? ""
-                            : UiStrings.tr("emoji.searchPlaceholder",
-                                emojiRoot.uiLang))
-                    // The query can be pasted clipboard text: shown, never
-                    // interpreted as markup.
+                        : (emojiRoot.searchArmed
+                            ? UiStrings.tr("emoji.searchPlaceholder", emojiRoot.uiLang)
+                            : UiStrings.tr("emoji.clickToSearch", emojiRoot.uiLang))
                     textFormat: Text.PlainText
                     color: emojiRoot.query !== "" ? tokens.foreground : tokens.muted
                     font.family: tokens.fontFamily
@@ -438,29 +434,23 @@ Rectangle {
                     elide: Text.ElideRight
                 }
 
-                // The caret: a quiet bar at the query's end —
-                // the field is not a TextInput, so the caret is drawn.
+                // The caret: at the query's end when text is present, or right
+                // before the placeholder when empty and armed.
                 Rectangle {
                     visible: emojiRoot.searchArmed
                     width: 2
                     radius: 1
                     color: tokens.accent
-                    x: Math.min(searchLabel.x + searchLabel.implicitWidth
-                        + tokens.space(2), clearChip.x - tokens.space(6))
+                    x: emojiRoot.query !== ""
+                        ? Math.min(searchLabel.x + searchLabel.implicitWidth
+                            + tokens.space(2), clearChip.x - tokens.space(6))
+                        : Math.max(tokens.space(6), searchLabel.x - tokens.space(3))
                     anchors {
                         top: parent.top; topMargin: tokens.space(7)
                         bottom: parent.bottom; bottomMargin: tokens.space(7)
                     }
                 }
 
-                // Clicking the field ARMS the search, always. A click on
-                // a search field means
-                // "type here" — the owner's pointer gesture said so — and
-                // an armed field stays armed. Handing the keys back to the
-                // app is the focus watcher's job (a real focus change) and
-                // a delivered pick's; both fire without asking the field
-                // to guess what a click meant. The clear chip stays
-                // clickable on top.
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.IBeamCursor
@@ -484,8 +474,8 @@ Rectangle {
                         verticalCenter: parent.verticalCenter
                     }
                     visible: emojiRoot.query !== ""
-                    width: tokens.space(20)
-                    height: tokens.space(20)
+                    width: tokens.space(24)
+                    height: tokens.space(24)
                     radius: width / 2
                     color: clearArea.pressed ? tokens.accent
                         : clearArea.containsMouse ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
@@ -518,16 +508,15 @@ Rectangle {
                 }
             }
 
-
             Rectangle {
                 id: toneButton
                 anchors {
-                    right: parent.right
+                    right: emojiCloseBtn.left
                     rightMargin: emojiRoot.contentSpacing
                     verticalCenter: parent.verticalCenter
                 }
-                width: tokens.space(28)
-                height: tokens.space(24)
+                width: tokens.space(32)
+                height: tokens.space(30)
                 radius: tokens.cornerRadius
                 color: toneArea.pressed ? tokens.accent
                     : emojiRoot.tonePickerOpen || toneArea.containsMouse
@@ -554,6 +543,43 @@ Rectangle {
                 }
             }
 
+            Rectangle {
+                id: emojiCloseBtn
+                anchors {
+                    right: parent.right
+                    verticalCenter: parent.verticalCenter
+                }
+                width: tokens.space(30)
+                height: tokens.space(30)
+                radius: tokens.cornerRadius
+                color: emojiCloseArea.pressed ? tokens.urgent
+                    : emojiCloseArea.containsMouse
+                        ? Util.alpha(tokens.urgent, tokens.hoverFillAlpha)
+                        : Util.alpha(tokens.foreground, tokens.normalFillAlpha)
+                border.color: emojiCloseArea.containsMouse
+                    ? Util.alpha(tokens.urgent, tokens.pressedFillAlpha)
+                    : Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
+                border.width: tokens.normalBorderWidth
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "\u00d7"
+                    color: emojiCloseArea.containsMouse ? tokens.urgent : tokens.foreground
+                    font.family: tokens.fontFamily
+                    font.pixelSize: tokens.fontBody
+                }
+
+                ChromeChip {
+                    id: emojiCloseArea
+                    text: UiStrings.tr("action.close", emojiRoot.uiLang)
+                    hoverShows: emojiRoot.tooltipHoverShows
+                    onActivated: function (source) {
+                        emojiRoot.pointerSourceObserved(source)
+                        emojiRoot.dismissed()
+                    }
+                }
+            }
+
         }
 
         Rectangle {
@@ -564,24 +590,30 @@ Rectangle {
 
         // ---- category tabs ----
         //
-        // The card's chip idiom: the active tab is accent-OUTLINED with
-        // accent text, never solid-filled — a surface reports what is in
-        // force, not what is pressed.
-        Flow {
+        // Full-width single row so all 11 tabs align edge-to-edge at every
+        // page size (no orphan wrapped Flags tab at M), and inactive during
+        // search so ranked search results clearly separate from category browse.
+        Row {
             id: tabsFlow
             width: parent.width
-            spacing: emojiRoot.contentSpacing
+            spacing: tokens.space(3)
+            readonly property var tabModel: [{ value: "__usage__", label: "🕘" }].concat(
+                EmojiGrid.tabs(EmojiGrid.allGroups()))
+            readonly property real tabWidth: tabModel.length > 0
+                ? Math.max(tokens.space(24),
+                    Math.floor((width - (tabModel.length - 1) * spacing) / tabModel.length))
+                : tokens.space(28)
 
             Repeater {
-                model: [{ value: "__usage__", label: "🕘" }].concat(
-                    EmojiGrid.tabs(EmojiGrid.allGroups()))
+                model: tabsFlow.tabModel
 
                 Rectangle {
                     property string groupValue: modelData.value
                     property string groupLabel: modelData.label
-                    property bool active: groupValue === emojiRoot.activeGroup
-                    width: tokens.space(28)
-                    height: tokens.space(24)
+                    property bool active: !emojiRoot.searching
+                        && groupValue === emojiRoot.activeGroup
+                    width: tabsFlow.tabWidth
+                    height: tokens.space(30)
                     radius: tokens.cornerRadius
                     color: tabArea.pressed ? tokens.accent
                         : active ? "transparent"

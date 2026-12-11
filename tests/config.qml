@@ -836,7 +836,7 @@ QtObject {
             T.deepEqual(both, ["AB09=<no keymap entry>", "AB09^=<no keymap entry>"])
         })
 
-        T.test("direct symbols page declares ten digit and five special glyph pairs", function () {
+        T.test("direct symbols page declares twenty dual glyph pairs (row-0 mirror + math + currency)", function () {
             var rows = Layout.symbolRows("ABC")
             T.equal(rows.length, 5)
             var duals = 0
@@ -851,7 +851,7 @@ QtObject {
                     }
                 }
             }
-            T.equal(duals, 15)
+            T.equal(duals, 20)
         })
 
         // ---- the colour rows' recommended swatches and the hex draft ----

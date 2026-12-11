@@ -2635,7 +2635,10 @@ Item {
             z: 1
             visible: root.emojiOpen
             searchArmed: settingsSurfaces.emojiSearchArmed
-            onSearchArmRequested: settingsSurfaces.armEmojiSearch()
+            onSearchArmRequested: {
+                settingsSurfaces.armEmojiSearch()
+                keyboard.setMainPage()
+            }
             // The page's presses join the input-profile
             // observation, the caps' and the header chips' own rule.
             onPointerSourceObserved: function (source) {

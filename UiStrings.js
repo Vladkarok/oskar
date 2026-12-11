@@ -608,6 +608,16 @@ var STRINGS = {
         ru: "Поиск",
         uk: "Пошук"
     },
+    "emoji.clickToSearch": {
+        en: "Click to search emoji",
+        ru: "Нажмите для поиска эмодзи",
+        uk: "Натисніть для пошуку емодзі"
+    },
+    "action.close": {
+        en: "Close",
+        ru: "Закрыть",
+        uk: "Закрити"
+    },
     "emoji.clearSearch": {
         en: "Clear search",
         ru: "Очистить поиск",

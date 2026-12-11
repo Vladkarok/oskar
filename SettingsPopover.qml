@@ -241,7 +241,7 @@ Rectangle {
         : naturalWidth
     readonly property real maxPopoverHeight: hostHeight > 0
         ? Math.max(0, hostHeight - tokens.space(6) * 2) : tokens.space(120)
-    height: Math.min(Math.max(contentColumn.implicitHeight + tokens.space(10) * 2,
+    height: Math.min(Math.max(stickyHeader.height + contentColumn.implicitHeight + tokens.space(10) * 2 + tokens.space(6),
         tokens.space(120)), maxPopoverHeight)
     radius: tokens.panelRadius
     // One step distinct from the card beneath.
@@ -426,18 +426,151 @@ Rectangle {
 
     component SettingsHint: Text {
         width: parent ? parent.width : 0
-        color: tokens.muted
+        color: tokens.mixColor(tokens.panelBackground, tokens.foreground, 0.72)
         font.family: tokens.fontFamily
         font.pixelSize: tokens.fontBodySmall
         wrapMode: Text.Wrap
+    }
+
+    // ---- sticky header: title + close button + quick section jumps ----
+
+    function jumpToSection(sectionItem) {
+        if (!sectionItem) return
+        var maxScroll = Math.max(0, contentFlickable.contentHeight - contentFlickable.height)
+        contentFlickable.contentY = Math.min(maxScroll, Math.max(0, sectionItem.y))
+    }
+
+    Column {
+        id: stickyHeader
+        anchors {
+            top: parent.top
+            left: parent.left
+            right: parent.right
+            topMargin: tokens.space(10)
+            leftMargin: tokens.space(10)
+            rightMargin: tokens.space(10)
+        }
+        spacing: tokens.space(6)
+        z: 2
+
+        Item {
+            width: parent.width
+            height: tokens.space(26)
+
+            Text {
+                anchors {
+                    left: parent.left
+                    verticalCenter: parent.verticalCenter
+                }
+                text: UiStrings.tr("settings.title", popoverRoot.lang)
+                color: tokens.foreground
+                font.family: tokens.fontFamily
+                font.pixelSize: tokens.fontBody
+                font.bold: true
+            }
+
+            Rectangle {
+                id: settingsCloseBtn
+                anchors {
+                    right: parent.right
+                    verticalCenter: parent.verticalCenter
+                }
+                width: tokens.space(26)
+                height: tokens.space(26)
+                radius: tokens.cornerRadius
+                color: settingsCloseHit.pressed ? tokens.urgent
+                    : settingsCloseHit.containsMouse
+                        ? Util.alpha(tokens.urgent, tokens.hoverFillAlpha)
+                        : Util.alpha(tokens.foreground, tokens.normalFillAlpha)
+                border.color: settingsCloseHit.containsMouse
+                    ? Util.alpha(tokens.urgent, tokens.pressedFillAlpha)
+                    : Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
+                border.width: tokens.normalBorderWidth
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "\u00d7"
+                    color: settingsCloseHit.containsMouse ? tokens.urgent : tokens.foreground
+                    font.family: tokens.fontFamily
+                    font.pixelSize: tokens.fontBody
+                }
+
+                MouseArea {
+                    id: settingsCloseHit
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: UiStrings.tr("action.close", popoverRoot.lang)
+                    onClicked: {
+                        if (popoverRoot.surfaces) popoverRoot.surfaces.closePopover()
+                    }
+                }
+            }
+        }
+
+        // Quick jump bar so Appearance and Dwell are always 1 click away.
+        Flow {
+            width: parent.width
+            spacing: tokens.space(4)
+
+            Repeater {
+                model: [
+                    { key: "settings.section.general", target: generalSection },
+                    { key: "settings.section.emoji", target: emojiSection },
+                    { key: "settings.section.dwell", target: dwellSection },
+                    { key: "settings.section.appearance", target: appearanceSection }
+                ]
+
+                Rectangle {
+                    property var jumpItem: modelData
+                    width: jumpLabel.implicitWidth + tokens.space(12)
+                    height: tokens.space(24)
+                    radius: tokens.cornerRadius
+                    color: jumpHit.pressed ? tokens.accent
+                        : jumpHit.containsMouse
+                            ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
+                            : Util.alpha(tokens.foreground, tokens.normalFillAlpha)
+                    border.color: jumpHit.containsMouse
+                        ? tokens.accent
+                        : Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
+                    border.width: tokens.normalBorderWidth
+
+                    Text {
+                        id: jumpLabel
+                        anchors.centerIn: parent
+                        text: UiStrings.tr(jumpItem.key, popoverRoot.lang)
+                        color: jumpHit.pressed ? tokens.background : tokens.foreground
+                        font.family: tokens.fontFamily
+                        font.pixelSize: tokens.fontBodySmall
+                    }
+
+                    MouseArea {
+                        id: jumpHit
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: jumpLabel.text
+                        onClicked: popoverRoot.jumpToSection(jumpItem.target)
+                    }
+                }
+            }
+        }
     }
 
     // ---- content ----
 
     Flickable {
         id: contentFlickable
-        anchors.fill: parent
-        anchors.margins: tokens.space(10)
+        anchors {
+            top: stickyHeader.bottom
+            topMargin: tokens.space(6)
+            left: parent.left
+            right: parent.right
+            bottom: parent.bottom
+            leftMargin: tokens.space(10)
+            rightMargin: tokens.space(10)
+            bottomMargin: tokens.space(10)
+        }
         contentWidth: width
         contentHeight: contentColumn.implicitHeight
         interactive: contentHeight > height
@@ -462,18 +595,10 @@ Rectangle {
             anchors.right: parent.right
             spacing: tokens.space(7)
 
-            Text {
-                width: parent.width
-                text: UiStrings.tr("settings.title", popoverRoot.lang)
-                color: tokens.foreground
-                font.family: tokens.fontFamily
-                font.pixelSize: tokens.fontBody
-                font.bold: true
-            }
-
             // ---- GENERAL ----
 
             SettingsSection {
+                id: generalSection
                 title: UiStrings.tr("settings.section.general", popoverRoot.lang)
             }
 
@@ -767,6 +892,7 @@ Rectangle {
             // ---- EMOJI PAGE ----
 
             SettingsSection {
+                id: emojiSection
                 title: UiStrings.tr("settings.section.emoji", popoverRoot.lang)
             }
 
@@ -887,6 +1013,7 @@ Rectangle {
             // keyboard would refuse.
 
             SettingsSection {
+                id: dwellSection
                 title: UiStrings.tr("settings.section.dwell", popoverRoot.lang)
             }
 
@@ -976,6 +1103,7 @@ Rectangle {
             // fields' drafts, which wait for their check or Return.
 
             SettingsSection {
+                id: appearanceSection
                 title: UiStrings.tr("settings.section.appearance", popoverRoot.lang)
             }
 

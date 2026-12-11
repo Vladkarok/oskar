@@ -99,18 +99,19 @@ function outsideAscii(term) {
 }
 
 // `space` and `line` are the term behind a space and behind a newline,
-// built once per search by the caller.
+// built once per search by the caller. Exact name match ranks above
+// name-word prefix so e.g. "fire" puts 🔥 ahead of "firefighter".
 function termTier(index, term, space, line, query, extended) {
     if (matchNames[index] === query) return 1
-    if (nameText[index].indexOf(space) >= 0) return 1
+    if (nameText[index].indexOf(space) >= 0) return 2
     var sets = extended ? 3 : 1
     for (var s = 0; s < sets; s++) {
         var text = keywordText[s][index]
-        if (text.indexOf(line) >= 0 || text.indexOf(space) >= 0) return 2
+        if (text.indexOf(line) >= 0 || text.indexOf(space) >= 0) return 3
     }
-    if (matchNames[index].indexOf(term) >= 0) return 3
+    if (matchNames[index].indexOf(term) >= 0) return 4
     for (var m = 0; m < sets; m++) {
-        if (keywordText[m][index].indexOf(term) >= 0) return 3
+        if (keywordText[m][index].indexOf(term) >= 0) return 4
     }
     return 0
 }
@@ -131,7 +132,7 @@ function search(query, limit) {
         }
     }
     if (terms.length === 0) return []
-    var tiers = [[], [], []]
+    var tiers = [[], [], [], []]
     for (var i = 0; i < catalog.length; i++) {
         var tier = 0
         for (var t = 0; t < terms.length; t++) {
@@ -141,7 +142,7 @@ function search(query, limit) {
         }
         if (tier > 0) tiers[tier - 1].push(i)
     }
-    var found = tiers[0].concat(tiers[1], tiers[2])
+    var found = tiers[0].concat(tiers[1], tiers[2], tiers[3])
     var count = limit > 0 ? Math.min(limit, found.length) : found.length
     var results = []
     for (var n = 0; n < count; n++) results.push(catalog[found[n]])
