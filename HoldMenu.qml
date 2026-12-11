@@ -122,6 +122,8 @@ Item {
         var idx = entryIndexAt(point)
         draggedIndex = -1
         if (idx < 0 || idx >= menu.entries.length) return null
+        if (point && isFinite(point.x) && isFinite(point.y))
+            menu.lastPickPos = { x: point.x, y: point.y }
         return menu.entries[idx]
     }
 

@@ -332,8 +332,13 @@ function enter(state, cap, delegate, facts, now, pointerPos) {
     var capKey = cap && cap.key ? cap.key : null
     var sameLatched = (next.latchedDelegate && next.latchedDelegate === delegate)
         || (next.latchedKey && capKey && next.latchedKey === capKey)
-    if (sameLatched)
+    if (sameLatched) {
+        // Bind the latch to the current delegate so leaving a recreated
+        // delegate after a row rebuild clears it cleanly.
+        if (next.latchedDelegate !== delegate)
+            next = withState(next, next.hold, next.rest, { latchedDelegate: delegate })
         return { state: next, actions: actions }
+    }
     // Moving onto a different cap releases any stale latch left across a rebuild.
     if (next.latchedDelegate || next.latchedKey)
         next = withState(next, next.hold, next.rest,
@@ -481,7 +486,7 @@ function restDeadline(state, facts, now) {
 // - Entry rest: picks the entry and arms the post-pick stationary guard (D6).
 // - Command cap: acts even when !inputReady, latches delegate until leave.
 // - Shift modifier while already latched: promotes to explicit lock (D2).
-// - Search mode: character caps + BackSpace/Escape/space type locally (D5).
+// - Search mode: character caps + BackSpace/Escape type locally (D5).
 function restFire(state, actions, facts) {
     var rest = state.rest
     if (rest.entry) {

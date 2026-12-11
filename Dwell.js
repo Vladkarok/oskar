@@ -78,7 +78,7 @@ function capDelayFor(capData, delay) {
 /// Whether a cap dwells at all (decisions §54 amended by §128).
 /// - Command caps (close, page, emoji, fn, caps) dwell at chromeDelayFor even
 ///   when the helper is disconnected, behind a leave-before-rearm latch.
-/// - During emoji search, character caps plus BackSpace/Escape/space dwell
+/// - During emoji search, character caps plus BackSpace/Escape dwell
 ///   locally without requiring helper readiness.
 /// - Normal input caps require inputReady.
 function eligible(capData, searchMode, inputReady) {

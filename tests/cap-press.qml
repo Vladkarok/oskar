@@ -425,6 +425,11 @@ QtObject {
             var blockedAfterRebuild = CapPress.enter(rebuilt.state, cmd, newDelegate,
                 dwellFacts({ inputReady: false }), Dwell.chromeDelayFor(DELAY) + 50)
             T.deepEqual(kinds(blockedAfterRebuild), ["disarm:dwell"])
+            // Leaving the recreated delegate to empty space clears the latch.
+            var leftRecreated = CapPress.leave(blockedAfterRebuild.state, newDelegate,
+                dwellFacts({ inputReady: false }))
+            T.equal(leftRecreated.state.latchedKey, null)
+            T.equal(leftRecreated.state.latchedDelegate, null)
             // Moving onto a different cap clears the latch and arms normally.
             var otherCap = CapPress.enter(rebuilt.state, letterCap(), capB,
                 dwellFacts({}), Dwell.chromeDelayFor(DELAY) + 80)

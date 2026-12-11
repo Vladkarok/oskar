@@ -1328,6 +1328,7 @@ Rectangle {
                     settings: popoverRoot.settings
                     surfaces: popoverRoot.surfaces
                     overrideName: "dwellEnabled"
+                    allowDwell: false
                 }
             }
 

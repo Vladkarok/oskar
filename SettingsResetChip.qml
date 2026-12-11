@@ -21,6 +21,9 @@ Item {
     // False while the row it belongs to is inert (a setting that cannot
     // apply right now): the glyph stays where it is and takes no clicks.
     property bool active: true
+    // Excluded on the dwellEnabled row so a click-free user cannot accidentally
+    // clear dwellEnabled and lock themselves out (decisions §128).
+    property bool allowDwell: true
     // Raised after the clear ran, so a host row can reconcile its own draft
     // with the now-restored effective value.
     signal resetClicked()
@@ -62,7 +65,7 @@ Item {
     }
     DwellTrigger {
         id: resetDwell
-        active: !!(surfaces && surfaces.dwellActive)
+        active: resetChip.allowDwell && !!(surfaces && surfaces.dwellActive)
         hovered: resetChipArea.containsMouse
         canTrigger: resetChipArea.enabled && !resetChipArea.pressed
         delayMs: surfaces ? surfaces.dwellDelayMs : 800
