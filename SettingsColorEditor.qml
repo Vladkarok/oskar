@@ -782,33 +782,83 @@ Rectangle {
         }
 
         Row {
-            spacing: tokens.space(6)
+            spacing: tokens.space(8)
+            readonly property real actionHeight: InputProfile.touchTarget(
+                tokens.space(28), editor.touchMode ? tokens.space(34) : 0)
 
-            SettingsConfirmChip {
-                tokens: editor.tokens
-                surfaces: editor.surfaces
-                enabled: editor.settings && editor.settings.healthy
-                    && !editor.invalid
-                accessName: UiStrings.tr("color.editor.confirm",
-                    editor.settings && editor.settings.uiLang, [editor.labelText])
-                onConfirmed: editor.applyDraft()
+            Rectangle {
+                id: applyButton
+                readonly property bool canApply: !!(editor.settings
+                    && editor.settings.healthy && !editor.invalid)
+                width: applyLabel.implicitWidth + tokens.space(18)
+                height: parent.actionHeight
+                radius: tokens.cornerRadius
+                color: !canApply
+                    ? Util.alpha(tokens.foreground, tokens.normalFillAlpha)
+                    : applyArea.pressed ? Util.alpha(tokens.accent, 0.85)
+                    : applyArea.containsMouse ? Util.alpha(tokens.accent, 0.92)
+                    : tokens.accent
+                border.color: canApply ? tokens.accent
+                    : Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
+                border.width: Math.max(1, tokens.normalBorderWidth)
+                opacity: canApply ? 1 : 0.45
+
+                Text {
+                    id: applyLabel
+                    anchors.centerIn: parent
+                    text: "\u2713 " + UiStrings.tr("color.editor.apply",
+                        editor.settings && editor.settings.uiLang)
+                    color: applyButton.canApply ? tokens.lockedInk : tokens.muted
+                    font.family: tokens.fontFamily
+                    font.pixelSize: tokens.fontBodySmall
+                    font.bold: true
+                }
+
+                MouseArea {
+                    id: applyArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    enabled: applyButton.canApply
+                    preventStealing: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: UiStrings.tr("color.editor.confirm",
+                        editor.settings && editor.settings.uiLang, [editor.labelText])
+                    onClicked: editor.applyDraft()
+                }
+                HoverTooltip {
+                    text: UiStrings.tr("color.editor.confirm",
+                        editor.settings && editor.settings.uiLang, [editor.labelText])
+                    hovered: surfaces && surfaces.inputAfford
+                        ? applyArea.containsMouse
+                            && surfaces.inputAfford.tooltipHoverShows
+                        : applyArea.containsMouse
+                }
             }
 
             Rectangle {
-                width: InputProfile.touchTarget(tokens.space(24),
-                    editor.touchMode ? tokens.space(34) : 0)
-                height: width
+                id: cancelButton
+                width: cancelLabel.implicitWidth + tokens.space(18)
+                height: parent.actionHeight
                 radius: tokens.cornerRadius
                 color: cancelArea.pressed ? tokens.accent
-                    : cancelArea.containsMouse ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
-                    : "transparent"
+                    : cancelArea.containsMouse
+                        ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
+                    : Util.alpha(tokens.foreground, tokens.normalFillAlpha)
+                border.color: cancelArea.containsMouse
+                    ? tokens.foreground
+                    : Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
+                border.width: Math.max(1, tokens.normalBorderWidth)
 
                 Text {
+                    id: cancelLabel
                     anchors.centerIn: parent
-                    text: "\u2715"
-                    color: cancelArea.pressed ? tokens.background : tokens.muted
+                    text: UiStrings.tr("color.editor.cancel",
+                        editor.settings && editor.settings.uiLang)
+                    color: cancelArea.pressed ? tokens.lockedInk : tokens.foreground
                     font.family: tokens.fontFamily
                     font.pixelSize: tokens.fontBodySmall
+                    font.bold: true
                 }
 
                 MouseArea {
@@ -834,7 +884,7 @@ Rectangle {
 
             Text {
                 visible: editor.invalid
-                height: tokens.space(24)
+                height: parent.actionHeight
                 verticalAlignment: Text.AlignVCenter
                 text: UiStrings.tr("color.editor.invalid", editor.settings && editor.settings.uiLang)
                 color: tokens.urgent

@@ -272,6 +272,15 @@ Rectangle {
     // The TextInput holds scene focus while armed on Qt >= 6.12.1 (decisions
     // §52, §120). On older Qt where TextInput stays read-only/disabled, the
     // non-TextInput fallbackKeyScope handles physical typing and Escape safely.
+    function disarmIfFocusLost() {
+        if (!emojiRoot.searchArmed || !surfaces || surfaces.focusMode !== "on-demand")
+            return
+        if (!searchInput.activeFocus && !fallbackKeyScope.activeFocus) {
+            emojiRoot.searchDisarmRequested()
+            console.log("[oskar] emoji search disarmed: search input lost focus")
+        }
+    }
+
     onSearchArmedChanged: {
         if (searchArmed) {
             if (searchInput.enabled) searchInput.forceActiveFocus()
@@ -299,6 +308,12 @@ Rectangle {
         id: fallbackKeyScope
         width: 0
         height: 0
+        onActiveFocusChanged: {
+            if (!activeFocus && emojiRoot.searchArmed
+                    && surfaces && surfaces.focusMode === "on-demand") {
+                Qt.callLater(emojiRoot.disarmIfFocusLost)
+            }
+        }
         Keys.onPressed: function (event) {
             if (searchInput.enabled || !emojiRoot.searchArmed) return
             var action = EmojiGrid.searchKeyAction(event)
@@ -566,6 +581,9 @@ Rectangle {
                         if (activeFocus && !emojiRoot.searchArmed) {
                             emojiRoot.searchArmRequested()
                             console.log("[oskar] emoji search armed by field focus")
+                        } else if (!activeFocus && emojiRoot.searchArmed
+                                && surfaces && surfaces.focusMode === "on-demand") {
+                            Qt.callLater(emojiRoot.disarmIfFocusLost)
                         }
                     }
                     Keys.onPressed: function (event) {

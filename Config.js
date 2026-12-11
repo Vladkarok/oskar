@@ -1065,13 +1065,34 @@ function accentInkOn(surface, accent, foreground) {
 // Control-key fill recessed 65% from `keyFill` toward `panelBg`, with a
 // high-contrast floor so extreme B&W themes keep a visible control boundary
 // rather than collapsing onto the panel background.
+// Distinct tonal steps for typing vs control keys derived from the live theme:
+// - Dark themes: typing keys lift noticeably above the panel (~14% toward fg),
+//   while control keys sit recessed closer to the panel (~4%, floored to 7% on
+//   pure black so control edges keep >= 1.12 contrast against the panel).
+// - Light themes: typing keys stay bright/crisp (lifted toward white), while
+//   control keys step darker toward foreground (~13%) for instant separation.
+function typingKeyStep(keyFill, panelBg, foreground) {
+    var panel = colorChannels(panelBg) || { r: 0, g: 0, b: 0, a: 1 }
+    var fg = colorChannels(foreground) || { r: 1, g: 1, b: 1, a: 1 }
+    if (relativeLuminance(panel) > relativeLuminance(fg)) {
+        return mixRgb(panel, { r: 1, g: 1, b: 1, a: 1 }, 0.55)
+    }
+    var lifted = mixRgb(panel, fg, 0.18)
+    var fromKey = mixRgb(keyFill, fg, 0.15)
+    return contrastRatio(lifted, panel) >= contrastRatio(fromKey, panel)
+        ? lifted : fromKey
+}
+
 function controlKeyStep(keyFill, panelBg, foreground) {
     var panel = colorChannels(panelBg) || { r: 0, g: 0, b: 0, a: 1 }
-    var base = mixRgb(keyFill, panel, 0.65)
-    if (contrastRatio(base, panel) >= 1.12) return base
     var fg = colorChannels(foreground) || { r: 1, g: 1, b: 1, a: 1 }
-    var lifted = mixRgb(panel, fg, 0.08)
-    return contrastRatio(lifted, panel) > contrastRatio(base, panel) ? lifted : base
+    if (relativeLuminance(panel) > relativeLuminance(fg)) {
+        return mixRgb(panel, fg, 0.13)
+    }
+    var base = mixRgb(panel, fg, 0.04)
+    if (contrastRatio(base, panel) >= 1.12) return base
+    var floored = mixRgb(panel, fg, 0.08)
+    return contrastRatio(floored, panel) > contrastRatio(base, panel) ? floored : base
 }
 
 // A settings stepper's click: the value one `step` in `direction` (+1 or

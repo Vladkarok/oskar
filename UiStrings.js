@@ -613,6 +613,16 @@ var STRINGS = {
         ru: "Применить свой цвет для %1",
         uk: "Застосувати власний колір для %1"
     },
+    "color.editor.apply": {
+        en: "Apply",
+        ru: "Применить",
+        uk: "Застосувати"
+    },
+    "color.editor.cancel": {
+        en: "Cancel",
+        ru: "Отмена",
+        uk: "Скасувати"
+    },
     "color.editor.cancelEdit": {
         en: "Cancel colour edit",
         ru: "Отменить изменение цвета",

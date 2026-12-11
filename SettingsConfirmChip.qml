@@ -19,14 +19,16 @@ Rectangle {
     height: width
     radius: tokens.cornerRadius
     color: chipArea.pressed ? tokens.accent
-        : chipArea.containsMouse ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
-        : "transparent"
-    opacity: enabled ? 1 : 0.55
+        : chipArea.containsMouse ? Util.alpha(tokens.accent, 0.32)
+        : Util.alpha(tokens.accent, 0.16)
+    border.color: tokens.accent
+    border.width: Math.max(1, tokens.normalBorderWidth)
+    opacity: enabled ? 1 : 0.45
 
     Text {
         anchors.centerIn: parent
         text: "\u2713"
-        color: chipArea.pressed ? tokens.background : tokens.accent
+        color: chipArea.pressed ? tokens.lockedInk : tokens.accent
         font.family: tokens.fontFamily
         font.pixelSize: tokens.fontBodySmall
         font.bold: true

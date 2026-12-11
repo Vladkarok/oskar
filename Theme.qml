@@ -225,11 +225,14 @@ QtObject {
     // colour override is the path that must stay a key of the current
     // theme; a pinned key-background uses the same mix so hover cannot
     // get worse than follow-theme.
-    // Typing keys lift slightly above the shell's faint resting wash when
-    // following the theme so letters/digits/Space read as crisp keycaps; an
-    // explicit custom `keyBackground` is honoured verbatim.
-    readonly property color typingKeyFill: hasOverride("keyBackground")
-        ? keyFill : mixColor(keyFill, keyForeground, 0.06)
+    // Typing keys lift clearly from control keys on both dark and light themes
+    // (brighter on dark, crisp near-white on light); an explicit custom
+    // `keyBackground` override is honoured verbatim.
+    readonly property color typingKeyFill: {
+        if (hasOverride("keyBackground")) return keyFill
+        var stepped = ConfigFile.typingKeyStep(keyFill, panelBackground, keyForeground)
+        return Qt.rgba(stepped.r, stepped.g, stepped.b, 1)
+    }
     readonly property color keyHoverFill: mixColor(typingKeyFill, keyForeground,
         ConfigFile.keyHoverMix(hoverFillAlpha))
     readonly property color keyActiveFill: mixColor(typingKeyFill, keyForeground,

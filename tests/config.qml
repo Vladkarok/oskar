@@ -1366,9 +1366,23 @@ QtObject {
             var safeAccent = Config.accentInkOn(panel, panel, fg)
             T.equal(Config.contrastRatio(safeAccent, panel) >= 4.5, true)
 
-            // Pure black-and-white high-contrast control key keeps a visible boundary.
+            // Pure black-and-white high-contrast control key keeps a visible boundary,
+            // and typing keys stay clearly distinct from control keys on dark, light,
+            // and high-contrast themes alike.
             var ctrl = Config.controlKeyStep(Config.mixRgb(panel, fg, 0.04), panel, fg)
             T.equal(Config.contrastRatio(ctrl, panel) >= 1.12, true)
+            var darkPanel = Config.hexToRgb("#1a1b26")
+            var darkFg = Config.hexToRgb("#c0caf5")
+            var darkKey = Config.mixRgb(darkPanel, darkFg, 0.04)
+            var darkTyping = Config.typingKeyStep(darkKey, darkPanel, darkFg)
+            var darkCtrl = Config.controlKeyStep(darkKey, darkPanel, darkFg)
+            T.equal(Config.contrastRatio(darkTyping, darkCtrl) >= 1.15, true)
+            var lightPanel = Config.hexToRgb("#eff1f5")
+            var lightFg = Config.hexToRgb("#4c4f69")
+            var lightKey = Config.mixRgb(lightPanel, lightFg, 0.04)
+            var lightTyping = Config.typingKeyStep(lightKey, lightPanel, lightFg)
+            var lightCtrl = Config.controlKeyStep(lightKey, lightPanel, lightFg)
+            T.equal(Config.contrastRatio(lightTyping, lightCtrl) >= 1.25, true)
         })
 
         Qt.exit(T.report("configuration"))
