@@ -82,7 +82,7 @@ QtObject {
             ])
         })
 
-        T.test("duplicate codes stay distinct entries keyed by group", function () {
+        T.test("duplicate codes stay distinct entries keyed by group with disambiguated titles", function () {
             // An xkb list can repeat a code across variants ("us,us" with
             // per-variant layouts); merging them would lose a group.
             var entries = LanguageControl.menuEntries(
@@ -90,6 +90,8 @@ QtObject {
             T.equal(entries.length, 2)
             T.equal(entries[0].group, 0)
             T.equal(entries[1].group, 1)
+            T.equal(entries[0].title, "English (1)")
+            T.equal(entries[1].title, "English (2)")
             T.equal(entries[1].active, true)
             T.equal(entries[0].active, false)
         })

@@ -390,13 +390,20 @@ QtObject {
             T.equal(Math.max(Layout.rows.length, rows.length), 5)
         })
 
-        T.test("top symbols shift to digits with exact level chords", function () {
+        T.test("top symbols align with main Row 0 and shift to digits with exact level chords", function () {
             var rows = Layout.applyLanguage(Layout.symbolRows("ABC"), "ua",
                 directSymbolFacts())
+            // Row 0 mirrors main Row 0: Esc, ~/`, !/1 .. )/0, _/-, +/=, ⌫
+            T.equal(rows[0][1].chr, "~")
+            T.equal(rows[0][1].chrShift, "`")
+            T.equal(rows[0][12].chr, "_")
+            T.equal(rows[0][12].chrShift, "-")
+            T.equal(rows[0][13].chr, "+")
+            T.equal(rows[0][13].chrShift, "=")
             var symbols = "!@#$%^&*()"
             var digits = "1234567890"
             for (var i = 0; i < 10; i++) {
-                var cap = rows[0][i + 1]
+                var cap = rows[0][i + 2]
                 T.equal(cap.chr, symbols[i])
                 T.equal(cap.chrShift, digits[i])
                 T.equal(cap.xkb, Layout.reservedPositions[Math.floor(i / 2)])
@@ -404,35 +411,21 @@ QtObject {
                 T.equal(cap.baseLvl, (i % 2) * 2 + 5)
                 T.equal(cap.slvl, (i % 2) * 2 + 6)
                 T.equal(cap.exact, true)
-                // Levels 7 and 8 want <LVL3> on top of <LVL5>; 5 and 6 do
-                // not. `level5` is not a cap field — the press derives it
-                // from the level through Layout.levelChord.
                 T.equal(cap.level3, (i % 2) === 1)
                 T.equal(cap.shiftLevel3, (i % 2) === 1)
                 T.equal(Layout.levelChord(cap.baseLvl).level5, true)
                 T.equal(Layout.levelChord(cap.slvl).level5, true)
-                // Exact glyph pairs choose the half in Keyboard.typeCap;
-                // their two resolved chords are the contract here.
-                T.equal(cap.chr, symbols[i])
-                T.equal(cap.chrShift, digits[i])
+                // Dual exact caps shift properly in charUnderModifiers too (for Emoji search).
+                T.equal(Layout.charUnderModifiers(cap, false, false), symbols[i])
+                T.equal(Layout.charUnderModifiers(cap, false, true), digits[i])
             }
         })
 
         T.test("the layout answers first and the block only for what it lacks", function () {
-            // Level-major ordering. The block sits on levels
-            // five to eight of positions the layout already uses, so a
-            // position-major index would find `@` in the catalogue on AE01
-            // before finding it on AE02's own Shift level and send
-            // <LVL5>+<LVL3> for a character plain Shift types. On a `us`-
-            // shaped keymap the ten digit/symbol duals must all come out of
-            // the layout's own two levels.
             var rows = Layout.applyLanguage(Layout.symbolRows("ABC"), "us",
                 usDigitRowFacts())
             for (var i = 0; i < 10; i++) {
-                var cap = rows[0][i + 1]
-                // The page draws the symbol on the base and the digit behind
-                // Shift, so the base is the layout's level 2 and the Shift
-                // half is its level 1.
+                var cap = rows[0][i + 2]
                 T.equal(cap.baseLvl, 2, "symbol " + i + " is a level-2 press")
                 T.equal(cap.slvl, 1, "digit " + i + " is a level-1 press")
                 T.equal(Layout.levelChord(cap.baseLvl).level5, false)
@@ -440,10 +433,8 @@ QtObject {
                 T.equal(cap.level3, false)
                 T.equal(cap.shiftLevel3, false)
             }
-            // And the characters no layout carries still come from the block,
-            // which is the half that has to keep working.
             var index = Layout.buildGlyphIndex(usDigitRowFacts())
-            var glyphs = ["£", "€", "¥", "¢", "°", "±", "×", "≈", "÷", "≠"]
+            var glyphs = ["£", "€", "¥", "¢", "°", "±", "×", "≈", "÷", "≠", "≤", "≥", "∞", "¬"]
             for (var g = 0; g < glyphs.length; g++) {
                 T.equal(index[glyphs[g]] !== undefined, true, glyphs[g] + " resolves")
                 T.equal(Layout.levelChord(index[glyphs[g]].level).level5, true,
@@ -451,33 +442,57 @@ QtObject {
             }
         })
 
-        T.test("symbols Fn swaps Home and End for explicit media caps only", function () {
-            var plain = Layout.symbolRows("ABC")
-            var fn = Layout.symbolFunctionRows("ABC")
-            T.deepEqual(fn[0], Layout.functionRow)
-            // Found by key, not by index: the symbol slots moved this row's
-            // shape once already, and an index swap replaced two glyph caps
-            // instead of Home and End.
-            var slotOf = function (row, key) {
-                for (var i = 0; i < row.length; i++) {
-                    if (row[i].key === key) return i
-                }
-                return -1
+        T.test("Fn swaps Row 0 to Esc(1.5)+F1..F12+⌫(2.0) and maps arrows/Del to nav on both pages", function () {
+            var fnMain = Layout.withFnOverlay(Layout.rows)
+            var fnSym = Layout.symbolFunctionRows("ABC")
+            T.deepEqual(fnMain[0], Layout.functionRow)
+            T.deepEqual(fnSym[0], Layout.functionRow)
+            T.equal(fnMain[0][0].label, "Esc")
+            T.equal(fnMain[0][0].w, 1.5)
+            T.equal(fnMain[0][1].key, "F1")
+            T.equal(fnMain[0][12].key, "F12")
+            T.equal(fnMain[0][13].w, 2.0)
+            T.equal(Math.abs(rowSum(fnMain[0]) - 15.5) < 0.01, true)
+            // Del -> Ins, Up -> PgUp, Left -> Home, Down -> PgDn, Right -> End
+            T.equal(fnMain[1][fnMain[1].length - 1].key, "Insert")
+            T.equal(fnMain[3][fnMain[3].length - 2].key, "Prior")
+            T.equal(unitsLeftOf(fnMain[4], "Home"), 11.5)
+            T.equal(unitsLeftOf(fnMain[4], "Next"), 12.5)
+            T.equal(unitsLeftOf(fnMain[4], "End"), 13.5)
+            // Symbols Row 3 keeps its glyph caps and Home/End intact.
+            T.equal(fnSym[3][1].glyph, "£")
+            T.equal(Math.abs(rowSum(fnSym[3]) - 15.5) < 0.01, true)
+        })
+
+        T.test("mainRows exposes ISO LSGT only when its base char is absent from ANSI levels 1-2", function () {
+            // US: LSGT has < which is already on AB08 shift -> stays ANSI (Shift 2.5).
+            var usFacts = {
+                AB08: [{ text: "," }, { text: "<" }],
+                AB09: [{ text: "." }, { text: ">" }],
+                LSGT: [{ text: "<" }, { text: ">" }]
             }
-            var home = slotOf(plain[3], "Home")
-            var end = slotOf(plain[3], "End")
-            T.equal(home !== -1 && end !== -1, true)
-            T.deepEqual(fn[3][home], { label: "⏮", key: "XF86AudioPrev", w: 1 })
-            T.deepEqual(fn[3][end], { label: "⏭", key: "XF86AudioNext", w: 1 })
-            T.equal(Layout.positionForKeysym(fn[3][home].key), "I173")
-            T.equal(Layout.positionForKeysym(fn[3][end].key), "I171")
-            // Nothing else on the row was touched — the glyph caps in
-            // particular are still glyph caps under Fn.
-            T.equal(slotOf(fn[3], "Home"), -1)
-            T.equal(fn[3][1].glyph, "£")
-            T.equal(Math.abs(rowSum(fn[3]) - 15.5) < 0.01, true)
-            T.equal(fn[0][2].key, "F1")
-            T.equal(fn[0][13].key, "F12")
+            T.equal(Layout.hasDistinctIsoKey(usFacts), false)
+            T.equal(Layout.mainRows(usFacts)[3][0].w, 2.5)
+
+            // Italian: AB08 is ,/; and AB09 is ./:, so LSGT (< / >) is distinct -> Shift 1.5 + LSGT 1.0.
+            var itFacts = {
+                AB08: [{ text: "," }, { text: ";" }],
+                AB09: [{ text: "." }, { text: ":" }],
+                LSGT: [{ text: "<" }, { text: ">" }]
+            }
+            T.equal(Layout.hasDistinctIsoKey(itFacts), true)
+            var itRows = Layout.mainRows(itFacts)
+            T.equal(itRows[3][0].w, 1.5)
+            T.equal(itRows[3][1].xkb, "LSGT")
+            T.equal(unitsLeftOf(itRows[3], "Up"), 12.5)
+            T.equal(Math.abs(rowSum(itRows[3]) - 15.5) < 0.01, true)
+        })
+
+        T.test("charUnderModifiers reflects AltGr levels 3-4 when present", function () {
+            var e = { chr: "e", chrShift: "E", chrAlt: "€", chrAltShift: "¢" }
+            T.equal(Layout.charUnderModifiers(e, false, false, false), "e")
+            T.equal(Layout.charUnderModifiers(e, false, false, true), "€")
+            T.equal(Layout.charUnderModifiers(e, false, true, true), "¢")
         })
 
         // ---- the Super cap's mark is a setting ----
@@ -565,7 +580,8 @@ QtObject {
             // construction site owns them (and the construction-path pin
             // below owns their shapes).
             var constructed = ["exact", "baseLvl", "slvl", "xkbShift",
-                               "level3", "shiftLevel3", "dual", "unavailable"]
+                               "level3", "shiftLevel3", "dual", "unavailable",
+                               "chrAlt", "chrAltShift"]
             var checked = 0
             for (var p = 0; p < pages.length; p++) {
                 for (var r = 0; r < pages[p].length; r++) {
@@ -655,7 +671,8 @@ QtObject {
             var declared = ["chr", "chrShift", "xkb", "label", "key", "w",
                             "glyph", "shiftGlyph"]
             var constructed = ["exact", "baseLvl", "slvl", "xkbShift",
-                               "level3", "shiftLevel3", "dual", "unavailable"]
+                               "level3", "shiftLevel3", "dual", "unavailable",
+                               "chrAlt", "chrAltShift"]
             var facts = usDigitRowFacts()
             // The main page resolves against no facts (built-ins kept, no
             // miss flood — that window is pinned separately); the symbol

@@ -248,7 +248,7 @@ function enter(state, cap, delegate, facts, now) {
     var delay = Dwell.delayFor(facts.delayMs)
     var entries = facts.columnFor(cap)
     var clock = Dwell.enter(now, delay, Dwell.menuDelayFor(delay),
-        Array.isArray(entries) && entries.length > 0)
+        HoldColumn.marksVariant(cap, entries))
     next = armRest(next, { clock: clock, cap: cap, entry: null,
         delegate: delegate }, delay, actions)
     return { state: next, actions: actions }
@@ -298,7 +298,7 @@ function holdThreshold(state, facts) {
     var hold = state.hold
     if (!hold) return { state: state, actions: [] }
     var entries = facts.columnFor(hold.cap)
-    if (!Array.isArray(entries) || entries.length === 0)
+    if (!HoldColumn.marksVariant(hold.cap, entries))
         return { state: state, actions: [] }
     return {
         state: withState(state, null, state.rest),

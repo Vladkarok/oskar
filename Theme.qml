@@ -230,6 +230,14 @@ QtObject {
     readonly property color keyActiveFill: mixColor(keyFill, keyForeground,
         ConfigFile.keyPressMix(pressedFillAlpha,
             ConfigFile.keyHoverMix(hoverFillAlpha)))
+    // Control/modifier/navigation keys step subtly toward the panel surface so
+    // functional landmarks separate from typing keys across every theme.
+    readonly property color controlKeyFill: mixColor(keyFill, panelBackground, 0.35)
+    readonly property color controlKeyHoverFill: mixColor(controlKeyFill, keyForeground,
+        ConfigFile.keyHoverMix(hoverFillAlpha))
+    readonly property color controlKeyActiveFill: mixColor(controlKeyFill, keyForeground,
+        ConfigFile.keyPressMix(pressedFillAlpha,
+            ConfigFile.keyHoverMix(hoverFillAlpha)))
     readonly property color keyForeground: textColor
 
     // Opaque mix of `base` toward `target` at `amount`. Popover chrome still

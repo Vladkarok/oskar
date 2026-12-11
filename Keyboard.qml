@@ -220,7 +220,11 @@ Item {
     readonly property color keyBg: root.theme.keyFill
     readonly property color hoverFill: root.theme.keyHoverFill
     readonly property color pressFill: root.theme.keyActiveFill
+    readonly property color controlKeyBg: root.theme.controlKeyFill
+    readonly property color controlHoverFill: root.theme.controlKeyHoverFill
+    readonly property color controlPressFill: root.theme.controlKeyActiveFill
     readonly property color capEdge: Util.alpha(root.theme.foreground, root.theme.pressedFillAlpha)
+    readonly property color landmarkEdge: Util.alpha(root.theme.accent, 0.5)
     readonly property color accentColor: Util.alpha(root.theme.accent, root.theme.pressedFillAlpha)
     // The three modifier states, told apart by fill weight rather than by two
     // shades of one colour: idle is the ordinary key, latched is
@@ -234,6 +238,10 @@ Item {
     // a custom text colour toward the panel.
     readonly property color inkMain: root.theme.textColor
     readonly property color textDim: root.theme.muted
+    // Higher-contrast secondary legend ink for shifted glyphs and hold dots so
+    // available secondary symbols stay readable instead of looking disabled.
+    readonly property color textSecondary: root.theme.mixColor(
+        root.theme.panelBackground, root.theme.textColor, 0.65)
     readonly property color textHighlightColor: root.theme.textColor
     readonly property string glyphTypeface: root.theme.fontFamily
     readonly property int keyBorderWidth: root.theme.normalBorderWidth
@@ -287,6 +295,9 @@ Item {
     readonly property string altgrMod: modifierState.altgr
     readonly property string logoMod: modifierState.logo
     readonly property bool shiftOn: shiftMod === "latched" || shiftMod === "locked"
+    readonly property bool altgrOn: altgrMod === "latched" || altgrMod === "locked"
+    // Bound from Panel.qml so the ☺ cap highlights while the Emoji Page is open.
+    property bool emojiOpen: false
     property string activeLayoutCode: "us"
     property var layoutCodes: ["us"]
     // The seat as the panel sees it (SeatFollow.js): the settle guard, who
@@ -454,12 +465,11 @@ Item {
     }
 
     function pageRows() {
-        var rows = page === "symbols" ? Layout.symbolRows(pageLabel()) : Layout.rows
+        var rows = page === "symbols"
+            ? Layout.symbolRows(pageLabel())
+            : Layout.mainRows(capsFacts)
         if (!modifierState.fn) return rows
-        if (page === "symbols") return Layout.symbolFunctionRows(pageLabel())
-        var replaced = rows.slice()
-        replaced[0] = Layout.functionRow
-        return replaced
+        return Layout.withFnOverlay(rows)
     }
 
     // `rowModel` is the Repeater's model, and reassigning it destroys and
@@ -495,6 +505,13 @@ Item {
     /// Cycle: main → symbols → main. The label names the destination.
     function togglePage() {
         page = page === "main" ? "symbols" : "main"
+        rebuildRowModel()
+        applyModifierEvent({ type: "pageSwitch" })
+    }
+
+    function setMainPage() {
+        if (page === "main") return
+        page = "main"
         rebuildRowModel()
         applyModifierEvent({ type: "pageSwitch" })
     }
@@ -993,7 +1010,7 @@ Item {
     // and what its exact press types — letters swap on
     // Caps XOR Shift, and other paired caps shift with Shift alone.
     function charUnderModifiers(capData) {
-        return Layout.charUnderModifiers(capData, capsOn, shiftOn)
+        return Layout.charUnderModifiers(capData, capsOn, shiftOn, altgrOn)
     }
 
     // Punctuation/number keys show both symbols stacked (like the
@@ -1505,6 +1522,7 @@ Item {
         if (!key) return "idle"
         if (key === "caps") return capsOn ? "on" : "off"
         if (key === "fn") return fnOn ? "on" : "off"
+        if (key === "emoji") return emojiOpen ? "on" : "off"
         if (key === "shift") return shiftMod
         if (key === "ctrl") return ctrlMod
         if (key === "alt") return altMod
@@ -1787,6 +1805,14 @@ Item {
                                 && producesInput
                             property bool disabled: unavailable || inputGated
                             property bool isSuper: capData.key === "logo"
+                            property bool isControl: !!capData.key
+                            property bool isLandmark: capData.key === "Return"
+                                || capData.key === "page"
+                            readonly property bool altLayerShown: root.altgrOn
+                                && !capData.exact
+                                && !!(capData.chrAlt || capData.chrAltShift)
+                            readonly property color restFill: isControl
+                                ? root.controlKeyBg : root.keyBg
                             // One ink binding for every Super-mark arm
                             //: the cap's own state machine —
                             // disabled dims, locked/on knocks out, otherwise
@@ -1796,13 +1822,14 @@ Item {
                                 : (locked || toggleOn) ? root.lockedText
                                 : root.inkMain
 
-                            color: disabled ? root.keyBg
+                            color: disabled ? restFill
                                 : (locked || toggleOn) ? root.lockedFill
                                 : latched ? root.latchedFill
-                                : capHit.pressed ? root.pressFill
-                                : capHit.containsMouse ? root.hoverFill
-                                : root.keyBg
+                                : capHit.pressed ? (isControl ? root.controlPressFill : root.pressFill)
+                                : capHit.containsMouse ? (isControl ? root.controlHoverFill : root.hoverFill)
+                                : restFill
                             border.color: (latched || locked || toggleOn) ? root.theme.accent
+                                : isLandmark && !disabled ? root.landmarkEdge
                                 : root.capEdge
                             border.width: latched ? root.latchedBorderWidth : root.keyBorderWidth
 
@@ -1845,26 +1872,27 @@ Item {
                                     : (capRect.locked || capRect.toggleOn)
                                     ? root.lockedText : root.inkMain
                                 font.family: root.glyphTypeface
-                                font.pixelSize: root.capGlyphSize
+                                font.pixelSize: capData.key === "emoji"
+                                    ? Math.round(root.capGlyphSize * 1.25)
+                                    : root.capGlyphSize
                             }
 
                             // Stacked dual symbols: shifted symbol on top
                             // (dim by default), base symbol on the bottom
                             // (bright by default) — swapping emphasis when
                             // Shift is held, mirroring `.key.dual.shift-active`.
+                            // Under AltGr, non-exact keys switch to levels 3–4
+                            // when the live keymap carries them.
                             Text {
                                 visible: capRect.stacked
-                                // The `|| ""` guards the symbols-page dual
-                                // caps, whose levels come from the keymap:
-                                // a level that did not resolve is an empty
-                                // slot, never the string
-                                // "undefined" drawn on a cap.
-                                text: capData.chrShift || ""
+                                text: capRect.altLayerShown
+                                    ? (capData.chrAltShift || "")
+                                    : (capData.chrShift || "")
                                 anchors { top: parent.top }
                                 anchors.topMargin: root.cellGap
                                 anchors { horizontalCenter: parent.horizontalCenter }
                                 color: capRect.disabled ? root.textDim
-                                    : root.symbolLayerHeld() ? root.textHighlightColor : root.textDim
+                                    : root.symbolLayerHeld() ? root.textHighlightColor : root.textSecondary
                                 font.bold: root.symbolLayerHeld()
                                 font.family: root.glyphTypeface
                                 font.pixelSize: root.capGlyphSmall
@@ -1872,31 +1900,24 @@ Item {
 
                             Text {
                                 visible: capRect.stacked
-                                text: capData.chr || ""
+                                text: capRect.altLayerShown
+                                    ? (capData.chrAlt || "")
+                                    : (capData.chr || "")
                                 anchors { bottom: parent.bottom }
                                 anchors.bottomMargin: root.cellGap
                                 anchors { horizontalCenter: parent.horizontalCenter }
                                 color: capRect.disabled ? root.textDim
-                                    : root.symbolLayerHeld() ? root.textDim : root.inkMain
+                                    : root.symbolLayerHeld() ? root.textSecondary : root.inkMain
                                 font.family: root.glyphTypeface
                                 font.pixelSize: root.capGlyphSize
                             }
 
-                            // The hold-variant marker: a very light dot in the
-                            // bottom-right corner of exactly the caps a
-                            // hold would open a column menu for — telling
-                            // what is worth holding without drawing the
-                            // variants themselves (which would be
-                            // clutter). It reads marksVariant on the same
-                            // column facts the menu reads, so the dot and
-                            // the menu cannot disagree; it is static
-                            // keymap information, unmoved by gating or
-                            // search, and it dims with a disabled cap
-                            // rather than shouting over one.
+                            // The hold-variant marker: a subtle dot in the
+                            // bottom-right corner of caps that open a hold strip.
                             Rectangle {
                                 visible: HoldColumn.marksVariant(capData,
                                     root.capHoldColumn(capData))
-                                width: Math.max(3, Math.round(root.cellGap * 0.55))
+                                width: Math.max(4, Math.round(root.cellGap * 0.7))
                                 height: width
                                 radius: width / 2
                                 anchors {
@@ -1905,8 +1926,8 @@ Item {
                                     bottom: parent.bottom
                                     bottomMargin: root.cellGap * 0.6
                                 }
-                                color: root.textDim
-                                opacity: capRect.disabled ? 0.3 : 0.8
+                                color: root.textSecondary
+                                opacity: capRect.disabled ? 0.3 : 0.9
                             }
 
                             // The dwell progress affordance: instantiated only

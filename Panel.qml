@@ -207,7 +207,11 @@ Item {
         typeof geometryState.layoutDevice === "string"
             ? geometryState.layoutDevice : ""
 
-    function toggleEmojiPage() { settingsSurfaces.toggleEmoji() }
+    function toggleEmojiPage() {
+        var opening = !root.emojiOpen
+        settingsSurfaces.toggleEmoji()
+        if (opening) keyboard.setMainPage()
+    }
 
     // A focus change while the page stands disarms the search — the
     // client the owner clicked becomes the keys' target until the search
@@ -1518,17 +1522,15 @@ Item {
                 id: dragBar
                 width: parent.width
                 height: tokens.space(30) + keyboard.cellGap * 3
+                // In docked mode on wide screens, align the header clusters
+                // with the centred keyboard grid instead of stranding them in
+                // empty side wings. Zero in floating mode and on narrow widths.
+                readonly property real dockedInset: root.mode === "docked"
+                    ? Math.max(0, Math.floor((width - (keyboard.gridWidthUnits + keyboard.cellGap * 4)) / 2))
+                    : 0
 
-                // The drag handle: a thin
-                // 3px line along the floating bar's top edge, rounded,
-                // quiet ink — and ALIVE: while the bar is dragged the line
-                // brightens and shortens from both ends. The window-title
-                // grammar everyone already reads ("a bar = carry me"),
-                // docked hides it with the drag itself. The three-state
-                // drawing lives in DragLine.qml — the emoji page's strip
-                // wears the same component — and this bar passes its own
-                // cellGap proportions in: parity by construction, and the
-                // bar's own behaviour is unchanged.
+                // The drag handle: a rounded bar along the floating header's
+                // top edge — alive while hovered/grabbed/dragged, hidden when docked.
                 DragLine {
                     visible: root.mode === "floating"
                     tokens: tokens
@@ -1537,7 +1539,7 @@ Item {
                     hovered: dragArea.containsMouse
                     edgeGap: keyboard.cellGap
                     shortenBy: tokens.space(6)
-                    thickness: keyboard.cellGap * 0.35
+                    thickness: Math.max(2, Math.round(keyboard.cellGap * 0.45))
                     liftBy: Math.round(keyboard.cellGap * 0.25)
                 }
 
@@ -1730,7 +1732,7 @@ Item {
                     id: settingsGear
                     anchors {
                         left: parent.left
-                        leftMargin: keyboard.cellGap * 2
+                        leftMargin: dragBar.dockedInset + keyboard.cellGap * 2
                         bottom: parent.bottom
                         bottomMargin: keyboard.cellGap
                     }
@@ -1748,13 +1750,42 @@ Item {
                     border.width: tokens.normalBorderWidth
                     z: 2
 
-                    Text {
+                    // Drawn monochrome gear: never falls back to a colour emoji
+                    // glyph and follows the active theme ink cleanly.
+                    Item {
+                        id: gearGlyph
                         anchors { centerIn: parent }
-                        text: "\u2699"
-                        color: tokens.foreground
-                        font.family: tokens.fontFamily
-                        font.pixelSize: tokens.fontBodySmall
-                        font.bold: true  // heading
+                        width: tokens.space(14)
+                        height: tokens.space(14)
+                        readonly property color ink: gearArea.pressed
+                            ? tokens.background
+                            : settingsLayerHost.popoverVisible || gearArea.containsMouse
+                                ? tokens.accent : tokens.foreground
+                        Repeater {
+                            model: [0, 45, 90, 135]
+                            Rectangle {
+                                anchors { centerIn: parent }
+                                width: Math.max(2, Math.round(gearGlyph.width * 0.18))
+                                height: gearGlyph.height
+                                radius: width / 2
+                                rotation: modelData
+                                color: gearGlyph.ink
+                            }
+                        }
+                        Rectangle {
+                            anchors { centerIn: parent }
+                            width: Math.round(gearGlyph.width * 0.72)
+                            height: width
+                            radius: width / 2
+                            color: gearGlyph.ink
+                        }
+                        Rectangle {
+                            anchors { centerIn: parent }
+                            width: Math.max(3, Math.round(gearGlyph.width * 0.34))
+                            height: width
+                            radius: width / 2
+                            color: settingsGear.color
+                        }
                     }
 
                     ChromeChip {
@@ -1812,7 +1843,9 @@ Item {
                     Text {
                         id: langName
                         anchors { centerIn: parent }
-                        text: keyboard.activeLayoutName
+                        text: langCtl.shape === "menu"
+                            ? keyboard.activeLayoutName + " \u25be"
+                            : keyboard.activeLayoutName
                         // Same fact as the fill above: the label must not read
                         // live while the fill reads disabled, or the other way.
                         color: keyboard.switchKeyboards.length > 0 ? tokens.foreground : tokens.muted
@@ -1834,18 +1867,12 @@ Item {
                                 keyboard.stepLayout()
                                 return
                             }
-                            // The settings overlay owns the card's attention
-                            // while it stands (the same fact its dismiss
-                            // layer keys on): the chooser waits rather than
-                            // dropping a menu under another overlay. But a
-                            // chip that draws enabled and clicks dead is
-                            // the silence class — the wait is SAID, on the hint
-                            // line.
-                            if (settingsSurfaces.overlayOpen) {
-                                root.flashRefused(UiStrings.tr(
-                                    "hint.langMenuBlocked", root.uiLang))
-                                return
-                            }
+                            // If Settings is open, close it and hand over to the
+                            // chooser instead of refusing; keep working when
+                            // Emoji Page is open so 3+ layout users can switch
+                            // search languages just like 2-layout users.
+                            if (settingsSurfaces.popoverVisible)
+                                settingsSurfaces.closePopover()
                             languageMenu.open()
                         }
                     }
@@ -1961,11 +1988,13 @@ Item {
                     id: modeChip
                     anchors {
                         right: dismissBtn.left
-                        rightMargin: keyboard.cellGap
+                        // Wider separation before Close so a near-miss on Mode
+                        // never dismisses the keyboard.
+                        rightMargin: keyboard.cellGap * 2
                         bottom: parent.bottom
                         bottomMargin: keyboard.cellGap
                     }
-                    width: modeChipLabel.implicitWidth + keyboard.cellGap * 3
+                    width: modeChipRow.implicitWidth + keyboard.cellGap * 3
                     height: tokens.space(30)
                     radius: tokens.cornerRadius
                     color: modeChipHit.pressed ? tokens.accent
@@ -1975,16 +2004,55 @@ Item {
                     border.color: Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
                     border.width: tokens.normalBorderWidth
 
-                    Text {
-                        id: modeChipLabel
+                    Row {
+                        id: modeChipRow
                         anchors { centerIn: parent }
-                        text: UiStrings.tr(root.mode === "docked"
-                            ? "settings.mode.docked" : "settings.mode.floating",
-                            root.uiLang)
-                        color: tokens.foreground
-                        font.family: tokens.fontFamily
-                        font.pixelSize: tokens.fontBodySmall
-                        font.bold: true  // hint
+                        spacing: tokens.space(5)
+                        readonly property color ink: modeChipHit.pressed
+                            ? tokens.background : tokens.foreground
+
+                        // Compact dock/float pictogram so the chip communicates
+                        // geometry even without reading or hovering.
+                        Rectangle {
+                            width: tokens.space(12)
+                            height: tokens.space(10)
+                            anchors.verticalCenter: parent.verticalCenter
+                            radius: Math.max(1, tokens.space(1.5))
+                            color: "#00000000"
+                            border.color: modeChipRow.ink
+                            border.width: Math.max(1, tokens.normalBorderWidth)
+                            Rectangle {
+                                visible: root.mode === "docked"
+                                anchors {
+                                    left: parent.left
+                                    right: parent.right
+                                    bottom: parent.bottom
+                                    margins: 1
+                                }
+                                height: Math.max(3, Math.round(parent.height * 0.38))
+                                color: modeChipRow.ink
+                            }
+                            Rectangle {
+                                visible: root.mode !== "docked"
+                                anchors { centerIn: parent }
+                                width: Math.max(4, Math.round(parent.width * 0.52))
+                                height: Math.max(3, Math.round(parent.height * 0.42))
+                                radius: 1
+                                color: modeChipRow.ink
+                            }
+                        }
+
+                        Text {
+                            id: modeChipLabel
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: UiStrings.tr(root.mode === "docked"
+                                ? "settings.mode.docked" : "settings.mode.floating",
+                                root.uiLang)
+                            color: modeChipRow.ink
+                            font.family: tokens.fontFamily
+                            font.pixelSize: tokens.fontBodySmall
+                            font.bold: true  // hint
+                        }
                     }
 
                     // Text chrome: tooltip is hidden under touch (hoverShows
@@ -2009,7 +2077,7 @@ Item {
                     id: dismissBtn
                     anchors {
                         right: parent.right
-                        rightMargin: keyboard.cellGap * 2
+                        rightMargin: dragBar.dockedInset + keyboard.cellGap * 2
                         bottom: parent.bottom
                         bottomMargin: keyboard.cellGap
                     }
@@ -2097,6 +2165,7 @@ Item {
                 // hand closed it. The Esc cap closes the page like the ☺ cap
                 // does; every other intercepted key only moves the query.
                 searchMode: root.emojiSearchActive
+                emojiOpen: root.emojiOpen
                 onSearchInput: function (action, text) {
                     root.applyEmojiSearchInput(action, text)
                 }
@@ -2269,6 +2338,24 @@ Item {
                         border.color: pasteArea.containsMouse && root.pasteEnabled
                             ? tokens.accent : tokens.foreground
                         border.width: tokens.normalBorderWidth
+                        // Document lines inside the board so it unmistakably
+                        // reads as a clipboard rather than a battery icon.
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: Math.round(parent.height * 0.36)
+                            width: Math.max(4, Math.round(parent.width * 0.52))
+                            height: Math.max(1, tokens.normalBorderWidth)
+                            color: pasteArea.containsMouse && root.pasteEnabled
+                                ? tokens.accent : tokens.foreground
+                        }
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: Math.round(parent.height * 0.62)
+                            width: Math.max(3, Math.round(parent.width * 0.40))
+                            height: Math.max(1, tokens.normalBorderWidth)
+                            color: pasteArea.containsMouse && root.pasteEnabled
+                                ? tokens.accent : tokens.foreground
+                        }
                     }
                     Rectangle {
                         anchors { horizontalCenter: parent.horizontalCenter }
@@ -2330,6 +2417,7 @@ Item {
                     // Rebuilt from live state every time: a configure that
                     // ran while it stood closed must not leave a stale list,
                     // and the active flag is the group at open time.
+                    rowWidth = tokens.space(110)
                     entries = LanguageControl.menuEntries(
                         keyboard.layoutCodes, keyboard.layoutTitles,
                         keyboard.groupCursor)
@@ -2349,68 +2437,89 @@ Item {
                 // off-surface and vanishes; floating, it renders but sits
                 // outside the mask, so its rows cannot even be clicked.
                 y: dragBar.height + keyboard.cellGap
-                width: menuList.childrenRect.width + keyboard.cellGap * 4
-                height: menuList.childrenRect.height + keyboard.cellGap * 2
+                // Precompute full-width row width from the longest label so
+                // every row fills the menu edge-to-edge with no dead clicks.
+                property real rowWidth: tokens.space(110)
+                width: rowWidth + keyboard.cellGap * 4
+                height: Math.min(menuList.childrenRect.height, tokens.space(30) * 6 + keyboard.cellGap * 3) + keyboard.cellGap * 2
                 radius: tokens.cornerRadius
                 color: tokens.popupsBackground
                 border.color: Util.alpha(tokens.foreground, tokens.pressedFillAlpha)
                 border.width: tokens.normalBorderWidth
 
-                Column {
-                    id: menuList
-                    x: keyboard.cellGap * 2
-                    y: keyboard.cellGap
-                    spacing: keyboard.cellGap / 2
+                Flickable {
+                    anchors {
+                        fill: parent
+                        leftMargin: keyboard.cellGap * 2
+                        rightMargin: keyboard.cellGap * 2
+                        topMargin: keyboard.cellGap
+                        bottomMargin: keyboard.cellGap
+                    }
+                    clip: true
+                    contentWidth: width
+                    contentHeight: menuList.height
+                    interactive: contentHeight > height
 
-                    Repeater {
-                        model: languageMenu.entries
-                        Rectangle {
-                            property var entry: modelData
-                            // Live, not the flag baked at open(): the group
-                            // can move while the menu stands — a physical
-                            // switch, a shell widget — and both the armed
-                            // row and the click guard must follow the seat,
-                            // not the moment the menu opened.
-                            property bool current: entry.group
-                                === keyboard.groupCursor
-                            width: menuRowLabel.implicitWidth + keyboard.cellGap * 2
-                            height: tokens.space(30)
-                            radius: tokens.cornerRadius
-                            // The current group reads as armed: accent fill,
-                            // knocked-out text — the locked-modifier idiom.
-                            color: current ? tokens.accent
-                                : menuRowHit.containsMouse
-                                    ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
-                                    : "transparent"
-                            MouseArea {
-                                id: menuRowHit
-                                anchors { fill: parent }
-                                hoverEnabled: true
-                                Accessible.role: Accessible.Button
-                                Accessible.name: current
-                                    ? UiStrings.tr("access.currentLayout",
-                                        root.uiLang, [entry.title])
-                                    : UiStrings.tr("access.switchTo",
-                                        root.uiLang, [entry.title])
-                                onClicked: {
-                                    languageMenu.close()
-                                    if (!current)
-                                        keyboard.switchToGroup(entry.group)
+                    Column {
+                        id: menuList
+                        width: parent.width
+                        spacing: keyboard.cellGap / 2
+
+                        Repeater {
+                            model: languageMenu.entries
+                            Rectangle {
+                                property var entry: modelData
+                                // Live, not the flag baked at open(): the group
+                                // can move while the menu stands — a physical
+                                // switch, a shell widget — and both the armed
+                                // row and the click guard must follow the seat,
+                                // not the moment the menu opened.
+                                property bool current: entry.group
+                                    === keyboard.groupCursor
+                                width: menuList.width
+                                height: tokens.space(32)
+                                radius: tokens.cornerRadius
+                                // The current group reads as armed: accent fill,
+                                // knocked-out text — the locked-modifier idiom.
+                                color: current ? tokens.accent
+                                    : menuRowHit.containsMouse
+                                        ? Util.alpha(tokens.foreground, tokens.hoverFillAlpha)
+                                        : "transparent"
+                                MouseArea {
+                                    id: menuRowHit
+                                    anchors { fill: parent }
+                                    hoverEnabled: true
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: current
+                                        ? UiStrings.tr("access.currentLayout",
+                                            root.uiLang, [entry.title])
+                                        : UiStrings.tr("access.switchTo",
+                                            root.uiLang, [entry.title])
+                                    onClicked: {
+                                        languageMenu.close()
+                                        if (!current)
+                                            keyboard.switchToGroup(entry.group)
+                                    }
                                 }
-                            }
-                            Text {
-                                id: menuRowLabel
-                                anchors {
-                                    verticalCenter: parent.verticalCenter
-                                    left: parent.left
-                                    leftMargin: keyboard.cellGap
+                                Text {
+                                    id: menuRowLabel
+                                    anchors {
+                                        verticalCenter: parent.verticalCenter
+                                        left: parent.left
+                                        leftMargin: keyboard.cellGap
+                                    }
+                                    text: entry.title
+                                    color: current ? tokens.background
+                                        : tokens.foreground
+                                    font.family: tokens.fontFamily
+                                    font.pixelSize: tokens.fontBodySmall
+                                    font.bold: current
+                                    onImplicitWidthChanged: {
+                                        var needed = Math.ceil(implicitWidth + keyboard.cellGap * 3)
+                                        if (needed > languageMenu.rowWidth)
+                                            languageMenu.rowWidth = needed
+                                    }
                                 }
-                                text: entry.title
-                                color: current ? tokens.background
-                                    : tokens.foreground
-                                font.family: tokens.fontFamily
-                                font.pixelSize: tokens.fontBodySmall
-                                font.bold: current
                             }
                         }
                     }

@@ -70,15 +70,26 @@ function displayName(code, fallbackTitle) {
 function menuEntries(layoutCodes, titles, activeIndex) {
     var out = []
     var codes = Array.isArray(layoutCodes) ? layoutCodes : []
+    var counts = {}
     for (var i = 0; i < codes.length; i++) {
         var code = String(codes[i])
         var title = titles ? titles[code] : ""
+        var label = displayName(code, title)
+        counts[label] = (counts[label] || 0) + 1
         out.push({
             group: i,
             code: code,
-            title: displayName(code, title),
+            title: label,
             active: i === activeIndex
         })
+    }
+    var seen = {}
+    for (var j = 0; j < out.length; j++) {
+        var base = out[j].title
+        if (counts[base] > 1) {
+            seen[base] = (seen[base] || 0) + 1
+            out[j].title = base + " (" + seen[base] + ")"
+        }
     }
     return out
 }

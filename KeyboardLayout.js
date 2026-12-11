@@ -47,9 +47,9 @@ function two(n) {
 }
 
 var functionRow = [{
-    label: "esc", key: "Escape", w: 1.0
-}].concat(typedRow("`~", 0), fCaps(12), [{
-    label: "⌫", key: "BackSpace", w: 1.5
+    label: "Esc", key: "Escape", w: 1.5
+}].concat(fCaps(12), [{
+    label: "⌫", key: "BackSpace", w: 2.0
 }])
 
 function fCaps(n) {
@@ -79,35 +79,33 @@ function superMarkArm(mark, omarchyFontPresent) {
 // The row both pages end on, identical but for the page key's own label. It is
 // the row the pointer returns to most, so it is the one that must not move
 // between pages: same caps, same widths, same place (see the height pin in
-// Keyboard.qml) — the page key included, which sits in the bottom-right
-// slot.
+// Keyboard.qml). `&123`/`ABC` sits in the familiar bottom-left cluster beside
+// Ctrl, `☺` sits next to it away from Space, Alt and AltGr flank a dead-centred
+// 5.5u Spacebar, ↓ stays pinned at x = 12.5u directly under ↑, and Fn sits at
+// the far right.
 function commandRow(pageLabel) {
     return [
         { label: "Ctrl", key: "ctrl" },
-        // Fn is a panel display control: it swaps the top row in place and
-        // never emits a key position or participates in modifier latching.
-        { label: "Fn", key: "fn" },
+        // The page switch: bottom-left OSK habit beside Ctrl, labelled with
+        // where the next press goes rather than where you are.
+        { label: pageLabel, key: "page" },
+        // The emoji cap: grouped with the page switch rather than beside
+        // Space so an aim slightly left of Space never hijacks typing.
+        { label: "☺", key: "emoji" },
         // Super's cap draws this label by default: the word is
         // the default arm of the mark setting, this label is the accessible
         // name of every arm, and it is the missing-font fallback of the
         // Omarchy glyph arm.
         { label: "Super", key: "logo" },
         { label: "Alt", key: "alt" },
-        // The emoji cap: a fixed label for the cap that
-        // opens the panel's own emoji page. Like the arrows, it is artwork,
-        // not a character any level of the keymap produces.
-        { label: "☺", key: "emoji" },
-        { chr: " ", label: "", w: 4.5, xkb: "SPCE" },
+        { chr: " ", label: "", w: 5.5, xkb: "SPCE" },
         { label: "AltGr", key: "altgr" },
-        { label: "Ctrl", key: "ctrl" },
         { label: "←", key: "Left" },
         { label: "↓", key: "Down" },
         { label: "→", key: "Right" },
-        // The page switch. A key, never a modifier: it changes
-        // what can be seen and nothing about what is held, and the label names
-        // where the next press goes rather than where you are. It holds the
-        // bottom-right corner — Windows' ENG slot.
-        { label: pageLabel, key: "page" }
+        // Fn is a panel display control: swaps Row 0 to F1–F12 and turns the
+        // arrows/Del into Home/End/PgUp/PgDn/Ins.
+        { label: "Fn", key: "fn" }
     ]
 }
 
@@ -123,7 +121,7 @@ function commandRow(pageLabel) {
 // key.
 var rows = [
     [
-        { label: "esc", key: "Escape", w: 1.0 },
+        { label: "Esc", key: "Escape", w: 1.0 },
     ].concat(
         typedRow("`~ 1! 2@ 3# 4$ 5% 6^ 7& 8* 9( 0) -_ =+", 0),
         [{ label: "⌫", key: "BackSpace", w: 1.5 }]
@@ -181,14 +179,18 @@ function symbolDigit(symbol, digit) {
 
 function symbolRows(pageLabel) {
     return [
+        // Exact column mirror of main Row 0 with levels swapped: every digit,
+        // symbol, and paired key (`~`/`\``, `_`/`-`, `+`/`=`) keeps its exact
+        // main-page column (15.5u).
         [
-            { label: "esc", key: "Escape", w: 1.0 },
+            { label: "Esc", key: "Escape", w: 1.0 },
+            symbolDigit("~", "`"),
             symbolDigit("!", "1"), symbolDigit("@", "2"),
             symbolDigit("#", "3"), symbolDigit("$", "4"),
             symbolDigit("%", "5"), symbolDigit("^", "6"),
             symbolDigit("&", "7"), symbolDigit("*", "8"),
             symbolDigit("(", "9"), symbolDigit(")", "0"),
-            glyphCap("`"), glyphCap("-"), glyphCap("="),
+            symbolDigit("_", "-"), symbolDigit("+", "="),
             { label: "⌫", key: "BackSpace", w: 1.5 }
         ],
         [
@@ -199,34 +201,17 @@ function symbolRows(pageLabel) {
             glyphCap(";"), glyphCap(":"), glyphCap("'"), glyphCap("\""),
             { label: "Del", key: "Delete" }
         ],
+        // Keeps the 2.0u left column (Caps Lock state stays visible on Symbols)
+        // and exposes the remaining reserved math glyphs (`≤`/`≥`, `∞`/`¬`).
         [
+            { label: "Caps Lock", key: "caps", w: 2.0 },
             glyphCap(",", 1.5), glyphCap(".", 1.5),
-            glyphCap("/", 1.5), glyphCap("_", 1.5),
-            glyphCap("+", 1.5), glyphCap("<", 1.5),
+            glyphCap("/", 1.5), glyphCap("<", 1.5),
             glyphCap(">", 1.5), glyphCap("?", 1.5),
-            glyphCap("~"),
+            { glyph: "≤", shiftGlyph: "≥" },
+            { glyph: "∞", shiftGlyph: "¬" },
             { label: "Enter", key: "Return", w: 2.5 }
         ],
-        // Five symbol slots and the navigation caps at one unit each. The
-        // navigation labels were 1.5 to 2.0 units and are pointer targets for
-        // keys nobody hunts for, so they gave up the width — but none of them
-        // could be dropped: Home, End, Ins, PgUp and PgDn exist on this page
-        // and nowhere else in the panel.
-        //
-        // Five is what the row yields, and it is the arithmetic that decides
-        // it: 2.5 + 5 + 5 leaves ↑ starting at 12.5, which is where the
-        // command row's ↓ starts, and the two have to line up.
-        //
-        // Every slot is a dual glyph cap — the more used character on the
-        // base, the rarer one drawn dim above it under Shift, so a symbol
-        // behind Shift is still visibly there. Pairs are grouped by meaning:
-        // currency with currency, measurement with measurement, maths with
-        // maths.
-        //
-        // Six characters want the base and there are five places, so one is
-        // on a Shift half: `€`, because it is the only one of the six the
-        // active layout may already carry on its own AltGr level, and the
-        // glyph index resolves it there when it does.
         [
             { label: "Shift", key: "shift", w: 2.5 },
             { glyph: "£", shiftGlyph: "€" },
@@ -246,24 +231,71 @@ function symbolRows(pageLabel) {
     ]
 }
 
-// Fn on the symbols page exposes explicit media controls without changing
-// the main Fn row. They occupy Home/End's two-unit slots, so every fixed edge
-// and all F1–F12 remain where they already are.
-function symbolFunctionRows(pageLabel) {
-    var result = symbolRows(pageLabel)
-    result[0] = functionRow
-    // Home and End give up their slots, and they are found by label rather
-    // than by index: the row's shape moved once already when the symbol slots
-    // arrived, and an index silently replaced two glyph caps instead.
-    var row = result[3].slice()
-    var media = { Home: { label: "⏮", key: "XF86AudioPrev" },
-                  End: { label: "⏭", key: "XF86AudioNext" } }
-    for (var i = 0; i < row.length; i++) {
-        var swap = media[row[i].key]
-        if (swap) row[i] = { label: swap.label, key: swap.key, w: row[i].w || 1 }
+// Whether the active keymap's ISO extra key (`LSGT`, between Left Shift and Z)
+// carries a base character not already present on levels 1–2 of the 47 ANSI
+// main-grid positions. True for ISO layouts (`it`, `de`, `fr`, `es`, `gb`, `ua`)
+// and false for `us` and `ru`, without hardcoding any layout code.
+function hasDistinctIsoKey(capsFacts) {
+    if (!capsFacts || !Array.isArray(capsFacts.LSGT) || capsFacts.LSGT.length === 0)
+        return false
+    var base = capsFacts.LSGT[0]
+    if (!base || typeof base.text !== "string" || base.text === "")
+        return false
+    for (var r = 0; r < 4; r++) {
+        for (var c = 0; c < rows[r].length; c++) {
+            var pos = rows[r][c].xkb
+            if (!pos) continue
+            var levels = capsFacts[pos]
+            if (!Array.isArray(levels)) continue
+            for (var lvl = 0; lvl < 2 && lvl < levels.length; lvl++) {
+                if (levels[lvl] && levels[lvl].text === base.text)
+                    return false
+            }
+        }
     }
-    result[3] = row
-    return result
+    return true
+}
+
+// Main letter rows adapted for the active keymap: splits Left Shift (2.5u) into
+// Shift (1.5u) + LSGT (1.0u) when `hasDistinctIsoKey` holds, leaving Z and ↑
+// at their exact 2.5u / 12.5u coordinates.
+function mainRows(capsFacts) {
+    if (!hasDistinctIsoKey(capsFacts)) return rows
+    var out = rows.slice()
+    var row3 = rows[3].slice()
+    row3.splice(0, 1,
+        { label: "Shift", key: "shift", w: 1.5 },
+        { chr: "<", chrShift: ">", xkb: "LSGT" })
+    out[3] = row3
+    return out
+}
+
+// Consistent Fn overlay shared by both pages: replaces Row 0 with F1–F12 and
+// maps arrows + Del to laptop navigation (Home, End, PgUp, PgDn, Ins) at zero
+// grid cost.
+var FN_NAV_SWAPS = {
+    Left: { label: "Home", key: "Home" },
+    Right: { label: "End", key: "End" },
+    Up: { label: "PgUp", key: "Prior" },
+    Down: { label: "PgDn", key: "Next" },
+    Delete: { label: "Ins", key: "Insert" }
+}
+
+function withFnOverlay(sourceRows) {
+    return sourceRows.map(function (row, r) {
+        if (r === 0) return functionRow
+        return row.map(function (cap) {
+            var swap = cap.key && FN_NAV_SWAPS[cap.key]
+            if (!swap) return cap
+            var out = { label: swap.label, key: swap.key }
+            if (cap.w !== undefined) out.w = cap.w
+            return out
+        })
+    })
+}
+
+function symbolFunctionRows(pageLabel) {
+    return withFnOverlay(symbolRows(pageLabel))
 }
 
 
@@ -435,8 +467,15 @@ function isLetterKey(capData) {
 // symbol just because Shift is active. Letters swap on Caps XOR Shift, exactly
 // as the panel always drew them. Every other paired cap shifts with Shift
 // alone.
-function charUnderModifiers(capData, capsOn, shiftOn) {
-    if (capData.exact === true) return capData.chr || ""
+function charUnderModifiers(capData, capsOn, shiftOn, altgrOn) {
+    if (capData.exact === true) {
+        return (capData.dual === true && shiftOn && capData.chrShift)
+            ? capData.chrShift : (capData.chr || "")
+    }
+    if (altgrOn === true) {
+        if (shiftOn && capData.chrAltShift) return capData.chrAltShift
+        if (!shiftOn && capData.chrAlt) return capData.chrAlt
+    }
     if (isLetterKey(capData)) {
         return capsOn !== shiftOn && capData.chrShift ? capData.chrShift : capData.chr
     }
@@ -511,6 +550,16 @@ function capOverlay(capData, symbols, misses) {
         var shifted = textAt(1)
         if (shifted !== UNRESOLVED) overlay.chrShift = shifted
         else if (!drawsFixedLabel(capData)) misses.push(capData.xkb + "^=" + missToken(1))
+    }
+    // Levels 3 and 4 (AltGr / AltGr+Shift) are optional: attach when drawable
+    // so activating AltGr updates main-grid legends to match what gets typed.
+    if (levels.length > 2) {
+        var alt3 = textAt(2)
+        if (alt3 !== UNRESOLVED && alt3 !== "") overlay.chrAlt = alt3
+    }
+    if (levels.length > 3) {
+        var alt4 = textAt(3)
+        if (alt4 !== UNRESOLVED && alt4 !== "") overlay.chrAltShift = alt4
     }
     return overlay
 }
