@@ -7,7 +7,7 @@ drawn is what gets typed, and the panel takes its colours and geometry
 from the Omarchy theme.
 
 <p align="center">
-  <img src="assets/screenshots/hero-floating.png" alt="OSKar floating over the desktop, English layout" width="720">
+  <img src="assets/screenshots/hero-floating.png" alt="OSKar showcase: dark English layout with dictation mic, emoji search, and light Ukrainian layout" width="780">
 </p>
 
 **[Install](#install)** · [Configuration](#modes-and-configuration) ·
