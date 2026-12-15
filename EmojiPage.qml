@@ -174,17 +174,24 @@ Rectangle {
     // auto exactly a touch on the caps does.
     signal pointerSourceObserved(var source)
 
+    // The native TextInput, or null. It exists only while the runtime
+    // Qt >= 6.12.1 probe holds (decisions §120): on affected Qt, a
+    // QQuickTextInput reads the clipboard on QClipboard::dataChanged from
+    // construction, before any readOnly binding lands, so the page never
+    // constructs one there. Every use below goes through this null check.
+    readonly property TextInput searchInput: searchInputLoader.item as TextInput
+
     // Keep searchInput in lockstep when query is changed externally (e.g.
     // cleared on close, Escape, or after a pick).
     onQueryChanged: {
-        if (searchInput.text !== emojiRoot.query) {
+        if (searchInput && searchInput.text !== emojiRoot.query) {
             searchInput.text = emojiRoot.query
             searchInput.cursorPosition = searchInput.text.length
         }
     }
 
     function applySingleEdit(action, text) {
-        if (searchInput.enabled && searchInput.text === emojiRoot.query) {
+        if (searchInput && searchInput.enabled && searchInput.text === emojiRoot.query) {
             var lo = Math.min(searchInput.selectionStart, searchInput.selectionEnd)
             var hi = Math.max(searchInput.selectionStart, searchInput.selectionEnd)
             if (action === "backspace") {
@@ -218,8 +225,10 @@ Rectangle {
         var step = EmojiGrid.editQueryAt(emojiRoot.query, emojiRoot.query.length,
             emojiRoot.query.length, action, text, 64)
         emojiRoot.query = step.text
-        if (searchInput.text !== step.text) searchInput.text = step.text
-        searchInput.cursorPosition = step.cursor
+        if (searchInput) {
+            if (searchInput.text !== step.text) searchInput.text = step.text
+            searchInput.cursorPosition = step.cursor
+        }
     }
 
     function applyQueryEdit(action, text) {
@@ -253,8 +262,10 @@ Rectangle {
         if (visible) {
             emojiRoot.query = ""
             emojiRoot.pendingDeadSym = ""
-            searchInput.text = ""
-            searchInput.focus = false
+            if (searchInput) {
+                searchInput.text = ""
+                searchInput.focus = false
+            }
             fallbackKeyScope.focus = false
             emojiRoot.tonePickerOpen = false
             emojiRoot.activeGroup = emojiRoot.usageRecords.length > 0
@@ -264,18 +275,19 @@ Rectangle {
             Qt.callLater(grid.positionViewAtBeginning)
         } else {
             emojiRoot.pendingDeadSym = ""
-            searchInput.focus = false
+            if (searchInput) searchInput.focus = false
             fallbackKeyScope.focus = false
         }
     }
 
     // The TextInput holds scene focus while armed on Qt >= 6.12.1 (decisions
-    // §52, §120). On older Qt where TextInput stays read-only/disabled, the
-    // non-TextInput fallbackKeyScope handles physical typing and Escape safely.
+    // §52, §120). On older Qt, and until the probe resolves, no TextInput
+    // exists and the non-TextInput fallbackKeyScope handles physical typing
+    // and Escape safely.
     function disarmIfFocusLost() {
         if (!emojiRoot.searchArmed || !surfaces || surfaces.focusMode !== "on-demand")
             return
-        if (!searchInput.activeFocus && !fallbackKeyScope.activeFocus) {
+        if (!(searchInput && searchInput.activeFocus) && !fallbackKeyScope.activeFocus) {
             emojiRoot.searchDisarmRequested()
             console.log("[oskar] emoji search disarmed: search input lost focus")
         }
@@ -283,11 +295,11 @@ Rectangle {
 
     onSearchArmedChanged: {
         if (searchArmed) {
-            if (searchInput.enabled) searchInput.forceActiveFocus()
+            if (searchInput && searchInput.enabled) searchInput.forceActiveFocus()
             else fallbackKeyScope.forceActiveFocus()
         } else {
             emojiRoot.pendingDeadSym = ""
-            searchInput.focus = false
+            if (searchInput) searchInput.focus = false
             fallbackKeyScope.focus = false
         }
     }
@@ -315,7 +327,7 @@ Rectangle {
             }
         }
         Keys.onPressed: function (event) {
-            if (searchInput.enabled || !emojiRoot.searchArmed) return
+            if ((searchInput && searchInput.enabled) || !emojiRoot.searchArmed) return
             var action = EmojiGrid.searchKeyAction(event)
             if (action === "") return
             event.accepted = true
@@ -505,11 +517,12 @@ Rectangle {
                     onClicked: function (mouse) {
                         emojiRoot.pointerSourceObserved(mouse.source)
                         if (!emojiRoot.searchArmed) emojiRoot.searchArmRequested()
-                        if (searchInput.enabled) {
-                            searchInput.forceActiveFocus()
-                            searchInput.cursorPosition = searchInput.positionAt(
-                                Math.max(0, Math.min(searchInput.width, mouse.x - searchInput.x)),
-                                Math.max(0, Math.min(searchInput.height, mouse.y - searchInput.y)))
+                        var input = emojiRoot.searchInput
+                        if (input && input.enabled) {
+                            input.forceActiveFocus()
+                            input.cursorPosition = input.positionAt(
+                                Math.max(0, Math.min(input.width, mouse.x - searchInputLoader.x)),
+                                Math.max(0, Math.min(input.height, mouse.y - searchInputLoader.y)))
                         }
                     }
                 }
@@ -536,12 +549,14 @@ Rectangle {
 
                 // Real Qt TextInput (decisions §52, §119, §120): enables
                 // native caret editing, selection, dead keys and IME when
-                // explicitly clicked, while keeping bounded clipboard paste
-                // and the runtime Qt >= 6.12.1 readOnly guard.
-                TextInput {
-                    id: searchInput
-                    readOnly: !(surfaces && surfaces.qtClipboardSafe)
-                    enabled: !!(surfaces && surfaces.qtClipboardSafe)
+                // explicitly clicked, while keeping bounded clipboard paste.
+                // The Loader is the §120 gate: on Qt < 6.12.1, and until the
+                // /proc/self/maps probe resolves, no QQuickTextInput is ever
+                // constructed (QTBUG-149610 subscribes it to the clipboard
+                // before any readOnly binding can land). The readOnly/enabled
+                // bindings inside stay as defence in depth.
+                Loader {
+                    id: searchInputLoader
                     anchors {
                         left: parent.left
                         leftMargin: tokens.space(10)
@@ -551,89 +566,129 @@ Rectangle {
                         bottom: parent.bottom
                     }
                     z: 1
-                    verticalAlignment: TextInput.AlignVCenter
-                    maximumLength: 64
-                    color: tokens.foreground
-                    selectionColor: tokens.accent
-                    selectedTextColor: tokens.lockedInk
-                    font.family: tokens.fontFamily
-                    font.pixelSize: tokens.fontBody
-                    clip: true
-                    selectByMouse: true
-                    persistentSelection: true
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: emojiRoot.searchArmed
-                        ? UiStrings.tr("emoji.access.searchArmed", emojiRoot.uiLang)
-                        : UiStrings.tr("emoji.access.searchDisarmed", emojiRoot.uiLang)
-                    onTextEdited: {
-                        if (!emojiRoot.applyingEdit) emojiRoot.pendingDeadSym = ""
-                        emojiRoot.query = text
-                    }
-                    // If the async Qt >= 6.12.1 probe completes while search is
-                    // already armed on fallbackKeyScope, hand focus over cleanly.
-                    onEnabledChanged: {
-                        if (enabled && emojiRoot.searchArmed && fallbackKeyScope.activeFocus) {
+                    active: !!(emojiRoot.surfaces && emojiRoot.surfaces.qtClipboardSafe)
+                    // A late probe can land while search is already armed on
+                    // fallbackKeyScope: carry the query over and hand focus to
+                    // the native field.
+                    onLoaded: {
+                        var input = item as TextInput
+                        input.text = emojiRoot.query
+                        input.cursorPosition = emojiRoot.query.length
+                        if (emojiRoot.searchArmed) {
                             fallbackKeyScope.focus = false
-                            searchInput.forceActiveFocus()
+                            input.forceActiveFocus()
                         }
                     }
-                    onActiveFocusChanged: {
-                        if (activeFocus && !emojiRoot.searchArmed) {
-                            emojiRoot.searchArmRequested()
-                            console.log("[oskar] emoji search armed by field focus")
-                        } else if (!activeFocus && emojiRoot.searchArmed
-                                && surfaces && surfaces.focusMode === "on-demand") {
-                            Qt.callLater(emojiRoot.disarmIfFocusLost)
-                        }
-                    }
-                    Keys.onPressed: function (event) {
-                        if (event.matches(StandardKey.Paste)) {
-                            event.accepted = true
-                            if (surfaces) surfaces.pasteCurrentContent()
-                            return
-                        }
-                        if (event.key === Qt.Key_Backspace && emojiRoot.pendingDeadSym !== "") {
-                            event.accepted = true
-                            emojiRoot.pendingDeadSym = ""
-                            return
-                        }
-                        if (event.key === Qt.Key_Escape) {
-                            if (searchInput.preeditText !== "") return
-                            event.accepted = true
-                            emojiRoot.physicalSearchInput("escape", "")
-                            return
-                        }
-                    }
-                    // Visible preedit cue while an on-screen dead key is armed
-                    // so pressing ´ / ^ / ¨ shows immediate feedback at the caret.
-                    Rectangle {
-                        visible: emojiRoot.pendingDeadSym !== ""
-                        x: Math.min(searchInput.width - width,
-                            Math.max(0, searchInput.cursorRectangle.x))
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Math.max(tokens.space(14), deadPreeditLabel.implicitWidth + tokens.space(6))
-                        height: tokens.space(20)
-                        radius: Math.max(2, Math.round(tokens.cornerRadius * 0.5))
-                        color: Util.alpha(tokens.accent, 0.22)
-                        border.color: tokens.accent
-                        border.width: 1
-                        Text {
-                            id: deadPreeditLabel
-                            anchors.centerIn: parent
-                            text: Layout.deadKeyGlyph(emojiRoot.pendingDeadSym)
+                    sourceComponent: Component {
+                        TextInput {
+                            id: searchInputItem
+                            readOnly: !(surfaces && surfaces.qtClipboardSafe)
+                            enabled: !!(surfaces && surfaces.qtClipboardSafe)
+                            verticalAlignment: TextInput.AlignVCenter
+                            maximumLength: 64
                             color: tokens.foreground
+                            selectionColor: tokens.accent
+                            selectedTextColor: tokens.lockedInk
                             font.family: tokens.fontFamily
-                            font.pixelSize: tokens.fontBodySmall
-                            font.bold: true
+                            font.pixelSize: tokens.fontBody
+                            clip: true
+                            selectByMouse: true
+                            persistentSelection: true
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: emojiRoot.searchArmed
+                                ? UiStrings.tr("emoji.access.searchArmed", emojiRoot.uiLang)
+                                : UiStrings.tr("emoji.access.searchDisarmed", emojiRoot.uiLang)
+                            onTextEdited: {
+                                if (!emojiRoot.applyingEdit) emojiRoot.pendingDeadSym = ""
+                                emojiRoot.query = text
+                            }
+                            onActiveFocusChanged: {
+                                if (activeFocus && !emojiRoot.searchArmed) {
+                                    emojiRoot.searchArmRequested()
+                                    console.log("[oskar] emoji search armed by field focus")
+                                } else if (!activeFocus && emojiRoot.searchArmed
+                                        && surfaces && surfaces.focusMode === "on-demand") {
+                                    Qt.callLater(emojiRoot.disarmIfFocusLost)
+                                }
+                            }
+                            Keys.onPressed: function (event) {
+                                if (event.matches(StandardKey.Paste)) {
+                                    event.accepted = true
+                                    if (surfaces) surfaces.pasteCurrentContent()
+                                    return
+                                }
+                                if (event.key === Qt.Key_Backspace && emojiRoot.pendingDeadSym !== "") {
+                                    event.accepted = true
+                                    emojiRoot.pendingDeadSym = ""
+                                    return
+                                }
+                                if (event.key === Qt.Key_Escape) {
+                                    if (searchInputItem.preeditText !== "") return
+                                    event.accepted = true
+                                    emojiRoot.physicalSearchInput("escape", "")
+                                    return
+                                }
+                            }
+
+                            // Swallow middle-click primary selection paste (decisions §119).
+                            MouseArea { anchors.fill: parent; acceptedButtons: Qt.MiddleButton }
                         }
                     }
-
-                    // Swallow middle-click primary selection paste (decisions §119).
-                    MouseArea { anchors.fill: parent; acceptedButtons: Qt.MiddleButton }
                 }
 
-                // First click while disarmed (or on Qt < 6.12.1 where TextInput
-                // stays readOnly/disabled) arms search on release so Hyprland's
+                // Old-Qt display of the query while no TextInput exists: plain
+                // Text, which never touches the clipboard. Edits land at the
+                // end (fallbackKeyScope and the caps), so the tail stays shown.
+                Text {
+                    id: searchFallbackText
+                    anchors.fill: searchInputLoader
+                    z: 1
+                    visible: !emojiRoot.searchInput
+                    text: emojiRoot.query
+                    textFormat: Text.PlainText
+                    verticalAlignment: Text.AlignVCenter
+                    color: tokens.foreground
+                    font.family: tokens.fontFamily
+                    font.pixelSize: tokens.fontBody
+                    elide: Text.ElideLeft
+                }
+
+                // Visible preedit cue while an on-screen dead key is armed
+                // so pressing ´ / ^ / ¨ shows immediate feedback at the caret
+                // (the native caret, or the fallback text's end). RTL query
+                // text is right-aligned in the fallback, so its logical end is
+                // the left edge of the painted text.
+                Rectangle {
+                    readonly property real caretX: emojiRoot.searchInput
+                        ? emojiRoot.searchInput.cursorRectangle.x
+                        : searchFallbackText.effectiveHorizontalAlignment === Text.AlignRight
+                            ? Math.max(0, searchFallbackText.width - searchFallbackText.contentWidth
+                                - width - tokens.space(2))
+                            : searchFallbackText.contentWidth
+                    z: 1
+                    visible: emojiRoot.pendingDeadSym !== ""
+                    x: searchInputLoader.x + Math.min(searchInputLoader.width - width,
+                        Math.max(0, caretX))
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(tokens.space(14), deadPreeditLabel.implicitWidth + tokens.space(6))
+                    height: tokens.space(20)
+                    radius: Math.max(2, Math.round(tokens.cornerRadius * 0.5))
+                    color: Util.alpha(tokens.accent, 0.22)
+                    border.color: tokens.accent
+                    border.width: 1
+                    Text {
+                        id: deadPreeditLabel
+                        anchors.centerIn: parent
+                        text: Layout.deadKeyGlyph(emojiRoot.pendingDeadSym)
+                        color: tokens.foreground
+                        font.family: tokens.fontFamily
+                        font.pixelSize: tokens.fontBodySmall
+                        font.bold: true
+                    }
+                }
+
+                // First click while disarmed (or on Qt < 6.12.1 where no
+                // TextInput exists) arms search on release so Hyprland's
                 // Exclusive prime never cuts across a held mouse button, and
                 // places the caret at the clicked offset.
                 MouseArea {
@@ -645,10 +700,11 @@ Rectangle {
                         bottom: parent.bottom
                     }
                     z: 2
-                    enabled: !emojiRoot.searchArmed || !searchInput.enabled
+                    enabled: !emojiRoot.searchArmed
+                        || !(emojiRoot.searchInput && emojiRoot.searchInput.enabled)
                     hoverEnabled: true
                     cursorShape: Qt.IBeamCursor
-                    Accessible.ignored: searchInput.enabled
+                    Accessible.ignored: !!(emojiRoot.searchInput && emojiRoot.searchInput.enabled)
                     Accessible.role: Accessible.Button
                     Accessible.name: emojiRoot.searchArmed
                         ? UiStrings.tr("emoji.access.searchArmed", emojiRoot.uiLang)
@@ -660,11 +716,12 @@ Rectangle {
                             emojiRoot.searchArmRequested()
                             console.log("[oskar] emoji search armed by field click")
                         }
-                        if (searchInput.enabled) {
-                            searchInput.forceActiveFocus()
-                            searchInput.cursorPosition = searchInput.positionAt(
-                                Math.max(0, Math.min(searchInput.width, mouse.x - searchInput.x)),
-                                Math.max(0, Math.min(searchInput.height, mouse.y - searchInput.y)))
+                        var input = emojiRoot.searchInput
+                        if (input && input.enabled) {
+                            input.forceActiveFocus()
+                            input.cursorPosition = input.positionAt(
+                                Math.max(0, Math.min(input.width, mouse.x - searchInputLoader.x)),
+                                Math.max(0, Math.min(input.height, mouse.y - searchInputLoader.y)))
                         }
                     }
                 }

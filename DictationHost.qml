@@ -6,6 +6,7 @@ import "Dictation.js" as Dictation
 // Thin QML host adapter over `Dictation.js` (decisions §123): watches
 // Omarchy's default dictation config file, runs a bounded probe to confirm
 // the configured backend is installed, and invokes `omarchy-dictation toggle`
+// (under GNU `timeout`, which bounds the run and signals its process group)
 // on click. Activated only after `panelPainted` so panel load and open latency
 // stay untouched.
 Item {
@@ -22,6 +23,8 @@ Item {
 
     // Queue same-path reloads arriving while FileView already has a read in
     // flight so rapid rewrites are never coalesced away with stale content.
+    // FileView.reload() is a no-op while a read of the same path is live, and
+    // that includes the initial preload started by binding `path`.
     property bool configLoading: false
     property bool configReloadQueued: false
     property bool configDiskChange: false
@@ -31,6 +34,20 @@ Item {
 
     readonly property string defaultsPath: Dictation.configPath(
         Quickshell.env("XDG_CONFIG_HOME"), Quickshell.env("HOME"))
+    // Bound lazily once the panel has painted at least once; stays watched
+    // afterwards until the shell exits so switching backends updates live.
+    readonly property string configPath: host.active || host.machine.ready
+        ? host.defaultsPath : ""
+
+    // Binding a non-empty path starts FileView's async preload. FileView's own
+    // pathChanged only fires once that read finishes, so mark the read in
+    // flight here: a fileChanged arriving before it lands is queued, not
+    // dropped by a no-op reload().
+    onConfigPathChanged: {
+        if (configPath === "" || shuttingDown) return
+        configLoading = true
+        configDiskChange = false
+    }
 
     function toggle() {
         dispatch({ type: "toggle" })
@@ -72,14 +89,16 @@ Item {
 
     Component.onDestruction: {
         shuttingDown = true
+        // `destroyed` stops the toggle (SIGTERM to `timeout`, which forwards it
+        // to its group). Quickshell's destructor may SIGKILL `timeout` before it
+        // forwards; an adapter left running then stays under Omarchy's
+        // dictation backend lifecycle (Dictation.js, decisions §123).
         dispatch({ type: "destroyed" })
     }
 
     FileView {
         id: configFile
-        // Bound lazily once the panel has painted at least once; stays
-        // watched afterwards until the shell exits so switching backends updates live.
-        path: host.active || host.machine.ready ? host.defaultsPath : ""
+        path: host.configPath
         watchChanges: true
         printErrors: false
         onLoaded: {
@@ -190,16 +209,18 @@ Item {
 
     Timer {
         id: toggleWatchdog
-        // `hex` runs offline transcription synchronously on stop; allow 60 s
-        // so a normal utterance is never killed mid-transcription while still
-        // bounding a hung adapter.
-        interval: 60000
+        // Backstop only: `timeout` bounds the toggle first (Dictation.js
+        // TOGGLE_LIMIT_S, sized so `hex`'s synchronous transcription on stop
+        // is never cut short) and escalates on its own.
+        interval: Dictation.TOGGLE_WATCHDOG_MS
         onTriggered: host.dispatch({ type: "toggleTimedOut", seq: toggleProc.seq })
     }
 
     Timer {
         id: toggleKillTimer
-        interval: 2000
+        // Longer than `timeout`'s kill-after, so the group gets `timeout`'s own
+        // SIGKILL before this one reaches `timeout` itself.
+        interval: Dictation.TOGGLE_KILL_GRACE_MS
         onTriggered: {
             if (!host.machine.toggling) return
             if (toggleProc.running) {

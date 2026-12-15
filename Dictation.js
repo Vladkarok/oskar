@@ -7,11 +7,33 @@
 // backend name from `$XDG_CONFIG_HOME/omarchy/defaults/dictation`, probes that
 // `omarchy-dictation`, its adapter `omarchy-dictation-<backend>`, and the
 // `<backend>` program itself are installed, and toggles via
-// `["omarchy-dictation", "toggle"]`. No backend (superwhisper, voxtype, hex,
-// or any future adapter) is hardcoded here.
+// `omarchy-dictation toggle` under GNU `timeout`. No backend (superwhisper,
+// voxtype, hex, or any future adapter) is hardcoded here.
 
 var BACKEND_RE = /^[a-z0-9][a-z0-9-]*$/
-var TOGGLE_COMMAND = ["omarchy-dictation", "toggle"]
+
+// Quickshell's Process signals only the direct PID, and its destructor
+// SIGKILLs it. `omarchy-dictation` is a bash wrapper that runs the backend
+// adapter as a child, so the toggle runs under GNU `timeout` (no
+// `--foreground`): it leads its own process group and forwards SIGTERM, from
+// its own deadline or from Process.running = false, to that group, then
+// SIGKILLs the group after the kill-after grace. That bounds a hung `flock` or
+// adapter run. OSKar deliberately signals nothing beyond `timeout` itself (no
+// `kill -- -pgid`, no cgroup teardown): adapters such as
+// `omarchy-dictation-hex` start long-lived daemons (`hex start`) on first use
+// that belong to Omarchy's dictation backend, not to OSKar. An adapter that
+// ignores SIGTERM or outlives the shell stays under that backend's lifecycle.
+// `hex` transcribes synchronously on stop, so the limit allows a full utterance.
+var TOGGLE_LIMIT_S = 60
+var TOGGLE_KILL_AFTER_S = 2
+var TOGGLE_COMMAND = ["timeout", "-k", String(TOGGLE_KILL_AFTER_S),
+    String(TOGGLE_LIMIT_S), "omarchy-dictation", "toggle"]
+// The host's watchdog is only a backstop behind `timeout`'s own deadline and
+// escalation, so it fires after both have had their turn.
+var TOGGLE_WATCHDOG_MS = (TOGGLE_LIMIT_S + TOGGLE_KILL_AFTER_S + 3) * 1000
+// After the host's own SIGTERM, wait past `timeout`'s kill-after before
+// SIGKILLing `timeout` itself: a SIGKILLed `timeout` cannot pass anything on.
+var TOGGLE_KILL_GRACE_MS = (TOGGLE_KILL_AFTER_S + 2) * 1000
 var PROBE_SCRIPT =
     'command -v omarchy-dictation >/dev/null 2>&1 && ' +
     'command -v "omarchy-dictation-$1" >/dev/null 2>&1 && ' +

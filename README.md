@@ -484,7 +484,14 @@ back. This list is the contract: a change that is not here is a bug.
   selection and Copy/Cut in those fields follow Qt's normal clipboard
   behaviour. Only content
   offered with that type is recognised as secret, and a secret that appears and is replaced again
-  between the two checks of a single read could be read. From the panel's first
+  between the two checks of a single read could be read. Once, when the
+  overlay layer loads, the panel reads its own `/proc/self/maps` to check
+  that the loaded `libQt6Quick.so` is 6.12.1 or newer (QTBUG-149610); the
+  text is parsed in memory and then dropped, only the yes/no answer is
+  kept, and nothing from it is written or sent anywhere. Until that
+  check passes, the colour fields stay read-only and the emoji search
+  creates no Qt text field at all: on older Qt it still takes the
+  on-screen and physical keys, without native caret editing. From the panel's first
   paint until the shell exits, it also watches
   `$XDG_CONFIG_HOME/omarchy/defaults/dictation` (or
   `~/.config/omarchy/defaults/dictation`) and checks with `command -v` whether
@@ -506,7 +513,8 @@ back. This list is the contract: a change that is not here is a bug.
   disabled, until something else is copied. The **Copy** button of the
   "not installed" and "needs updating" notices writes the install command
   (plus `&& omarchy-restart-shell` when updating) to the clipboard when you
-  click it; that copy belongs to the shell and is gone when the shell exits.
+  click it, or, with dwell on, when the pointer rests on it; that copy
+  belongs to the shell and is gone when the shell exits.
 - **`input:kb_file` (Hyprland, runtime only).** As soon as the shell
   loads the plugin and the helper answers — whether or not the panel is
   open — the panel asks the helper to point `input:kb_file` at its
@@ -549,6 +557,13 @@ back. This list is the contract: a change that is not here is a bug.
 - **Layouts.** The panel's language button moves the keyboards OSKar
   positively identifies as physical and that share the reading
   keyboard's layout list, together, to the chosen layout.
+- **Clicks while the emoji search is armed.** While you type into the
+  emoji search, OSKar's overlay covers the screen outside the keyboard
+  and the emoji page, so moving the pointer across does not hand focus
+  back to the window underneath (`follow_mouse = 1`). The first click
+  (any button) or wheel scroll on that background goes to OSKar, not to
+  the window: it disarms the search and returns keyboard focus to the
+  window you were in, and the emoji page stays open.
 - **Buttons that run something.** The dependency banner's **Install
   package** button opens a terminal that runs `omarchy pkg add hyprland`
   when you click it. **Retry** starts `oskar.service` through `oskar
@@ -558,6 +573,23 @@ back. This list is the contract: a change that is not here is a bug.
   off to Omarchy's dictation wrapper and configured backend (which manage
   their own lock file, microphone capture, and transcript insertion — for
   example, the Hex adapter writes the transcript through the clipboard).
+  OSKar runs it as `timeout -k 2 60 omarchy-dictation toggle` (a fixed
+  argument list, no shell). On its 60-second deadline `timeout` sends
+  SIGTERM to the wrapper's process group (and SIGKILL two seconds later
+  if `timeout` is still alive waiting on the wrapper). On plugin unload
+  or shell exit OSKar stops `timeout` through Quickshell, so `timeout`
+  forwards SIGTERM to the group only if it receives SIGTERM before
+  Quickshell's teardown kills `timeout` directly; OSKar signals nothing
+  else. An
+  adapter the wrapper already started that ignores SIGTERM, or outlives
+  `timeout` or the shell's exit, stays under Omarchy's dictation backend
+  and can still finish, including pasting a transcript. That is deliberate: backends such as Hex start a
+  long-lived daemon (`hex start`) on first use, which OSKar must not
+  kill. OSKar itself records and sends no audio, but a backend set to
+  transcribe in the cloud (Superwhisper in Cloud mode, for example) may
+  send your audio off the device once the toggle hands off. With dwell
+  on, the microphone, **Retry** and **Copy** buttons also fire when the
+  pointer rests on them, not only on a click.
 - **Not put back after a crash or `SIGKILL`.** If the helper is killed
   outright, it cannot put `kb_file` back: the compositor stays on the
   published keymap until a Hyprland reload or logout (or until a helper

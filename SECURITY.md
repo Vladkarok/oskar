@@ -73,10 +73,13 @@ daemon's own sloppy writes.
 - **Qt clipboard read-on-change guard (QTBUG-149610)** — `install.sh`
   and `oskar setup`/`upgrade` require `qt6-declarative >= 6.12.1` via
   `pacman -T` before touching any file or service, and at runtime every
-  Qt `TextInput` (colour fields and emoji search) stays read-only and
-  non-focusable until `SettingsLayer.qml` verifies `libQt6Quick.so >=
-  6.12.1` from `/proc/self/maps`. Paste chords (`Ctrl+V`, `Shift+Insert`)
-  route through the bounded reader; middle-click paste stays disabled.
+  colour-field `TextInput` stays read-only and non-focusable, and the
+  emoji search constructs no `TextInput` at all (a `Loader` gated on the
+  check), until `SettingsLayer.qml` verifies `libQt6Quick.so >= 6.12.1`
+  from `/proc/self/maps` (read once, parsed in memory, then dropped).
+  Paste chords
+  (`Ctrl+V`, `Shift+Insert`) route through the bounded reader;
+  middle-click paste stays disabled.
 - **Pinned prebuilt helper verification** — `prebuilt.sha256` pins each
   release's prebuilt helper archive to its commit. `install.sh
   --prebuilt` snapshots the archive into a private `0700` work
@@ -87,7 +90,21 @@ daemon's own sloppy writes.
   backend name against Omarchy's own pattern, passes it only as `$1`
   after `--` during availability probes, spawns zero processes on
   steady-state panel re-opens, and triggers toggling only through the
-  fixed argv `["omarchy-dictation", "toggle"]`.
+  fixed argv `["timeout", "-k", "2", "60", "omarchy-dictation", "toggle"]`
+  (no shell). On its 60 s deadline `timeout` sends SIGTERM to the
+  wrapper's process group (and SIGKILL 2 s later while `timeout` is
+  still waiting on the wrapper); on unload OSKar asks Quickshell to stop
+  `timeout`, which forwards SIGTERM to the group only if it receives
+  SIGTERM before Quickshell kills `timeout` directly, and OSKar sends
+  no other signal. An adapter that ignores SIGTERM or outlives `timeout`
+  or the shell's exit stays under Omarchy's dictation backend and can
+  still finish, including pasting a transcript: backends such as
+  `omarchy-dictation-hex` start a long-lived daemon (`hex start`) that
+  OSKar must not kill, so there is no cgroup or `kill -- -pgid`
+  teardown. The chip also fires on dwell
+  when dwell is on. OSKar captures no audio, but a cloud backend
+  configured in Omarchy (Superwhisper in Cloud mode, for example) may
+  send audio off the device after the hand-off.
 
 **What OSKar changes outside its own directories** — installed files,
 settings files, the clipboard, Hyprland runtime settings — what it puts

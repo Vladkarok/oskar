@@ -48,6 +48,26 @@ QtObject {
             T.equal(Dictation.probeCommand(""), null)
         })
 
+        T.test("toggle runs under GNU timeout; host timers sit behind its deadline and kill-after", function () {
+            var cmd = Dictation.TOGGLE_COMMAND
+            T.equal(cmd[0], "timeout")
+            // No --foreground: timeout must lead its own process group so its
+            // SIGTERM reaches the backend adapter, not just the wrapper.
+            T.equal(cmd.indexOf("--foreground"), -1)
+            T.deepEqual(cmd.slice(-2), ["omarchy-dictation", "toggle"])
+            T.equal(cmd[1], "-k")
+            T.equal(Number(cmd[2]), Dictation.TOGGLE_KILL_AFTER_S)
+            T.equal(Number(cmd[3]), Dictation.TOGGLE_LIMIT_S)
+            // The watchdog fires only after timeout's own TERM + KILL.
+            T.equal(Dictation.TOGGLE_WATCHDOG_MS
+                > (Dictation.TOGGLE_LIMIT_S + Dictation.TOGGLE_KILL_AFTER_S) * 1000, true)
+            // The host's SIGKILL of timeout waits out timeout's kill-after.
+            T.equal(Dictation.TOGGLE_KILL_GRACE_MS > Dictation.TOGGLE_KILL_AFTER_S * 1000, true)
+            // Teardown signals nothing beyond `timeout`: no external `kill` of
+            // a process group, which could reach a backend's long-lived daemon.
+            T.equal(typeof Dictation.groupSignalCommand, "undefined")
+        })
+
         T.test("no probe runs before the panel has painted (opened)", function () {
             var r = Dictation.step(Dictation.initial(), { type: "configLoaded", text: "superwhisper\n" })
             T.equal(r.state.backend, "superwhisper")
@@ -214,7 +234,8 @@ QtObject {
             T.equal(r.state.toggling, true)
             T.equal(r.actions.length, 1)
             T.equal(r.actions[0].op, "startToggle")
-            T.deepEqual(r.actions[0].command, ["omarchy-dictation", "toggle"])
+            T.deepEqual(r.actions[0].command,
+                ["timeout", "-k", "2", "60", "omarchy-dictation", "toggle"])
             var tseq = r.actions[0].seq
 
             // Second click while toggling is ignored.

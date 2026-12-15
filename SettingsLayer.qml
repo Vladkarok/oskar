@@ -260,14 +260,19 @@ Item {
     // loaded libQt6Quick version once as soon as the layer loads so both
     // Emoji search and Settings colour fields are ready on a fresh session,
     // while plugin-only upgrades on Qt < 6.12.1 keep every TextInput read-only.
+    // Once parsed, the path is cleared: Quickshell's FileView then drops its
+    // buffer (an empty-path state, no loaded/loadFailed), so only the answer
+    // stays in memory.
+    property bool qtProbeDone: false
     FileView {
         id: qtQuickMaps
-        path: root.surfaces ? "/proc/self/maps" : ""
+        path: root.surfaces && !root.qtProbeDone ? "/proc/self/maps" : ""
         watchChanges: false
         printErrors: false
         onLoaded: {
-            if (root.surfaces)
-                root.surfaces.qtClipboardSafe = ConfigFile.qtQuickClipboardSafe(text())
+            if (!root.surfaces) return
+            root.surfaces.qtClipboardSafe = ConfigFile.qtQuickClipboardSafe(text())
+            root.qtProbeDone = true
         }
     }
 

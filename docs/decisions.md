@@ -227,8 +227,8 @@ lasting rules are §107.
   (close the drawer with `×` or `☺`). Clicking the real `TextInput` arms search
   on release (75 ms Exclusive prime, then OnDemand) with §119 bounded paste and
   §120 runtime `readOnly` guards, giving native caret editing, dead keys, and
-  IME alongside undo-preserving on-screen key insertion (and a non-TextInput
-  `FocusScope` fallback on Qt < 6.12.1). While armed (`OverlayState.emojiShield`),
+  IME alongside undo-preserving on-screen key insertion (on Qt < 6.12.1 no
+  `TextInput` exists, §120, and a non-TextInput `FocusScope` takes the keys). While armed (`OverlayState.emojiShield`),
   the settings layer expands its input shield across `usableOutput` minus the
   keyboard cut-out (`SettingsPlacement.shieldHole`, matching §29): hovering
   across the gap to OSK keys or beside a floating card never triggers Hyprland
@@ -376,7 +376,17 @@ lasting rules are §107.
   fail-closed runtime guard (`readOnly: !surfaces.qtClipboardSafe`, flipped true
   only after `SettingsLayer.qml` verifies `libQt6Quick.so >= 6.12.1` in
   `/proc/self/maps`) so plugin-only upgrades on older Qt never expose writable
-  `TextInput`s.
+  `TextInput`s. The emoji search goes further: its `TextInput` sits in a
+  `Loader` whose `active` is `surfaces.qtClipboardSafe`, so on older Qt (and
+  before the probe resolves) none is constructed. Omarchy incubates
+  `Panel.qml` asynchronously, and incubation can yield between C++
+  construction (already subscribed to `QClipboard::dataChanged`, `readOnly`
+  false) and the `readOnly` binding. A plain `Text` shows the query
+  meanwhile; a probe that lands while search is armed hands the query and
+  focus to the new field. `tools/qml-check.sh` enforces the gate. The colour
+  fields need no `Loader` of their own: `popoverLoader` and `editorLoader`
+  start inactive and are activated by a user action, outside any
+  asynchronous incubation, so construction and bindings finish in one call.
 - **§121 Deepen where the wiring was the bug.** Amends §105–§106: a decision
   that lived in a QML handler over several ledgers moves behind one pure
   module that returns actions (§110's shape), without a feature asking. Done
@@ -431,10 +441,27 @@ lasting rules are §107.
   `omarchy-dictation`, `omarchy-dictation-<backend>`, and `<backend>` are all
   on `PATH` (Omarchy's own `dictation.lua` contract), probed lazily after
   `panelPainted` on first load, file change, or failed toggle so startup,
-  `open_to_frame`, and steady-state re-opens pay zero processes. Click runs
-  `["omarchy-dictation", "toggle"]` through `DictationHost.qml` +
-  `Dictation.js`, keeping OSKar decoupled from any specific STT backend
-  (Superwhisper, Voxtype, Hex, or future adapters) and adding zero dependencies.
+  `open_to_frame`, and steady-state re-opens pay zero processes. Click (or
+  dwell, §128) runs `["timeout", "-k", "2", "60", "omarchy-dictation",
+  "toggle"]` through `DictationHost.qml` + `Dictation.js`. Quickshell's
+  `Process` signals only the direct PID and SIGKILLs it on destruction, and
+  `omarchy-dictation` runs the adapter as a child, so GNU `timeout` (its own
+  process-group leader) carries SIGTERM to the group on its deadline or on
+  `running = false`, bounding a hung `flock` or adapter run. The host's 65 s
+  watchdog and 4 s SIGKILL grace are backstops on `timeout` itself. OSKar
+  signals nothing else: no `kill -- -pgid` (an external `kill` and a reused
+  group id were both unverified) and no cgroup teardown, because adapters
+  such as `omarchy-dictation-hex` start the long-lived `hex` daemon (`hex
+  start`) on first use and a kill-all would take it down. The boundary is
+  disclosed: an adapter that ignores SIGTERM, or outlives a shell exit
+  where Quickshell SIGKILLs `timeout` before it forwards, stays under
+  Omarchy's dictation backend and can still finish, transcript paste
+  included. FileView ignores a same-path
+  `reload()` while a read is live, including the preload that binding `path`
+  starts, so the host marks that preload in flight and queues a
+  `fileChanged` that arrives during it. OSKar stays decoupled from any
+  specific STT backend (Superwhisper, Voxtype, Hex, or future adapters) and
+  adds no dependency beyond coreutils' `timeout`.
 - **§124 Ergonomics overhaul from 5-model blind UX review (supersedes §22's
   bottom-right page slot and Symbols-only Fn media swap).** Keeps the `15.5u`
   half-unit lattice and `↑`/`↓` alignment at `12.5u`: drops the duplicate right
