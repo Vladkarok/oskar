@@ -3,6 +3,14 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.4.1
+
+### Security & Hardening
+
+- **Emoji search `TextInput` construction gate (QTBUG-149610)**: `EmojiPage.qml` now creates its native `TextInput` inside a `Loader` gated on `qtClipboardSafe`, so no `QQuickTextInput` is instantiated on Qt < 6.12.1 or during asynchronous plugin loading before `/proc/self/maps` resolves. `SettingsLayer.qml` also clears the `/proc/self/maps` `FileView` path after parsing so its buffer is dropped from memory.
+- **Dictation lifecycle & preload race**: `omarchy-dictation toggle` now runs via fixed argv `timeout -k 2 60 omarchy-dictation toggle` (no shell, no external `kill`), and `DictationHost.qml` queues `fileChanged` notifications arriving during the initial `FileView` preload.
+- **RTL preedit & disclosures**: fixed RTL dead-key preedit cue alignment on the old-Qt fallback text, and refreshed `README.md`, `SECURITY.md`, `docs/disclosure-map.md`, and all ten screenshots for 0.4.x.
+
 ## 0.4.0
 
 ### Added
