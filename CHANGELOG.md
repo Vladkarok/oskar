@@ -3,6 +3,16 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.4.2
+
+### Fixed
+
+- **Hotplug & NumLock safety in the helper**: added a sysfs libinput group fallback so a hotplugged mouse's keyboard node arriving before udev describes it is still rejected; added `Mod2` (NumLock) probing so keypad-typed digits (such as Armenian `am(eastern)`) are never overwritten by the reserved symbol catalogue; enabled `panic = "abort"` in `daemon/Cargo.toml` with `LimitCORE=0` in `systemd/oskar.service` so any worker panic triggers a clean systemd restart without core dumps.
+- **Press, hold & dwell reliability**: plain US digit keys now repeat directly instead of opening duplicate empty hold strips; `Keyboard.qml` ignores `onEntered` while a button is held so drifting back onto a held modifier cannot strand it; clicking a toggle or command cap under Dwell now latches leave-before-rearm (`CapPress.latchToggle`) so parked clicks never double-fire.
+- **Emoji search continuity**: picking an emoji from search results now keeps the query and filtered grid in place so the tile under the pointer does not shift under a follow-up click (Escape and a fresh open still clear the query).
+- **Packaging & upgrade lifecycle**: `tools/decisions-check.sh` works without `.git` so `makepkg --check` builds cleanly from a source archive (and CI now verifies it); `tools/make-release-assets.sh` and `tools/check-release.sh` build and verify all four release assets (`tar.gz`, `.sha256`, `PKGBUILD`, `oskar.install`); `oskar upgrade` now reports when a source install kept an older helper (no `cargo` / `--prebuilt`) and exits 1; `install.sh` ends with an explicit `omarchy restart shell` reminder.
+- **Documentation & disclosures**: updated `README.md` (known limits, Omarchy Lua overlay rule, comparison table, refreshed test counts), `SECURITY.md` (private GitHub Security Advisories reporting and LLM-audit clarity), `docs/decisions.md`, `docs/orientation.md`, `docs/package-notes.md`, and `docs/disclosure-map.md`.
+
 ## 0.4.1
 
 ### Security & Hardening

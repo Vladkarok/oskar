@@ -30,7 +30,7 @@
 # this one never resolves a moving branch.
 
 pkgname=oskar
-pkgver=0.4.1
+pkgver=0.4.2
 pkgrel=1
 pkgdesc='OSKar — mouse-driven on-screen keyboard for Omarchy (Hyprland + Quickshell)'
 arch=(x86_64)
