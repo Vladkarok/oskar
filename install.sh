@@ -250,8 +250,10 @@ put() { # <source> <mode> <destination>
   fi
   remember "$3"
 }
+helper_outcome=kept
 if [[ -n "$staged" ]]; then
   put "$staged" 755 "$binary"
+  helper_outcome=installed
 fi
 # The unit and the lifecycle command come from this checkout either way:
 # they are the panel's, and the panel is what lives here.
@@ -313,12 +315,19 @@ if systemctl --user --quiet is-active graphical-session.target; then
     sleep 0.5
   done
   if [[ -n "$answered" ]]; then
-    echo "Helper installed and running."
+    echo "Helper $helper_outcome and running."
   elif [[ -z "$can_ask" ]]; then
-    echo "Helper installed and started (install socat to have it checked)."
+    echo "Helper $helper_outcome and started (install socat to have it checked)."
   else
-    echo "Helper installed, but it did not answer within 10 s; see: systemctl --user status oskar.service" >&2
+    echo "Helper $helper_outcome, but it did not answer within 10 s; see: systemctl --user status oskar.service" >&2
   fi
 else
-  echo "Helper installed. It will start with your next graphical session."
+  echo "Helper $helper_outcome. It will start with your next graphical session."
+fi
+
+# `oskar upgrade` names a file here to learn what became of the helper:
+# "installed", or "kept" when nothing could supply a newer one. Keeping it
+# is a success for this script and not one for an upgrade.
+if [[ -n "${OSKAR_HELPER_OUTCOME_FILE:-}" ]]; then
+  printf '%s\n' "$helper_outcome" > "$OSKAR_HELPER_OUTCOME_FILE"
 fi

@@ -624,11 +624,7 @@ take_prebuilt() {
   PREBUILT="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 }
 run_install_sh() {
-  if [[ -n "$PREBUILT" ]]; then
-    bash "$PAYLOAD/install.sh" --prebuilt "$PREBUILT"
-  else
-    bash "$PAYLOAD/install.sh"
-  fi
+  bash "$PAYLOAD/install.sh" ${PREBUILT:+--prebuilt "$PREBUILT"}
 }
 
 cmd_setup() {
@@ -686,7 +682,7 @@ cmd_upgrade() {
     esac
   done
   detect_mode
-  local target
+  local target report helper_outcome=installed
   target="$(registration_target)"
   # An `omarchy plugin add` clone is this install's registration itself.
   registration_is_payload_clone && target="$PAYLOAD"
@@ -703,7 +699,11 @@ incompatible halves; run: oskar setup --migrate-source"
   fi
 
   if [[ "$MODE" == "source" ]]; then
-    run_install_sh || die "install.sh did not finish; nothing was restarted"
+    # install.sh's own word: cargo on PATH says nothing about what it did.
+    report="$(mktemp)"
+    OSKAR_HELPER_OUTCOME_FILE="$report" run_install_sh ||
+      { rm -f -- "$report"; die "install.sh did not finish; nothing was restarted"; }
+    helper_outcome="$(<"$report")"; rm -f -- "$report"
   else
     systemctl --user daemon-reload
     say "unit definitions reloaded"
@@ -728,6 +728,9 @@ incompatible halves; run: oskar setup --migrate-source"
   else
     warn "could not restart the shell; run: omarchy restart shell"
   fi
+  [[ "$helper_outcome" == installed ]] || die "panel updated, helper NOT updated. \
+To update it: omarchy pkg add rust, then oskar upgrade; or, without cargo, \
+oskar upgrade --prebuilt <tarball>"
   say "upgrade complete ($MODE payload)"
 }
 
@@ -1300,8 +1303,8 @@ oskar setup (install.sh builds it)"
     -print -quit 2>/dev/null || true)"
   if [[ -n "$newest" ]]; then
     doc_ok "$what" "protocol $PROTOCOL_VERSION agrees; NOTE: $HELPER \
-predates daemon/src edits ($newest is newer) — oskar upgrade \
-rebuilds it"
+predates daemon/src edits ($newest is newer) — with cargo, oskar upgrade \
+rebuilds it; without, use oskar upgrade --prebuilt <tarball>"
   else
     doc_ok "$what" "protocol $PROTOCOL_VERSION; $HELPER is not older \
 than daemon/src"
@@ -1383,6 +1386,8 @@ Usage: oskar <command>
                             After a package/source update: reload unit
                              definitions, restart the helper, restart the
                              shell so the kept-loaded panel reloads.
+                             Exits 1 when a source install had neither
+                             cargo nor a tarball and kept the old helper.
   status                    Report payload, registration, plugin state,
                              unit state, socket and protocol. Read-only.
   doctor                    Diagnose a broken install: service, socket,

@@ -21,7 +21,7 @@ cli="$home/.local/bin/oskar"
 helper="$home/.local/libexec/oskar-daemon"
 record_file="$home/.local/state/oskar/install-record"
 reg="$home/.config/omarchy/plugins/io.github.vladkarok.oskar"
-mkdir -p "$sandbox/bin" "$sandbox/run" "$sandbox/toolbox" "$sandbox/withcargo" "$sandbox/datestub"
+mkdir -p "$sandbox/bin" "$sandbox/run" "$sandbox/tmp" "$sandbox/toolbox" "$sandbox/withcargo" "$sandbox/datestub"
 
 # systemctl: every call logged (per case, and for the whole run);
 # is-active answers $STUB_ACTIVE (1: no session). FragmentPath is, like
@@ -102,7 +102,7 @@ printf '#!/bin/sh\necho "tar must not run" >&2; exit 98\n' > "$sandbox/notar/tar
 
 tpath="$sandbox/bin:$sandbox/toolbox"
 sbx() {
-  env -i HOME="$home" XDG_RUNTIME_DIR="$sandbox/run" XDG_STATE_HOME="$home/.local/state" \
+  env -i HOME="$home" TMPDIR="$sandbox/tmp" XDG_RUNTIME_DIR="$sandbox/run" XDG_STATE_HOME="$home/.local/state" \
     XDG_CONFIG_HOME="$home/.config" PATH="$tpath" STUB_ACTIVE="${STUB_ACTIVE:-1}" \
     ${state_home_override:+XDG_STATE_HOME="$state_home_override"} \
     ${config_home_override:+XDG_CONFIG_HOME="$config_home_override"} \
@@ -558,6 +558,33 @@ check "the helper's write fails part-way (disk full): exit non-zero" "$(tpath="$
 check "  the installed helper is unchanged and still recorded" "$(sum "$helper") $(rec matches "$helper")" "$hsum 0"
 check "  the unit is unchanged and still recorded" "$(cmp -s "$root/systemd/oskar.service" "$unit" && echo same) $(rec matches "$unit")" "same 0"
 check "  no temporary file is left beside them" "$(command ls -A "$(dirname "$helper")" | wc -l)$(command ls -A "$(dirname "$unit")" | grep -vc -e '^oskar.service$' -e '\.wants$')" 10
+
+# ---- oskar upgrade never calls a kept helper an upgrade ----
+reset; run --prebuilt "$matching" >/dev/null; mkdir -p "$(dirname "$reg")"; ln -s "$root" "$reg"
+hsum="$(sum "$helper")"; : > "$sandbox/systemctl.log"; : > "$sandbox/omarchy.log"
+check "upgrade with no cargo, no tarball and our helper: exit 1" "$(STUB_ACTIVE=0 oskar upgrade)" 1
+check "  it says what was updated and what was not" "$(grep -c 'panel updated, helper NOT updated' "$sandbox/out")" 1
+check "  naming both ways to update the helper" "$(grep -c 'omarchy pkg add rust.*oskar upgrade --prebuilt <tarball>' "$sandbox/out")" 1
+check "  and never calls the upgrade complete" "$(grep -c 'upgrade complete' "$sandbox/out")" 0
+check "  the helper is the one that was there" "$(sum "$helper")" "$hsum"
+check "  the unit and the shell are restarted all the same" "$(grep -c 'helper restarted' "$sandbox/out")$(grep -c '^omarchy restart shell$' "$sandbox/omarchy.log")" 11
+check "upgrade with a tarball: exit 0, complete" "$(STUB_ACTIVE=0 oskar upgrade --prebuilt "$matching")$(grep -c 'upgrade complete' "$sandbox/out")$(grep -c 'NOT updated' "$sandbox/out")" 010
+# cargo on PATH proves nothing about what install.sh did: a build that
+# succeeds is an updated helper, a build that fails is no upgrade at all.
+mkdir -p "$sandbox/buildcargo" "$root/daemon/target/release"
+printf '#!/bin/sh\nprintf built > "%s"\n' "$root/daemon/target/release/oskar-daemon" > "$sandbox/buildcargo/cargo"; chmod +x "$sandbox/buildcargo/cargo"
+check "upgrade with a cargo that builds: exit 0, complete" "$(tpath="$sandbox/bin:$sandbox/buildcargo:$sandbox/toolbox" STUB_ACTIVE=0 oskar upgrade)$(grep -c 'upgrade complete' "$sandbox/out")" 01
+check "  the built helper is installed" "$(cat "$helper")" built
+rm -rf "$root/daemon/target"
+check "upgrade with a cargo that fails: exit 1, nothing restarted" "$(tpath="$sandbox/bin:$sandbox/withcargo:$sandbox/toolbox" STUB_ACTIVE=0 oskar upgrade)$(grep -c 'nothing was restarted' "$sandbox/out")" 11
+check "no temporary file is left by any of them" "$(command ls -A "$sandbox/tmp" | wc -l)" 0
+# doctor's advice for a stale helper holds without cargo too.
+printf '#!/bin/sh\necho "hello %s"\n' "$(sed -n 's/^PROTOCOL_VERSION="\(.*\)"$/\1/p' "$root/bin/oskar")" > "$sandbox/bin/socat"; chmod +x "$sandbox/bin/socat"
+mkdir -p "$root/daemon/src"; touch -d '+1 hour' "$root/daemon/src/newer.rs"
+python3 -I -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$sandbox/run/d.sock"
+sbx OSKAR_DOCTOR_SOCKET="$sandbox/run/d.sock" bash "$root/bin/oskar" doctor >"$sandbox/out" 2>&1
+check "doctor on a helper older than its source names the way without cargo" "$(grep 'predates daemon/src' "$sandbox/out" | grep -c 'cargo.*oskar upgrade --prebuilt <tarball>')" 1
+rm -rf "$root/daemon/src" "$sandbox/bin/socat"
 
 # ---- the shell's XDG directories may differ from the session's ----
 reset; state_home_override="$home/.xdg/state" run --prebuilt "$matching" >/dev/null; : > "$sandbox/systemctl.log"
