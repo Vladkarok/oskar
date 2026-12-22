@@ -318,11 +318,13 @@ One product, four languages, each with a job:
    click on a key dismisses the menu; opening OSKar *after* the menu
    places OSKar on top so typing lands directly in the menu's search
    field. If you want OSKar above them in either order, add an optional
-   Hyprland layer rule:
-   `layerrule = order -1, match:namespace ^(omarchy|walker|elephant).*`
-   (verified on Hyprland 0.57.2 / Omarchy 4.0: menus and network popups
-   survive clicks on OSKar and OSKar's Settings stay above the keyboard
-   across reloads).
+   Omarchy Lua layer rule in your Hyprland config:
+   `hl.layer_rule({ match = { namespace = "^io[.]github[.]vladkarok[.]oskar.*$" }, order = -1 })`
+   (tested via `hyprctl eval` on Hyprland 0.57.2 / Omarchy 4.0: the
+   menu and network popup survive clicks on OSKar and OSKar's Settings
+   stay above the keyboard; note that `order = -1` also places OSKar
+   above other default-order `Overlay` surfaces such as polkit or
+   shutdown prompts).
 8. **Lock screen (`hyprlock`).** OSKar intentionally does not set
    `above_lock`, so it is not available on the lock screen.
 9. **Overlapping finger presses under Touch.** The touch profile tracks

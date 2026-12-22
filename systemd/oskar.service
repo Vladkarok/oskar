@@ -56,6 +56,8 @@ MemoryMax=64M
 # seat event reader, the hotplug watch, four clients, four seat-verb workers
 # and the exit watchdog — 14. 20 leaves six spare.
 TasksMax=20
+# panic=abort raises SIGABRT; never write helper memory to a core dump.
+LimitCORE=0
 
 [Install]
 WantedBy=graphical-session.target

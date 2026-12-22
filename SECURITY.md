@@ -3,10 +3,9 @@
 ## Report
 
 Report security issues privately via GitHub Security Advisories
-(`https://github.com/Vladkarok/oskar/security/advisories/new`) or by
-emailing the maintainer (`karpenkovladyslav227@gmail.com`) rather than
-opening a public issue. There is no bug bounty — there is gratitude and
-fast fixes.
+(`https://github.com/Vladkarok/oskar/security/advisories/new`) rather
+than opening a public issue. There is no bug bounty — there is gratitude
+and fast fixes.
 
 ## Posture (audited 2026-09-18, on the pre-release tree)
 
