@@ -330,4 +330,8 @@ fi
 # is a success for this script and not one for an upgrade.
 if [[ -n "${OSKAR_HELPER_OUTCOME_FILE:-}" ]]; then
   printf '%s\n' "$helper_outcome" > "$OSKAR_HELPER_OUTCOME_FILE"
+else
+  # The shell keeps the panel it loaded until it restarts. Said, never done:
+  # when to restart it is the user's choice. `oskar upgrade` does it itself.
+  echo "Restart the shell to load the new panel: omarchy restart shell"
 fi

@@ -181,10 +181,14 @@ check "  the record lists the three paths" "$(wc -l < "$record_file")" 3
 check "  each matches it" "$(rec matches "$unit")$(rec matches "$helper")$(rec matches "$cli")" 000
 check "  the unit was reloaded and enabled" "$(calls 'daemon-reload|enable oskar.service')" 2
 check "  and systemd was asked which unit it resolves (before writing, and after)" "$(calls 'show -p FragmentPath --value oskar.service')" 2
+restart_line="Restart the shell to load the new panel: omarchy restart shell"
+check "  its last line says how to load the new panel" "$(tail -n 1 "$sandbox/out")" "$restart_line"
+check "  and it never restarts the shell itself" "$(wc -l < "$sandbox/omarchy.log")" 0
 check "rerun over our own unmodified files succeeds, no --force" "$(run --prebuilt "$matching")" 0
 check "  and moved nothing aside" "$(( $(asides "$unit") + $(asides "$helper") + $(asides "$cli") ))" 0
 check "no cargo, no tarball, our helper: kept, exit 0" "$(run)" 0
 check "  and it said so" "$(grep -c 'keeping the installed helper' "$sandbox/out")" 1
+check "  the panel is new all the same: the last line says how to load it" "$(tail -n 1 "$sandbox/out")" "$restart_line"
 check "a tarball beside install.sh is picked up" "$( command cp "$matching" "$root/" && r=$(run); rm -f "$root/$(basename "$matching")"; echo "$r")" 0
 check "  via the prebuilt path" "$(grep -c 'Installing the prebuilt helper' "$sandbox/out")" 1
 reset
@@ -200,6 +204,7 @@ check "no sha256sum on PATH with --prebuilt: refused before tar runs, exit 1" "$
 check "  tar never ran and nothing written" "$(grep -c 'tar must not run' "$sandbox/out")$(written)" 0untouched
 reset; check "no cargo, no tarball, no helper: exit 1 with the hint" "$(run)" 1
 check "  the hint names both ways" "$(grep -c 'omarchy pkg add rust\|--prebuilt' "$sandbox/out")" 2
+check "  and nothing says to restart the shell" "$(grep -c 'Restart the shell' "$sandbox/out")" 0
 check "  nothing written" "$(written)" untouched
 reset; echo x > "$sandbox/x"; tar -czf "$sandbox/empty.tar.gz" -C "$sandbox" x
 check "a tarball without a matching pinned digest: exit 1" "$(run --prebuilt "$sandbox/empty.tar.gz")" 1
@@ -567,6 +572,7 @@ check "  it says what was updated and what was not" "$(grep -c 'panel updated, h
 check "  naming both ways to update the helper" "$(grep -c 'omarchy pkg add rust.*oskar upgrade --prebuilt <tarball>' "$sandbox/out")" 1
 check "  and never calls the upgrade complete" "$(grep -c 'upgrade complete' "$sandbox/out")" 0
 check "  the helper is the one that was there" "$(sum "$helper")" "$hsum"
+check "  it does not ask for the shell restart it does itself" "$(grep -c 'Restart the shell' "$sandbox/out")" 0
 check "  the unit and the shell are restarted all the same" "$(grep -c 'helper restarted' "$sandbox/out")$(grep -c '^omarchy restart shell$' "$sandbox/omarchy.log")" 11
 check "upgrade with a tarball: exit 0, complete" "$(STUB_ACTIVE=0 oskar upgrade --prebuilt "$matching")$(grep -c 'upgrade complete' "$sandbox/out")$(grep -c 'NOT updated' "$sandbox/out")" 010
 # cargo on PATH proves nothing about what install.sh did: a build that
