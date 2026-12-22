@@ -11,7 +11,7 @@ Quickshell), modelled on the Windows touch keyboard: open it, click keys,
 and **what is drawn on the caps is what gets typed** — including non-Latin
 layouts, including XWayland, Proton and Electron windows.
 
-The part nobody on Linux does today is the layout coupling. The system
+The core design choice is two-way layout coupling on Hyprland. The system
 layout is the single source of truth in both directions: switch with the
 physical shortcut and the caps follow; switch from the panel and the
 physical keyboard follows. Any number of layouts works; a two-layout seat

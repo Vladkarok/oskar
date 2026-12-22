@@ -182,7 +182,7 @@ Rectangle {
     readonly property TextInput searchInput: searchInputLoader.item as TextInput
 
     // Keep searchInput in lockstep when query is changed externally (e.g.
-    // cleared on close, Escape, or after a pick).
+    // cleared on close or Escape; a pick keeps the query and results intact).
     onQueryChanged: {
         if (searchInput && searchInput.text !== emojiRoot.query) {
             searchInput.text = emojiRoot.query

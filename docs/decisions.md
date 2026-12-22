@@ -81,8 +81,11 @@ lasting rules are §107.
   checked this was retired on 2026-09-20. Nothing in the code depends on it.
 - **§15 Startup evidence from udev.** A keyboard counts only with a physical
   bus and path, `ID_INPUT_KEYBOARD=1`, typing positions, and a libinput
-  group shared with no pointer device (this rejects gaming mice). Missing
-  metadata rejects; it never guesses.
+  group shared with no pointer device (this rejects gaming mice). On hotplug,
+  if an event node arrives before udev writes its properties, the helper
+  derives the same libinput group key from sysfs and rejects any keyboard
+  sharing a group with an undescribed peer node. Missing metadata rejects; it
+  never guesses.
 - **§16 Only Shift locks.** A locked Super turns letters into shortcuts.
   Ctrl, Alt and Super are one-shot latches, Caps is a letters-only toggle
   that sends no Caps key, and Fn is a display toggle.
@@ -153,11 +156,12 @@ lasting rules are §107.
 - **§33 The reserved block lives on levels 5–8 of ordinary positions.**
   Chromium drops unknown keycodes (only AB11 and AE13 of the free ones
   survive) and Wine substitutes them. Levels 1–4 stay identical, checked per
-  keycode, group and modifier. Positions that answer to Lock, Ctrl, Alt or
-  Super are not used. Probe the modifier, never a key (`grp:caps_toggle`
-  moved the group). The built map must prove LevelFive reaches the block.
-  Cost: hosted positions consume LevelThree and LevelFive; some layouts host
-  fewer slots (`de(neo)` two).
+  keycode, group and modifier. Positions that answer to Lock, NumLock (Mod2),
+  Ctrl, Alt or Super are not used. Probe the modifier, never a key
+  (`grp:caps_toggle` moved the group). The built map must prove LevelFive
+  reaches the block. Cost: hosted positions consume LevelThree and
+  LevelFive; some layouts host fewer slots (`de(neo)` two, Armenian layouts
+  eight).
 - **§34 What the panel reads is what the button moves.** One filter picks
   both (`LayoutDevices.select` returns the reading and the switch set from
   the same safe set). A diverged seat follows the keyboard that moved by
@@ -170,9 +174,11 @@ lasting rules are §107.
   group: Telegram typed the old layout until a modifier was pressed. The
   panel still sends the configured RMLVO. Check: over six focus changes a
   traced client sees one distinct keymap.
-- **§36 Static QML check.** No test loads Keyboard.qml or Panel.qml, so
-  `tools/qml-check.sh` fails on chosen qmllint messages, one at a time, each
-  added once the tree has none; whole categories are too noisy to gate on.
+- **§36 Static QML check.** Nothing on the host loads `Panel.qml` (and
+  `tests/quick/keyboard-press.qml` loads `Keyboard.qml` only against stubs),
+  so `tools/qml-check.sh` fails on chosen qmllint messages, one at a time,
+  each added once the tree has none; whole categories are too noisy to gate
+  on.
 - **§37 Vendored emoji data.** The catalogue is generated offline from
   emoji-test 16.0 and CLDR 46 in `third_party/emoji/` (Unicode License V3),
   not read from the system. Search lowercases both sides. Upgrading is a
@@ -239,8 +245,10 @@ lasting rules are §107.
   `☺`). `EmojiPage.disarmIfFocusLost` acts as a backstop for
   real compositor focus transfers (hotkey layers, other monitors). Escape while
   armed (outside an active IME preedit) disarms, clears, and returns input to
-  the app; every disarm or close clears `emojiSearchArmed` and parks Qt focus,
-  and a pick disarms before it delivers.
+  the app; every disarm or close clears `emojiSearchArmed` and parks Qt focus.
+  A pick disarms search before delivering while keeping the query and filtered
+  results visible so the tile under the pointer does not shift under a
+  follow-up click; Escape and a fresh open clear the query.
 - **§53 Settle guard.** For 10 s after a new helper connection, an
   uncommanded group flip is held until it stays for 1 s; the user's click is
   never held (`SettleGuard.js`; amended by §115).
@@ -546,7 +554,11 @@ lasting rules are §107.
   `HoldMenu` with `HoldColumn.withBaseEntry` as entry 0 so picking a variant
   never double-types), and exposes `chromeDelayFor(delay) = round(delay * 1.5)`.
   `CapPress.js` adds a leave-before-rearm `latchedDelegate` for command caps
-  and modifiers, explicit Shift lock (`ModifierReducer` `"lock"` event) when
+  and modifiers (latched on both dwell fire and physical press/release via
+  `latchToggle`, so a parked click never double-fires when dwell is on;
+  `Keyboard.qml` also ignores `onEntered` while a button is held so drifting
+  back onto a modifier cap cannot re-arm dwell or strand a held key), explicit
+  Shift lock (`ModifierReducer` `"lock"` event) when
   dwelling an already-latched Shift after leave, local dwell in emoji search
   (characters + `BackSpace` + `Escape`), `MENU_APPROACH_GRACE_MS = 350` ms
   diagonal approach grace when moving to a dwell-opened strip, and a

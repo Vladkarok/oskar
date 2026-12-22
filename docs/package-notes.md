@@ -34,9 +34,12 @@ restart a healthy helper in a live session; the end state is the same). A source
   named `oskar.service` that the record does not prove is not a source
   install: setup stops, says so, and leaves it for the user to rename or
   remove; no flag moves it.
-- **`oskar upgrade`** — after a package update: daemon-reload,
+- **`oskar upgrade`** — after a package or source update: daemon-reload,
   restart the helper in a live session, restart the shell so the
   keep-loaded panel reloads its QML. Reports each phase; safe to rerun.
+  On a source install without `cargo` or `--prebuilt <tarball>`, the old
+  helper is kept, the unit and shell still restart for the updated panel,
+  and `oskar upgrade` reports that the helper was not updated and exits 1.
 - **`oskar status`** — payload, registration target, plugin
   enabled state, unit enabled/active, socket presence, protocol
   compatibility. Read-only.

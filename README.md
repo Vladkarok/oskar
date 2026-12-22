@@ -36,10 +36,13 @@ button hands over the second command. `install.sh` builds the helper,
 installs it with its user unit and the `oskar` command, and starts it.
 
 To update: `omarchy plugin update io.github.vladkarok.oskar`, then rerun
-`install.sh`, or `oskar upgrade`, which reruns it and then also restarts the
-helper and the Omarchy shell (a panel newer than its
-helper says it needs updating, and its Copy button hands over the command
-that reinstalls it). To remove everything but your settings:
+`install.sh` and `omarchy restart shell` — or run `oskar upgrade`, which
+reruns `install.sh` and restarts the helper and the Omarchy shell itself
+(if a source install has neither `cargo` nor a `--prebuilt` tarball,
+`oskar upgrade` still restarts the shell for the new panel, reports that
+the helper was not updated, and exits 1). A panel newer than its helper
+says it needs updating, and its Copy button hands over the command that
+reinstalls it. To remove everything but your settings:
 
 ```sh
 bash ~/.config/omarchy/plugins/io.github.vladkarok.oskar/uninstall.sh
@@ -156,11 +159,11 @@ One setting, three values (**Mouse** by default; **Auto** or **Touch**
 opt in):
 
 - **Mouse** (the design centre): hover tooltips everywhere,
-  **Dwell v2** (full click-free operation — rest on any key, hold-strip
-  variant, modifier latch, chrome chip at 1.5× delay, language entry,
-  emoji tile or settings control, with anti-lockout guards on the dwell
-  toggle and its reset chip), hold-a-key horizontal menus, press-typing
-  with the compositor's own key repeat.
+  **Dwell v2** (click-free typing and controls once the panel is open —
+  rest on any key, hold-strip variant, modifier latch, chrome chip at
+  1.5× delay, language entry, emoji tile or settings control, with
+  anti-lockout guards on the dwell toggle and its reset chip), hold-a-key
+  horizontal menus, press-typing with the compositor's own key repeat.
 - **Touch** re-answers what a finger cannot do: a touch cannot hover,
   so dwell never arms and tooltips show on touch-and-hold
   (gear/close/paste) or stay hidden where a label already states the
@@ -197,12 +200,12 @@ One product, four languages, each with a job:
   the panel makes: what each keycap types, which modifiers a
   hold-column pick needs, how dead keys compose, how the emoji search
   ranks, how dwell and touch behave, whether the panel follows a
-  layout-group change. Pure, stateless, and covered by 786 offscreen
-  test cases plus 13 Qt Quick Tests and 325 install-check tests — the
+  layout-group change. Pure, stateless, and covered by 798 offscreen
+  test cases plus 34 Qt Quick Tests and 342 install-check tests — the
   repo's main regression net.
 - **Rust** (the `oskar-daemon` helper) — everything at the seat: it
   compiles and mirrors the XKB keymap, owns the virtual keyboard, and
-  speaks the versioned socket protocol. 137 unit tests.
+  speaks the versioned socket protocol. 139 unit tests.
 - **Python and one C file** (`tools/integration/`) — not part of the
   product: the lab harness that drives a real panel with real pointer
   events inside a throwaway VM, and a tiny Wayland client that spies on
@@ -308,6 +311,28 @@ One product, four languages, each with a job:
    every window it focuses, so a lock you switched off would come back
    on (decisions §118). The cause is Hyprland's seat-keyboard handling;
    this stays a known limitation.
+7. **Omarchy menus and popups share the `Overlay` layer.** Omarchy's
+   launcher menu and network popup map a full-screen dismiss scrim on
+   the same `Overlay` layer as OSKar. When OSKar was already open
+   *before* the menu or popup opens, the scrim sits above OSKar and a
+   click on a key dismisses the menu; opening OSKar *after* the menu
+   places OSKar on top so typing lands directly in the menu's search
+   field. If you want OSKar above them in either order, add an optional
+   Hyprland layer rule:
+   `layerrule = order -1, match:namespace ^(omarchy|walker|elephant).*`
+   (verified on Hyprland 0.57.2 / Omarchy 4.0: menus and network popups
+   survive clicks on OSKar and OSKar's Settings stay above the keyboard
+   across reloads).
+8. **Lock screen (`hyprlock`).** OSKar intentionally does not set
+   `above_lock`, so it is not available on the lock screen.
+9. **Overlapping finger presses under Touch.** The touch profile tracks
+   one active press at a time; touching a second key before releasing
+   the first can cancel or drop the earlier letter.
+10. **Removing a plugin-manager install.** Run
+    `bash ~/.config/omarchy/plugins/io.github.vladkarok.oskar/uninstall.sh`
+    *before* `omarchy plugin remove io.github.vladkarok.oskar`: removing
+    the plugin first deletes `uninstall.sh` while leaving the helper
+    unit and binary behind.
 
 ## Troubleshooting
 
@@ -337,10 +362,11 @@ typing nothing.
 
 ### From a release, with pacman
 
-Each release carries a `PKGBUILD`: download it with the release tarball,
-run `makepkg -si`, then `oskar setup` and `omarchy restart shell`. The
-package installs files only; `oskar setup` activates them. An AUR package
-follows when AUR account registration reopens.
+Each release carries a `PKGBUILD` and `oskar.install`: download both
+with the release tarball, run `makepkg -si`, then `oskar setup` and
+`omarchy restart shell`. The package installs files only; `oskar setup`
+activates them. An AUR package follows when AUR account registration
+reopens.
 
 To remove the package, run `/usr/bin/oskar teardown` first, and only
 while the package is the active install (not a plugin-manager clone or a
@@ -525,9 +551,10 @@ back. This list is the contract: a change that is not here is a bug.
   needed of `AD11`, `AD12`, `AC10`, `AC11`, `AB08`–`AB10`, `TLDE`, `BKSL`
   and `LSGT`, and of `AB11` and `AE13` where your keymap leaves them
   free. A position is used only when your layouts put nothing above
-  level four on it and it does not change with Lock, Control, Alt or
-  Super; if any of your keys already reaches level five, only the free
-  positions are used. Without the shared keymap, applications switch layout on
+  level four on it and it does not change with Lock, NumLock, Control,
+  Alt or Super; if any of your keys already reaches level five, only
+  the free positions are used. Without the shared keymap, applications
+  switch layout on
   every focus change (decisions §35). Your own `kb_file`, if you set one,
   is recorded verbatim, even when the file it names is missing. Your value
   (or none) is put back when the helper stops — `systemctl stop`, `oskar
@@ -610,18 +637,19 @@ brought that to 0.4ms average and does reach XWayland.
 
 ## How this compares
 
-Surveyed September 2026. No other on-screen keyboard follows the system
-layout; most ship their own layout lists that only their own key switches.
+Surveyed September 2026. Most Wayland on-screen keyboards ship their own
+layout lists switched only by their own key, or rely on a
+compositor-coupled input method.
 
 | | This keyboard | GNOME OSK | plasma-keyboard (6.6) | squeekboard / Stevia | wvkbd | onboard |
 |---|---|---|---|---|---|---|
 | Mouse-driven desktop use | yes — the design centre (a touch profile ships; see [Input profile](#input-profile-mouse-and-touch)) | touch activation only | touch-first (mouse use still a known gap) | touch-first | touch-first | yes (its niche) |
-| Caps follow the system layout | both directions — switch with the physical shortcut and the caps follow; switch from the panel and the physical keyboard follows | partial, one-way, ibus-coupled | Qt Virtual Keyboard's own layout lists | its own layout files | static keycap sets | own definitions |
+| Caps follow the system layout | both directions — switch with the physical shortcut and the caps follow; switch from the panel and the physical keyboard follows | yes, inside GNOME (mutter/ibus) | Qt Virtual Keyboard's own layout lists | its own layout files | static keycap sets | reads X11 keymap, own layout geometry |
 | What is drawn is what is typed | yes, including non-Latin and per-group variants, proven byte-exact | within GNOME's input stack | within Qt's stack | within Phosh | — | X11 only |
 | XWayland / wine-Proton | proven (paced paste chord) | — | — | — | types, no layout coupling | X11 only |
 | Chromium/Electron emoji | proven (byte-exact clipboard transaction — the one channel every pick uses) | — | — | — | — | — |
 | Host | Omarchy (Hyprland + Quickshell), Wayland | GNOME (mutter/ibus) | Plasma 6.6+, input-method-v1 | Phosh | wlroots mobile shells | X11 |
-| State (2026) | active | active | new (Feb 2026) | squeekboard replaced by Stevia in postmarketOS | active | abandoned |
+| State (2026) | active | active | new (Feb 2026) | squeekboard replaced by Stevia in postmarketOS | active | unmaintained upstream (distro forks) |
 
 Notes from the survey:
 

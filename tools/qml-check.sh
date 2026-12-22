@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Static check for the QML the suites cannot see.
 #
-# Every offscreen suite here drives the pure JavaScript modules. Nothing loads
-# `Keyboard.qml` or `Panel.qml`, so a handler outliving the property it
+# Every offscreen pure suite drives the JavaScript modules, and the Quick
+# suites load components only against stubs; nothing on the host loads
+# `Panel.qml` in real composition, so a handler outliving the property it
 # watches (QML refuses a handler for a property that does not exist,
 # and the panel would not load at all) can ship with every offscreen
 # check green.

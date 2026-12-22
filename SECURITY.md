@@ -2,13 +2,17 @@
 
 ## Report
 
-Open a GitHub issue marked `[security]`, or contact the maintainer
-directly. There is no bug bounty — there is gratitude and fast fixes.
+Report security issues privately via GitHub Security Advisories
+(`https://github.com/Vladkarok/oskar/security/advisories/new`) or by
+emailing the maintainer (`karpenkovladyslav227@gmail.com`) rather than
+opening a public issue. There is no bug bounty — there is gratitude and
+fast fixes.
 
 ## Posture (audited 2026-09-18, on the pre-release tree)
 
-Two independent adversarial audits (different labs, both with tree
-access) converged: **needs-hardening, core sound**. The full findings
+Two independent adversarial LLM reviews (models from different labs,
+both with full tree access — not an external human security firm)
+converged: **needs-hardening, core sound**. The full findings
 and their fixes live in the commits of 2026-09-18; the shape:
 
 **What held up under audit** — no XKB injection (configure payloads
