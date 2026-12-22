@@ -19,3 +19,6 @@ xkbcommon = "0.9.0"
 opt-level = "s"
 lto = true
 strip = true
+# A panic in any thread ends the process, so the unit's Restart=always brings
+# back a working helper; unwinding would leave one alive behind a poisoned lock.
+panic = "abort"

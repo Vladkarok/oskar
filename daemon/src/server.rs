@@ -338,8 +338,8 @@ pub(crate) fn wait_serving_holds(
         match answer {
             Ok(line) => return line,
             Err(RecvTimeoutError::Timeout) => expire(),
-            // The worker died without answering (a panic): a reply is
-            // still owed, and it is a refusal.
+            // The worker went away without answering: a reply is still
+            // owed, and it is a refusal.
             Err(RecvTimeoutError::Disconnected) => return SeatError::Unreachable.reply(),
         }
     }

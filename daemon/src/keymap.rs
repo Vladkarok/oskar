@@ -168,10 +168,9 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
 
 /// A field xkbcommon's CString conversion would panic on. An interior NUL
 /// never arrives from a real panel, but the socket is same-user input and
-/// the panic fires under the shared lock: the mutex poisons, every later
-/// `lock().unwrap()` panics, and the helper stays alive while doing
-/// nothing — systemd sees no crash and never restarts it. Refused exactly
-/// like a failing compile.
+/// a release helper aborts on any panic: one malformed line would take the
+/// keyboard down for every connection, and a few in a row would exhaust the
+/// unit's start limit. Refused exactly like a failing compile.
 fn xkb_field_clean(text: &str) -> bool {
     !text.contains('\0')
 }
@@ -2077,10 +2076,9 @@ mod tests {
 
     #[test]
     fn nul_in_rmlvo_fields_is_refused_not_fatal() {
-        // xkbcommon's CString conversion panics on an interior NUL, and the
-        // compile runs under the shared lock — one poisoned mutex and the
-        // helper is alive-but-dead until a restart systemd never orders.
-        // Refused like any compile failure, from every field.
+        // xkbcommon's CString conversion panics on an interior NUL, and a
+        // panic aborts the release helper. Refused like any compile failure,
+        // from every field.
         let config = XkbConfig {
             layouts: "us\x00ua".into(),
             ..XkbConfig::default()
