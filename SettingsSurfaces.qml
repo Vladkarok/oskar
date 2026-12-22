@@ -103,6 +103,7 @@ QtObject {
     function disarmEmojiSearch(clearQuery) {
         step(OverlayState.disarmEmojiSearch(overlay, clearQuery === true))
     }
+    function emojiPickSettled() { step(OverlayState.emojiPickSettled(overlay)) }
     function escapeEmoji() { step(OverlayState.escapeEmoji(overlay)) }
     function dismissOutside() { step(OverlayState.dismissOutside(overlay)) }
     function backdropClick() { step(OverlayState.backdropClick(overlay)) }

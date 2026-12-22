@@ -296,3 +296,9 @@ function focusPrimeFired(state) {
     next.focusPrimed = true
     return { state: next, actions: [] }
 }
+
+/// A pick settled: the search gives the keyboard back, and the query stands,
+/// so the tile under a parked pointer never becomes another emoji.
+function emojiPickSettled(state) {
+    return disarmEmojiSearch(state, false)
+}

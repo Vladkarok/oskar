@@ -325,6 +325,33 @@ QtObject {
             T.equal(suite.events.indexOf("langMenu:close") >= 0, true)
         })
 
+        T.test("a settled emoji pick releases the search and keeps the query; Escape clears it", function () {
+            suite.reset({})
+            u.toggleEmoji()
+            u.armEmojiSearch()
+            u.focusPrimeFired()
+
+            suite.events = []
+            u.emojiPickSettled()
+            T.equal(u.emojiOpen, true)
+            T.equal(u.emojiSearchArmed, false)
+            T.equal(u.focusMode, "none")
+            T.deepEqual(suite.events, ["park:popover", "prime:stop"])
+
+            // The panel disarms before it delivers, so a pick usually
+            // settles on an already released search: nothing left to do.
+            suite.events = []
+            u.emojiPickSettled()
+            T.equal(u.emojiOpen, true)
+            T.deepEqual(suite.events, [])
+
+            u.armEmojiSearch()
+            suite.events = []
+            u.escapeEmoji()
+            T.equal(u.emojiOpen, true)
+            T.equal(suite.events.indexOf("emoji:clear") >= 0, true)
+        })
+
         T.test("custom colour editor snapshots oldColor before notifying open and cycles through empty when switching fields", function () {
             suite.reset({})
             f.keyBackground = "#112233"

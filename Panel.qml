@@ -261,7 +261,7 @@ Item {
     onEmojiSearchActiveChanged: if (emojiSearchActive) emojiArmSeq += 1
 
     function emojiPickSettled() {
-        settingsSurfaces.disarmEmojiSearch(true)
+        settingsSurfaces.emojiPickSettled()
     }
 
     function applyEmojiSearchInput(action, text) {
