@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every `decisions §N` citation in the tracked tree must name an entry that
+# Every `decisions §N` citation in the tree must name an entry that
 # docs/decisions.md still has. Entries are never renumbered, so a citation
 # that stops resolving means an entry was deleted while something still
 # leans on it.
@@ -19,7 +19,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 
 python3 -I - "${1:-}" <<'PY'
-import re, subprocess, sys
+import os, re, subprocess, sys
 
 def expand(a, b):
     a, b = int(a), int(b) if b else int(a)
@@ -31,8 +31,33 @@ for line in open("docs/decisions.md", encoding="utf-8"):
     if m:
         entries.update(expand(m.group(1), m.group(2)))
 
-files = subprocess.run(["git", "ls-files", "-z"], capture_output=True,
-                       check=True).stdout.decode().split("\0")
+SKIPPED = {".git", ".scratch", "target", "dist", "__pycache__"}
+
+def tree_files():
+    # git's list only when this tree is its own checkout. A release tarball
+    # has no repository, may sit inside somebody else's (makepkg in an AUR
+    # clone), and builds where git is not installed: walk it instead.
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                             capture_output=True)
+    except FileNotFoundError:
+        top = None
+    if top and top.returncode == 0 and \
+            os.path.realpath(top.stdout.rstrip(b"\n")) == os.path.realpath(b"."):
+        listed = subprocess.run(["git", "ls-files", "-z"], capture_output=True,
+                                check=True).stdout.decode()
+        return [path for path in listed.split("\0") if path]
+    found = []
+    for folder, dirs, names in os.walk("."):
+        dirs[:] = [d for d in dirs if d not in SKIPPED]
+        found += [os.path.relpath(os.path.join(folder, name))
+                  for name in names if name not in SKIPPED]
+    return sorted(found)
+
+# decisions.md itself is always there, so it does not count as a file found.
+files = [path for path in tree_files() if path != "docs/decisions.md"]
+if not files:
+    sys.exit("decisions check failed — no files to check; is this a tree at all?")
 
 num = r"§§?(\d+)(?:[–-]§?(\d+))?"
 explicit = re.compile(
@@ -59,8 +84,6 @@ for lineno, line in enumerate(body.splitlines(), 1):
             dangling.append(f"docs/decisions.md:{lineno}: §{n} has no entry")
 
 for path in files:
-    if not path or path == "docs/decisions.md":
-        continue
     try:
         text = open(path, encoding="utf-8").read()
     except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):

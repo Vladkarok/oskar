@@ -45,12 +45,18 @@ for candidate in /usr/lib/qt6/bin/qmltestrunner "$(command -v qmltestrunner || t
   break
 done
 if [[ -n "$qmltestrunner" ]]; then
-  # The header glyph chips on a real MouseArea: one activation per
-  # gesture, the hit growth, the tooltip's hover gate and hold arm. The
-  # stubs stand in for the shell's PanelToolTip, which needs Quickshell.
-  echo "== header chrome chip (Qt Quick Test)"
-  "$qmltestrunner" -import "$root/tests/quick/stubs" \
-    -input "$root/tests/quick/chrome-chip.qml" || status=1
+  # Real components under synthetic pointer events. The shared stubs stand
+  # in for the shell's own types, which need Quickshell; a suite that needs
+  # more keeps them beside it in <suite>-stubs, which win over the shared
+  # ones (the import path given last is searched first).
+  for suite in "$root"/tests/quick/*.qml; do
+    echo "== $(basename "$suite") (Qt Quick Test)"
+    imports=(-import "$root/tests/quick/stubs")
+    if [[ -d "${suite%.qml}-stubs" ]]; then
+      imports+=(-import "${suite%.qml}-stubs")
+    fi
+    "$qmltestrunner" "${imports[@]}" -input "$suite" || status=1
+  done
 else
   echo "qmltestrunner not found; skipping the Qt Quick tests (install qt6-declarative)" >&2
   status=1
