@@ -13,16 +13,19 @@
 # unverified by design.
 #
 # PUBLISHING IS OWNER-GATED. To release a version:
-#   1. bump pkgver AND manifest.json's version together, create tag
-#      v$pkgver at the release commit, push both,
-#   2. create the GitHub release for the tag; its notes publish the
-#      tag tarball's real sha256 (the AUR copies it later):
+#   1. bump pkgver AND manifest.json's version together, regenerate
+#      .SRCINFO (makepkg --printsrcinfo), revisit README's Status paragraph
+#      (it names the current release), commit,
+#   2. tools/make-release-assets.sh HEAD, a dry run: pin the helper
+#      tarball's sha256 in prebuilt.sha256, commit, tag that commit
+#      v$pkgver, push both,
+#   3. tools/make-release-assets.sh for the pushed tag: dist/ gets the helper
+#      tarball, its .sha256, PKGBUILD with the tag tarball's real sum, and
+#      oskar.install (it travels with the PKGBUILD or makepkg fails),
+#   4. create the GitHub release with all four; its notes publish the helper
+#      tarball's sha256 and the tag tarball's (the AUR copies it later):
 #        curl -sL "$url/archive/refs/tags/v$pkgver.tar.gz" | sha256sum
-#      (oskar.install travels with the PKGBUILD or makepkg fails),
-#   3. run makepkg --printsrcinfo > .SRCINFO, commit that,
-#   4. revisit README's Status paragraph — it names the current release,
-#   5. tools/make-release-assets.sh, then upload dist/*.tar.gz and its
-#      .sha256 to the release (the no-toolchain install channel).
+#   5. tools/check-release.sh confirms all of it.
 # A -git VCS package may follow later as a separate optional PKGBUILD;
 # this one never resolves a moving branch.
 

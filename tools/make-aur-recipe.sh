@@ -3,7 +3,8 @@
 # sha256sums=('SKIP') replaced by the REAL tarball checksum. Release-note
 # checksums are documentation makepkg never enforces; the AUR copy must
 # verify for real, and this builds it
-# mechanically instead of by hand. Run AFTER the tag is pushed:
+# mechanically instead of by hand. tools/make-release-assets.sh runs it for
+# the release's PKGBUILD asset. Run AFTER the tag is pushed:
 #   tools/make-aur-recipe.sh            # to stdout
 #   tools/make-aur-recipe.sh out/PKGBUILD
 set -euo pipefail
@@ -14,7 +15,10 @@ url=https://github.com/Vladkarok/oskar
 
 archive=$(mktemp)
 trap 'rm -f "$archive"' EXIT
-curl -sfL --max-time 30 "$url/archive/refs/tags/v$pkgver.tar.gz" -o "$archive"
+if ! curl -sfL --max-time 30 "$url/archive/refs/tags/v$pkgver.tar.gz" -o "$archive"; then
+  echo "FAIL: could not download the v$pkgver tag tarball; is the tag pushed?" >&2
+  exit 1
+fi
 sum=$(sha256sum "$archive" | cut -d' ' -f1)
 
 out=$(mktemp)
