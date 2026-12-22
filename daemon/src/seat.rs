@@ -8,11 +8,32 @@ use std::time::{Duration, Instant};
 /// composite share/restore bounds built on top of this).
 pub(crate) const IO_BOUND: Duration = Duration::from_secs(2);
 
+/// The `LIBINPUT_DEVICE_GROUP` udev gives an event node, derived from sysfs
+/// alone: bus, vendor and product in bare hex, then `phys` without its
+/// `/inputN` tail. Vendor and product are part of the identity because every
+/// Bluetooth device reports its adapter's `phys`.
+fn kernel_device_group(event: &Path) -> Option<String> {
+    let id = |field: &str| {
+        let text = std::fs::read_to_string(event.join("device/id").join(field)).ok()?;
+        u16::from_str_radix(text.trim(), 16).ok()
+    };
+    let phys = std::fs::read_to_string(event.join("device/phys")).ok()?;
+    let phys = phys.trim();
+    let phys = phys.split_once("/input").map_or(phys, |(device, _)| device);
+    if phys.is_empty() {
+        return None;
+    }
+    let (bus, vendor, product) = (id("bustype")?, id("vendor")?, id("product")?);
+    Some(format!("{bus:x}/{vendor:x}/{product:x}:{phys}"))
+}
+
 /// The names Hyprland gives kernel input devices that udev identifies as
 /// keyboards, excluding any libinput device group that also owns a pointer.
 /// A gaming mouse often exposes a full keyboard-shaped HID interface; the
 /// shared device group is the positive evidence that it is not a keyboard we
-/// may safely advance. Missing metadata produces no candidate, never a guess.
+/// may safely advance. A node udev has not described yet may be that pointer,
+/// so it rejects its whole device until its record appears. Missing metadata
+/// produces no candidate, never a guess.
 fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
     struct Device {
         name: String,
@@ -36,6 +57,7 @@ fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
         return Vec::new();
     };
     let mut devices = Vec::new();
+    let mut undescribed_groups = std::collections::HashSet::new();
     for entry in entries.flatten() {
         let event = entry.file_name();
         if !event.to_string_lossy().starts_with("event") {
@@ -50,6 +72,7 @@ fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
         };
         let Ok(properties) = std::fs::read_to_string(udev_root.join(format!("c{}", dev.trim())))
         else {
+            undescribed_groups.extend(kernel_device_group(&path));
             continue;
         };
         let property = |wanted: &str| {
@@ -102,6 +125,7 @@ fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
                 && device.physical
                 && device.typing_keys
                 && !pointer_groups.contains(device.group.as_str())
+                && !undescribed_groups.contains(&device.group)
         })
         .map(|device| {
             device
@@ -927,5 +951,57 @@ mod tests {
         assert!(reply.contains("\"safe\":[\"qemu-usb-keyboard\"]"), "{reply}");
         assert!(reply.contains("\"titles\":{\"us\":\"English (US)\",\"ua\":\"Ukrainian\"}"), "{reply}");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_node_udev_has_not_described_yet_rejects_its_whole_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, udev) = (dir.path().join("input"), dir.path().join("udev"));
+        std::fs::create_dir_all(&udev).unwrap();
+        let node = |event: &str, dev: &str, name: &str, vendor: &str, product: &str, phys: &str| {
+            let device = input.join(event).join("device");
+            std::fs::create_dir_all(device.join("capabilities")).unwrap();
+            std::fs::create_dir_all(device.join("id")).unwrap();
+            std::fs::write(device.join("name"), name).unwrap();
+            std::fs::write(device.join("capabilities/key"), "ffffffffffffffff").unwrap();
+            std::fs::write(device.join("id/bustype"), "0003\n").unwrap();
+            std::fs::write(device.join("id/vendor"), format!("{vendor}\n")).unwrap();
+            std::fs::write(device.join("id/product"), format!("{product}\n")).unwrap();
+            std::fs::write(device.join("phys"), format!("{phys}\n")).unwrap();
+            std::fs::write(input.join(event).join("dev"), format!("{dev}\n")).unwrap();
+        };
+        let record = |dev: &str, kind: &str, group: &str| {
+            std::fs::write(
+                udev.join(format!("c{dev}")),
+                format!("E:{kind}=1\nE:ID_BUS=usb\nE:ID_PATH=pci\n{group}"),
+            )
+            .unwrap();
+        };
+        let keyboard_group = "E:LIBINPUT_DEVICE_GROUP=3/46d/c31c:usb-0000:00:14.0-4\n";
+        let mouse_group = "E:LIBINPUT_DEVICE_GROUP=3/1532/b2:usb-0000:00:14.0-5\n";
+
+        node("event1", "13:1", "Real Keyboard", "046d", "c31c", "usb-0000:00:14.0-4/input0");
+        record("13:1", "ID_INPUT_KEYBOARD", keyboard_group);
+        node("event2", "13:2", "Mouse Keyboard", "1532", "00b2", "usb-0000:00:14.0-5/input1");
+        record("13:2", "ID_INPUT_KEYBOARD", mouse_group);
+        node("event3", "13:3", "Mouse", "1532", "00b2", "usb-0000:00:14.0-5/input0");
+        // Peers on the real keyboard's own phys, as Bluetooth devices behind
+        // one adapter are: another vendor, then another product.
+        node("event4", "13:4", "Other Vendor", "1111", "c31c", "usb-0000:00:14.0-4/input0");
+        node("event5", "13:5", "Other Product", "046d", "2222", "usb-0000:00:14.0-4/input0");
+        // Described, but in no group: no evidence about its neighbours.
+        node("event6", "13:6", "Groupless", "046d", "c31c", "usb-0000:00:14.0-4/input1");
+        record("13:6", "ID_INPUT_KEYBOARD", "");
+        assert_eq!(physical_keyboard_names(&input, &udev), ["real-keyboard"]);
+
+        // The pointer's own record keeps the device out from here on.
+        record("13:3", "ID_INPUT_MOUSE", mouse_group);
+        assert_eq!(physical_keyboard_names(&input, &udev), ["real-keyboard"]);
+
+        // A keyboard is held back only until its last node is described.
+        node("event7", "13:7", "Real Keyboard Keys", "046d", "c31c", "usb-0000:00:14.0-4/input2");
+        assert!(physical_keyboard_names(&input, &udev).is_empty());
+        record("13:7", "ID_INPUT_KEY", keyboard_group);
+        assert_eq!(physical_keyboard_names(&input, &udev), ["real-keyboard"]);
     }
 }
