@@ -12,8 +12,10 @@ FileView does not see a file created after load — so the lab user's own
 config.json is never read or written):
   1. a rest on a plain cap types exactly once, and keeps not repeating;
   2. leaving a cap before the delay types nothing;
-  3. a rest on a cap with a hold column types once, then opens the column
-     menu instead of a second character (grim keeps the proof);
+  3a. on plain US, a rest on digit 3 types once (no empty hold strip);
+  3b. on Ukrainian (where AE03 has real levels 3-4: § and ₴), a rest on
+      digit 3 opens the column menu without stray base output (grim keeps
+      the proof);
 and with dwell off:
   4. the same rest types nothing.
 
@@ -77,6 +79,18 @@ def expect(label, got, want):
     print(f"ok    {label}: {got} down(s)")
 
 
+def set_lab_group(group):
+    """Move the lab's physical keyboards to `group` so the panel follows."""
+    out = pc._guest("hyprctl devices -j").stdout
+    names = [
+        k["name"] for k in json.loads(out).get("keyboards", [])
+        if "virtual" not in k.get("name", "").lower()
+    ]
+    for name in names:
+        pc._guest(f"hyprctl switchxkblayout '{name}' {group}")
+    time.sleep(0.8)
+
+
 def main():
     if os.environ.get("OSK_DWELL_LIVE") != "1":
         raise pc.Failure("set OSK_DWELL_LIVE=1 to drive the lab")
@@ -111,13 +125,25 @@ def main():
 
             before = pc._strace_presses()
             move(*points["three"])
-            time.sleep(DELAY_S + 1.0)
-            pc._guest("grim -g '0,779 1892x301' /tmp/osk-dwell-menu.png")
-            time.sleep(1.5)
-            expect("3 a column cap opens its menu without stray base output "
-                   "(screenshot: /tmp/osk-dwell-menu.png in the guest)",
-                   pc._strace_presses() - before, 0)
+            time.sleep(DELAY_S + 0.6)
+            expect("3a plain US digit 3 has no empty hold strip and types once",
+                   pc._strace_presses() - before, 1)
             move(*points["park"])
+            time.sleep(0.8)
+
+            set_lab_group(1)  # ua: AE03 carries real levels 3-4 (§, ₴)
+            try:
+                before = pc._strace_presses()
+                move(*points["three"])
+                time.sleep(DELAY_S + 1.0)
+                pc._guest("grim -g '0,779 1892x301' /tmp/osk-dwell-menu.png")
+                time.sleep(1.5)
+                expect("3b a real column cap (ua AE03) opens its menu without stray base output "
+                       "(screenshot: /tmp/osk-dwell-menu.png in the guest)",
+                       pc._strace_presses() - before, 0)
+                move(*points["park"])
+            finally:
+                set_lab_group(0)
 
         framed(points, dwell_on)
         write_config(False)
