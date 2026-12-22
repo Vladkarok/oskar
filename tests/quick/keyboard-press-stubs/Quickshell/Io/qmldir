@@ -1,0 +1,7 @@
+module Quickshell.Io
+singleton FakeHelper 1.0 FakeHelper.qml
+FileView 1.0 FileView.qml
+FileViewError 1.0 FileViewError.qml
+Process 1.0 Process.qml
+Socket 1.0 Socket.qml
+SplitParser 1.0 SplitParser.qml

@@ -2141,7 +2141,11 @@ Item {
                                 // and ends; cancellation is on leave, never
                                 // on motion inside the cap (Dwell.move's
                                 // rule, for the trembling hand dwell is for).
+                                // A held button is a press, not a rest: a
+                                // pointer drifting back arms nothing, and
+                                // the release starts the rest.
                                 onEntered: {
+                                    if (capHit.pressed) return
                                     var pt = capHit.mapToItem(root, capHit.mouseX, capHit.mouseY)
                                     root.capEntered(capData, capDelegate, pt)
                                 }
