@@ -648,14 +648,17 @@ impl LevelProbe {
         let control = mask("Control")?;
         let alt = mask("Mod1")?;
         let super_ = mask("Mod4")?;
+        let num = mask("Mod2")?;
         Some(LevelProbe {
             chords: [0, shift, level_three, shift | level_three],
             // Lock because an eight-level type without `map[Lock]` costs an
-            // alphabetic position its uppercasing; the other three are the modifier families the canonical
-            // types use for a second level: PC_ALT_LEVEL2, CTRL+ALT,
-            // PC_SUPER_LEVEL2. A position answering to any of them cannot be
-            // hosted by a type that carries none of them.
-            others: vec![lock, control, alt, super_, control | alt, level_five],
+            // alphabetic position its uppercasing; Mod2 because a digit with
+            // a keypad type answers to NumLock; the other three are the
+            // modifier families the canonical types use for a second level:
+            // PC_ALT_LEVEL2, CTRL+ALT, PC_SUPER_LEVEL2. A position answering
+            // to any of them cannot be hosted by a type that carries none of
+            // them.
+            others: vec![lock, num, control, alt, super_, control | alt, level_five],
             level_five,
             level_five_real: {
                 let mut state = xkbcommon::xkb::State::new(compiled);
@@ -1438,6 +1441,52 @@ mod tests {
         // Refusing one position costs a spare, not the page: CATALOGUE_SPARE
         // is what the row could not carry.
         assert_eq!(hosts.len(), RESERVED_SYMBOLS.len() / 4);
+    }
+
+    /// A position whose answer moves under NumLock is refused, not hosted.
+    ///
+    /// These layouts give digits a keypad type, so `<AE01>` types one thing
+    /// with NumLock on and another with it off; the block's type carries no
+    /// NumLock and would freeze one of the two answers.
+    #[test]
+    fn a_position_that_answers_to_numlock_is_not_hosted() {
+        use xkbcommon::xkb;
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        for layouts in ["am(eastern)", "am(eastern-alt)", "us,am(western)", "cm(azerty)"] {
+            let baseline = fixture_keymap(layouts, "");
+            let extended =
+                extended(&baseline).unwrap_or_else(|| panic!("{layouts}: block composes"));
+            let before = compile_text(&context, baseline).expect("baseline compiles");
+            let after = compile_text(&context, extended.clone()).expect("extended compiles");
+            let hosts = catalogue_hosts(&extended);
+            let chords = LevelProbe::new(&before).expect("modifiers are named").chords;
+            let numlock = 1 << before.mod_get_index("Mod2");
+
+            let mut answering = 0;
+            for group in 0..before.num_layouts() {
+                for raw in before.min_keycode().raw()..=before.max_keycode().raw() {
+                    let name = before.key_get_name(raw.into()).unwrap_or("?");
+                    for chord in chords {
+                        let locked = syms_with_mods(&before, group, chord | numlock, raw - 8);
+                        assert_eq!(
+                            locked,
+                            syms_with_mods(&after, group, chord | numlock, raw - 8),
+                            "{layouts}: <{name}> group {group} moved under NumLock"
+                        );
+                        if CATALOGUE_ROW.contains(&name)
+                            && locked != syms_with_mods(&before, group, chord, raw - 8)
+                        {
+                            answering += 1;
+                            assert!(
+                                !hosts.iter().any(|host| host == name),
+                                "{layouts}: <{name}> answers to NumLock and was hosted"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(answering > 0, "{layouts}: no digit answers to NumLock");
+        }
     }
 
     /// A user's own `kb_file` that already carries the block is not extended
