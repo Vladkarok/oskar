@@ -6,6 +6,7 @@
 // the content contract: no menu content outside the layout's own levels
 // 3-4.
 import QtQml
+import "../CapPress.js" as CapPress
 import "../HoldColumn.js" as HoldColumn
 import "harness.js" as T
 
@@ -114,6 +115,51 @@ QtObject {
             // Not an array at all (a facts map miss or a malformed record):
             // no column, never a crash.
             T.equal(HoldColumn.columnEntries({}).length, 0)
+        })
+
+        T.test("levels that repeat the shift pair are no column: a plain digit repeats", function () {
+            // The shape a plain `us` digit really has: the helper fills the
+            // hosted position's empty levels 3-4 from levels 1-2, and the
+            // reserved block rides above.
+            var digit = [
+                { text: "1" }, { text: "!" }, { text: "1" }, { text: "!" },
+                { text: "!" }, { text: "1" }, { text: "@" }, { text: "2" }
+            ]
+            T.deepEqual(HoldColumn.columnEntries(digit), [])
+            T.equal(CapPress.defers({ chr: "1", chrShift: "!", xkb: "AE01" }, {
+                profile: "mouse", dwellEnabled: false, searchMode: false,
+                inputReady: true,
+                columnFor: function () { return HoldColumn.columnEntries(digit) }
+            }), false)
+            // Either level of the pair counts, on either extra level.
+            T.deepEqual(HoldColumn.columnEntries([
+                { text: "1" }, { text: "!" }, { text: "!" }, { text: "1" }
+            ]), [])
+        })
+
+        T.test("a repeated level is dropped alone: the layout's own one stays", function () {
+            T.deepEqual(HoldColumn.columnEntries([
+                { text: "1" }, { text: "!" }, { text: "1" }, { text: "\u00a1" }
+            ]), [{ level: 4, text: "\u00a1" }])
+        })
+
+        T.test("a dead key and its spacing glyph are two different entries", function () {
+            // Same drawn text, different keysym: neither repeats the other.
+            T.deepEqual(HoldColumn.columnEntries([
+                { text: "\u00b4" }, { text: "`" }, { none: "dead_acute" }, { none: "dead_grave" }
+            ]), [
+                { level: 3, text: "\u00b4", dead: true, deadSym: "dead_acute" },
+                { level: 4, text: "`", dead: true, deadSym: "dead_grave" }
+            ])
+            T.deepEqual(HoldColumn.columnEntries([
+                { none: "dead_acute" }, { none: "dead_grave" }, { text: "\u00b4" }, { none: "dead_grave" }
+            ]), [{ level: 3, text: "\u00b4" }])
+        })
+
+        T.test("levels three and four repeating each other both stay", function () {
+            T.deepEqual(HoldColumn.columnEntries([
+                { text: "a" }, { text: "A" }, { text: "\u00a7" }, { text: "\u00a7" }
+            ]), [{ level: 3, text: "\u00a7" }, { level: 4, text: "\u00a7" }])
         })
 
         // ---- the threshold ----

@@ -37,20 +37,34 @@ function thresholdFor(profile) {
     return profile === "touch" ? HOLD_THRESHOLD_TOUCH_MS : HOLD_THRESHOLD_MS
 }
 
+// Whether a level 3-4 display is what the cap already types plain or shifted:
+// a two-level key hosting the reserved block carries its shift pair again on
+// levels 3-4, and that is no variant. The keysym counts as well as the text,
+// so a dead key never stands for its spacing glyph.
+function repeatsShiftPair(facts, display) {
+    for (var level = 1; level <= 2; level++) {
+        var own = Layout.levelDisplay(facts[level - 1])
+        if (own && own.text === display.text && own.deadSym === display.deadSym)
+            return true
+    }
+    return false
+}
+
 /// The hold column for one position's caps facts: an array of
 /// `{ level, text }` for levels 3..4 in level order, or an empty array
-/// when the position has nothing to offer. `facts` is the position's
-/// record from the caps facts map — an array with one `{ text }` /
-/// `{ none }` entry per level, exactly as the helper
-/// resolved them against the installed keymap. Levels past the record's
-/// length are no symbol at this level, same as a `{ none }` entry.
+/// when the position has nothing to offer; a level that repeats level 1
+/// or 2 is nothing to offer. `facts` is the position's record from the
+/// caps facts map — an array with one `{ text }` / `{ none }` entry per
+/// level, exactly as the helper resolved them against the installed
+/// keymap. Levels past the record's length are no symbol at this level,
+/// same as a `{ none }` entry.
 function columnEntries(facts) {
     if (!Array.isArray(facts)) return []
     var out = []
     for (var level = 3; level <= 4; level++) {
         if (level > facts.length) break
         var display = Layout.levelDisplay(facts[level - 1])
-        if (!display) continue
+        if (!display || repeatsShiftPair(facts, display)) continue
         var item = { level: level, text: display.text }
         if (display.deadSym !== "") {
             item.dead = true
