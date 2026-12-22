@@ -1,6 +1,6 @@
 # The regression wall's host layers on every push (ticket 43's CI half):
-# the 27 offscreen JS suites, qmllint's fatal class, the packaging
-# file-set gate, and the daemon's tests under clippy. The
+# the offscreen JS suites, qmllint's fatal class, the packaging file-set
+# gate, the daemon's tests under clippy, and the package build itself. The
 # live lab layers (canary, restart-settle, QMP clicks) stay local —
 # they need the disposable VM.
 name: tests
@@ -35,7 +35,7 @@ jobs:
       # The battery runs as an ordinary user, the way OSKar is installed:
       # root ignores directory modes, and the install check's read-only
       # cases would be skipped.
-      - name: Host battery (27 suites + qml gates)
+      - name: Host battery (offscreen suites + qml gates)
         run: |
           useradd --create-home ci
           chown -R ci: .
@@ -43,3 +43,34 @@ jobs:
       - name: Clippy
         run: cargo clippy --manifest-path daemon/Cargo.toml
               --all-targets -- -D warnings
+
+  # The published recipe over this commit, the way a user's makepkg meets a
+  # release: a tarball with no .git, its own check() included. The archive
+  # carries the name source= downloads, so makepkg takes it from beside the
+  # PKGBUILD instead of fetching the tag. --nodeps: the omarchy packages are
+  # in no Arch repository; everything the build and check() run is
+  # installed above.
+  package:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - run: pacman -Syu --noconfirm git qt6-declarative qt6-tools
+             libxkbcommon rust python coreutils grep ttf-jetbrains-mono-nerd
+             quickshell
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # makepkg refuses to run as root.
+      - name: makepkg from a source archive, with check()
+        run: |
+          useradd --create-home ci
+          chown -R ci: .
+          runuser -u ci -- env HOME=/home/ci bash -euo pipefail <<'EOF'
+          build=$(mktemp -d)
+          pkgver=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          git archive --prefix="oskar-$pkgver/" -o "$build/v$pkgver.tar.gz" HEAD
+          git archive HEAD PKGBUILD oskar.install | tar -x -C "$build"
+          cd "$build"
+          makepkg --config /etc/makepkg.conf --nodeps --check -f </dev/null
+          EOF

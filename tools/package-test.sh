@@ -103,10 +103,12 @@ local_pkgbuild() {
   local ver="$1" rel="$2" tarname="$3" sums="$4"
   sed -e "s|^source=.*|source=(\"$BUILD/$tarname\")|" \
     -e "s|^sha256sums=.*|sha256sums=('$sums')|" \
+    -e "s|^pkgver=.*|pkgver=$ver|" \
     -e "s|^pkgrel=.*|pkgrel=$rel|" \
     "$HERE/PKGBUILD" >"$BUILD/PKGBUILD"
   # The recipe is exercised as written: GitHub tag tarballs extract to
-  # oskar-<pkgver>/ and the local tarball matches that shape, so
+  # oskar-<pkgver>/ and the local tarball, named for the same version as
+  # the pkgver set above, matches that shape, so
   # _repo=oskar-$pkgver needs no patching here.
   cp "$HERE/oskar.install" "$BUILD/oskar.install"
 }
@@ -176,26 +178,23 @@ phase_chroot_build() {
   # omarchy-settings-dev, …) no mirror carries. That is a property of the
   # dependency graph, not of this recipe — a real AUR helper resolves it
   # against the user's full set. The chroot leg therefore proves the
-  # recipe in a clean environment with the toolchain installed by hand
-  # and dependency resolution skipped; check() ran in the dirty build.
+  # recipe, check() included, in a clean environment with dependency
+  # resolution skipped and what the build and the suites run (the
+  # toolchain, the Qt 6 test tools, python, the font the label-width
+  # assertions measure) installed by hand.
   # -Sw --needed refuses to download packages the guest already has
-  # installed, so fetch the exact files by URL into the cache.
-  local p url base
-  for p in rust cargo libxkbcommon; do
-    if ls /var/cache/pacman/pkg/$p-*.pkg.tar.zst >/dev/null 2>&1; then continue; fi
-    url="$(pacman -Sp "$p" 2>/dev/null || true)"
+  # installed, so fetch the exact files by URL into the cache. pacman names
+  # the file: a glob over the cache would take python-foo for python.
+  local p url f args=()
+  for p in rust libxkbcommon qt6-declarative python ttf-jetbrains-mono-nerd; do
+    url="$(pacman -Spdd "$p" 2>/dev/null || true)"
     [[ -n "$url" ]] || continue
-    base="$(basename "$url")"
-    sudo curl -sSL --retry 3 -C - -o "/var/cache/pacman/pkg/$base" "$url" || true
-  done
-  local args=()
-  local f
-  for p in rust cargo libxkbcommon; do
-    f="$(ls /var/cache/pacman/pkg/$p-*.pkg.tar.zst 2>/dev/null | tail -1 || true)"
-    if [[ -n "$f" ]]; then args+=(-I "$f"); fi
+    f="/var/cache/pacman/pkg/$(basename "$url")"
+    [[ -f "$f" ]] || sudo curl -fsSL --retry 3 -C - -o "$f" "$url" || true
+    if [[ -f "$f" ]]; then args+=(-I "$f"); fi
   done
   if (cd "$BUILD" && sudo makechrootpkg -c -r "$chroot" "${args[@]}" \
-    -- -f --nodeps --nocheck) >"$BUILD/chroot-build.log" 2>&1; then
+    -- -f --nodeps --check) >"$BUILD/chroot-build.log" 2>&1; then
     # PKGDEST is the cwd ($BUILD): the chroot product lands beside the
     # dirty one, same name.
     [[ -s "$BUILD/oskar-0.1.0-1-x86_64.pkg.tar.zst" ]] \
