@@ -124,5 +124,73 @@ Item {
             wait(600)
             compare(FakeHelper.log, ["down AC03", "up AC03", "down AC03", "up AC03"])
         }
+
+        // One click on a cap whose second act undoes its first, the pointer
+        // left parked on it: past every dwell delay it still acted once.
+        function test_parkedClick_data() {
+            return [
+                { tag: "page" }, { tag: "emoji" }, { tag: "fn" },
+                { tag: "caps" }, { tag: "ctrl" }, { tag: "shift" }
+            ]
+        }
+        function test_parkedClick(row) {
+            var emojiAsked = 0
+            function countEmoji() { emojiAsked++ }
+            function panelState() {
+                return [keyboard.page, keyboard.fnOn, keyboard.capsOn,
+                    keyboard.ctrlMod, keyboard.shiftMod, emojiAsked].join()
+            }
+            keyboard.emojiCapActivated.connect(countEmoji)
+            keyboard.dwellEnabled = true
+            var before = panelState()
+            hover(keyCap(row.tag))
+            wait(20)
+            mouseClick(keyCap(row.tag))
+            wait(40)
+            var clicked = panelState()
+            wait(1300)
+            var parked = panelState()
+            keyboard.emojiCapActivated.disconnect(countEmoji)
+            verify(clicked !== before, "the click acts")
+            compare(parked, clicked)
+        }
+
+        function test_parked_click_that_drifted_acts_once() {
+            keyboard.dwellEnabled = true
+            var cap = keyCap("ctrl")
+            hover(cap)
+            wait(20)
+            mousePress(cap)
+            driftOff(cap)
+            hover(cap)
+            mouseRelease(cap)
+            wait(900)
+            compare(keyboard.ctrlMod, "latched")
+        }
+
+        function test_shift_click_then_leave_and_rest_locks() {
+            keyboard.dwellEnabled = true
+            var cap = keyCap("shift")
+            hover(cap)
+            wait(20)
+            mouseClick(cap)
+            wait(40)
+            compare(keyboard.shiftMod, "latched")
+            park()
+            hover(cap)
+            wait(700)
+            compare(keyboard.shiftMod, "locked")
+            keyboard.releaseModifiers()
+        }
+
+        function test_letter_click_and_rest_types_again() {
+            keyboard.dwellEnabled = true
+            var cap = letterCap("AC01")
+            hover(cap)
+            wait(20)
+            mouseClick(cap)
+            wait(600)
+            compare(FakeHelper.log, ["down AC01", "up AC01", "down AC01", "up AC01"])
+        }
     }
 }

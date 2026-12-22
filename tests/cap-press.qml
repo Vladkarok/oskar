@@ -489,6 +489,91 @@ QtObject {
             T.deepEqual(kinds(touch), ["releaseKey"])
         })
 
+        T.test("a click on a toggle is this visit's act: no rest arms until the pointer leaves", function () {
+            var toggles = ["page", "emoji", "fn", "caps", "ctrl", "alt", "altgr",
+                "logo", "shift"]
+            for (var i = 0; i < toggles.length; i++) {
+                var cap = { key: toggles[i], label: toggles[i] }
+                var p = CapPress.press(CapPress.initial(), cap, capA, dwellFacts({}))
+                T.deepEqual(sends(p), ["special"])
+                T.equal(p.state.latchedKey, cap.key)
+                var r = CapPress.release(p.state, cap, capA, true, true,
+                    dwellFacts({}), 100)
+                T.equal(action(r, "arm"), null)
+                T.equal(r.state.rest, null)
+                // Leaving ends the visit; the next one rests as usual.
+                var left = CapPress.leave(r.state, capA, dwellFacts({}))
+                T.equal(left.state.latchedKey, null)
+                var again = CapPress.enter(left.state, cap, capA, dwellFacts({}), 200)
+                T.equal(action(again, "arm").ms, Dwell.capDelayFor(cap, DELAY))
+            }
+        })
+
+        T.test("a toggle that rebuilds its own row on the press arms nothing on the new cap", function () {
+            // The press destroys the delegate, so no release ever arrives:
+            // the latch has to be standing before the rows go.
+            var toggles = ["page", "fn"]
+            for (var i = 0; i < toggles.length; i++) {
+                var cap = { key: toggles[i], label: toggles[i] }
+                var p = CapPress.press(CapPress.initial(), cap, capA, dwellFacts({}))
+                var rebuilt = CapPress.invalidate(p.state, "rows")
+                var e = CapPress.enter(rebuilt.state, cap, capB, dwellFacts({}), 50)
+                T.equal(action(e, "arm"), null)
+                T.equal(e.state.rest, null)
+                var left = CapPress.leave(e.state, capB, dwellFacts({}))
+                T.equal(!!action(CapPress.enter(left.state, cap, capB,
+                    dwellFacts({}), 100), "arm"), true)
+            }
+        })
+
+        T.test("drifting off a held toggle and back still ends in one act", function () {
+            // The leave clears the press's latch, so the release sets its own.
+            var ctrl = { key: "ctrl", label: "Ctrl" }
+            var p = CapPress.press(CapPress.initial(), ctrl, capA, dwellFacts({}))
+            var left = CapPress.leave(p.state, capA, dwellFacts({}))
+            var r = CapPress.release(left.state, ctrl, capA, true, true,
+                dwellFacts({}), 100)
+            T.equal(action(r, "arm"), null)
+            T.equal(r.state.latchedKey, "ctrl")
+            // Released off the cap there is no visit left to end.
+            var off = CapPress.release(left.state, ctrl, capA, false, false,
+                dwellFacts({}), 100)
+            T.equal(off.state.latchedKey, null)
+        })
+
+        T.test("Shift clicked, left and rested on again still locks", function () {
+            var shift = { key: "shift", label: "Shift" }
+            var latched = dwellFacts({ modifierStateFor: function () { return "latched" } })
+            var p = CapPress.press(CapPress.initial(), shift, capA, dwellFacts({}))
+            var r = CapPress.release(p.state, shift, capA, true, true, latched, 50)
+            var left = CapPress.leave(r.state, capA, latched)
+            var e = CapPress.enter(left.state, shift, capA, latched, 100)
+            var fire = CapPress.tick(e.state, "dwell", latched, 100 + DELAY)
+            T.equal(action(fire, "special").lockShift, true)
+        })
+
+        T.test("letters, Space, Backspace and Enter still click and rest", function () {
+            var caps = [letterCap(), columnCap(), { label: "", xkb: "SPCE" },
+                { key: "BackSpace", label: "⌫" }, { key: "Return", label: "⏎" }]
+            for (var i = 0; i < caps.length; i++) {
+                var p = CapPress.press(CapPress.initial(), caps[i], capA, dwellFacts({}))
+                T.equal(p.state.latchedDelegate, null)
+                T.equal(p.state.latchedKey, null)
+                var r = CapPress.release(p.state, caps[i], capA, true, true,
+                    dwellFacts({}), 100)
+                T.equal(action(r, "arm").ms, DELAY)
+            }
+        })
+
+        T.test("a click latches nothing where no rest can arm", function () {
+            var ctrl = { key: "ctrl", label: "Ctrl" }
+            var off = CapPress.press(CapPress.initial(), ctrl, capA, facts({}))
+            T.equal(off.state.latchedKey, null)
+            var touch = CapPress.press(CapPress.initial(), ctrl, capA,
+                dwellFacts({ profile: "touch" }))
+            T.equal(touch.state.latchedKey, null)
+        })
+
         T.test("entry dwell: a rest on a menu entry picks it once, menu untouched", function () {
             var entry = { level: 3, text: "§" }
             var f = dwellFacts({ menuOpen: true, menuDelegate: capA })

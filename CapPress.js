@@ -25,8 +25,8 @@
 //   rest — a dwell in progress: { clock, cap, entry, delegate }, where
 //     `clock` is Dwell.js's machine and exactly one of cap/entry is set.
 //   latchedDelegate / latchedKey — leave-before-rearm latch after a command
-//     cap or modifier fires (latchedKey survives row rebuilds so &123/Fn never
-//     loop under a parked pointer).
+//     cap or modifier acts, by rest or by click (latchedKey survives row
+//     rebuilds so &123/Fn never loop under a parked pointer).
 //   postPickGuard — { active, x, y } stationary guard after any HoldMenu pick
 //     until pointer motion reaches Dwell.POST_PICK_MOVE_PX.
 //   menuGraceUntil — diagonal approach grace deadline (ms) after dwell opens
@@ -177,6 +177,19 @@ function producesInput(cap) {
     return liftsOnRelease(cap) || Modifiers.isModifier(cap.key)
 }
 
+// A command cap or a modifier undoes or escalates its first act with the
+// second, so a click on one is the visit's one act: latched like a rest that
+// fired, it arms nothing more until the pointer leaves. Both halves of the
+// click latch — a press that rebuilds its own row (&123, Fn) destroys the
+// delegate its release would arrive on, and a pointer that drifted off and
+// back cleared the press's latch before the release.
+function latchToggle(state, cap, delegate, facts) {
+    if (!dwellArms(facts)) return state
+    if (!Dwell.isCommandCap(cap) && !Modifiers.isModifier(cap.key)) return state
+    return withState(state, state.hold, state.rest,
+        { latchedDelegate: delegate, latchedKey: cap.key })
+}
+
 /// A physical press on a cap. It supersedes any rest first, so dwell and
 /// click never double-type; a cap that could not type (an input cap while
 /// the helper is not ready, an unavailable mark) starts nothing more.
@@ -197,8 +210,10 @@ function press(state, cap, delegate, facts) {
         actions.push({ type: "typeCap", cap: cap })
         return { state: next, actions: actions }
     }
-    if (keyActsOnPress(cap.key))
+    if (keyActsOnPress(cap.key)) {
+        next = latchToggle(next, cap, delegate, facts)
         actions.push({ type: "special", cap: cap })
+    }
     return { state: next, actions: actions }
 }
 
@@ -216,7 +231,8 @@ function press(state, cap, delegate, facts) {
 ///
 /// Otherwise the release lifts what the press sent, and a pointer still
 /// on the cap re-arms the rest — a click ends where it began, and a
-/// click-and-rest user must not need to leave the key first.
+/// click-and-rest user must not need to leave the key first. A toggle is
+/// the exception (latchToggle): its rest waits for the pointer to leave.
 ///
 /// `consumed` says whether the hold took the release.
 function release(state, cap, delegate, inside, hovering, facts, now, draggedEntry) {
@@ -260,7 +276,8 @@ function release(state, cap, delegate, inside, hovering, facts, now, draggedEntr
     if (liftsOnRelease(cap)) actions.push({ type: "releaseKey" })
     var result = { state: state, actions: actions, consumed: false }
     if (dwellArms(facts) && hovering === true) {
-        var entered = enter(state, cap, delegate, facts, now)
+        var entered = enter(latchToggle(state, cap, delegate, facts), cap,
+            delegate, facts, now)
         result.state = entered.state
         result.actions = actions.concat(entered.actions)
     }
