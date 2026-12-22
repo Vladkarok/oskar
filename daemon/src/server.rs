@@ -552,8 +552,12 @@ mod tests {
         let mut sixth = None;
         for _ in 0..40 {
             let mut c = Client::new(UnixStream::connect(&sock).unwrap());
-            c.send("hello 7");
-            if c.recv() == "hello 7" {
+            // A server still at capacity refuses and closes without reading,
+            // so the write or the read may meet a closed socket: not yet.
+            let mut line = String::new();
+            let answered = writeln!(c.writer, "hello 7")
+                .and_then(|()| c.reader.read_line(&mut line));
+            if answered.is_ok() && line == "hello 7\n" {
                 sixth = Some(c);
                 break;
             }
