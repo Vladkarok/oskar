@@ -564,6 +564,33 @@ check "  the installed helper is unchanged and still recorded" "$(sum "$helper")
 check "  the unit is unchanged and still recorded" "$(cmp -s "$root/systemd/oskar.service" "$unit" && echo same) $(rec matches "$unit")" "same 0"
 check "  no temporary file is left beside them" "$(command ls -A "$(dirname "$helper")" | wc -l)$(command ls -A "$(dirname "$unit")" | grep -vc -e '^oskar.service$' -e '\.wants$')" 10
 
+# ---- a build is installed from where cargo wrote it, never a stale one ----
+# This cargo picks its target directory as the real one does: --target-dir,
+# else CARGO_TARGET_DIR, else target/ beside the manifest.
+mkdir -p "$sandbox/targetcargo"
+cat > "$sandbox/targetcargo/cargo" <<'STUB'
+#!/bin/sh
+manifest="" dir=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --manifest-path) manifest="$2"; shift ;;
+    --manifest-path=*) manifest="${1#*=}" ;;
+    --target-dir) dir="$2"; shift ;;
+    --target-dir=*) dir="${1#*=}" ;;
+  esac
+  shift
+done
+dir="${dir:-${CARGO_TARGET_DIR:-$(dirname "$manifest")/target}}"
+mkdir -p "$dir/release" && printf fresh > "$dir/release/oskar-daemon"
+STUB
+chmod +x "$sandbox/targetcargo/cargo"
+for ambient in "" "$sandbox/elsewhere"; do
+  reset; mkdir -p "$root/daemon/target/release"; printf stale > "$root/daemon/target/release/oskar-daemon"
+  check "a build with CARGO_TARGET_DIR='${ambient:+elsewhere}' over a stale binary: exit 0" "$(tpath="$sandbox/bin:$sandbox/targetcargo:$sandbox/toolbox" sbx ${ambient:+CARGO_TARGET_DIR="$ambient"} bash "$root/install.sh" >"$sandbox/out" 2>&1; echo $?)" 0
+  check "  the fresh build is installed, not the stale one" "$(cat "$helper")" fresh
+  rm -rf "$root/daemon/target" "$sandbox/elsewhere"
+done
+
 # ---- oskar upgrade never calls a kept helper an upgrade ----
 reset; run --prebuilt "$matching" >/dev/null; mkdir -p "$(dirname "$reg")"; ln -s "$root" "$reg"
 hsum="$(sum "$helper")"; : > "$sandbox/systemctl.log"; : > "$sandbox/omarchy.log"
