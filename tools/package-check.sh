@@ -137,3 +137,81 @@ if bad:
 print(f"canary matcher: all {len(modules)} payload modules matched, "
       "unrelated files ignored")
 PY
+
+# The disclosure map's checker, against a scratch tree: run-tests.sh runs it
+# on the real map, which only ever shows that it passes.
+python3 -I -B - "$root/tools/disclosure-map-check.sh" <<'PY' || exit 1
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HEADER = "# Map\n\n| # | README sentence | Evidence |\n|---|---|---|\n"
+PROSE = "It runs `wl-copy` `now`, see `a.js:1`."
+GOOD = f"| 1 | {PROSE} | `a.js` `one()`, `sub/b.sh` `x \\| y`. Not `kill`, nor `a.js` itself. |\n"
+
+# name, the map's rows, exit code, what the output must contain
+CASES = (
+    ("good citations", GOOD, 0, "disclosure map: 2 unique citations hold"),
+    ("a missing snippet", "| 1 | s | `a.js` `gone()` |\n", 1,
+     "a.js — `gone()` not found"),
+    ("an ambiguous snippet", "| 1 | s | `a.js` `two()` |\n", 1,
+     "a.js — `two()` ambiguous — matches lines 2, 4"),
+    ("a line number", "| 1 | s | `a.js:1` `one()` |\n", 1,
+     "a.js:1 — line numbers are not citations"),
+    ("a line number alone", "| 1 | s | `a.js` `one()`, `a.js:1` |\n", 1,
+     "a.js:1 — line numbers are not citations"),
+    ("a missing file", "| 1 | s | `no.js` `one()` |\n", 1,
+     "no.js — no such file"),
+    ("a path without a snippet", "| 1 | s | `a.js` `one()`, `sub/b.sh` |\n", 1,
+     "sub/b.sh — cited without a snippet"),
+    ("a second snippet", "| 1 | s | `a.js` `one()` `two()` |\n", 1,
+     "`two()` follows a citation with nothing between them"),
+    ("an unescaped pipe", "| 1 | s | `sub/b.sh` `x | y` |\n", 1,
+     "not a row of three cells"),
+    ("a row without evidence", GOOD + "| 2 | s | An absence. |\n", 1,
+     "row 2: cites nothing"),
+    ("a row outside the table", GOOD + "2 | s | `a.js` `one()` |\n", 1,
+     "a citation outside the table"),
+    ("an empty map", "", 1, "cites nothing"),
+)
+
+bad = []
+with tempfile.TemporaryDirectory() as scratch:
+    tree = pathlib.Path(scratch)
+    for folder in ("tools", "docs", "sub"):
+        (tree / folder).mkdir()
+    checker = tree / "tools/disclosure-map-check.sh"
+    shutil.copy(sys.argv[1], checker)
+    (tree / "a.js").write_text("one()\ntwo()\n\n  two()\n")
+    (tree / "sub/b.sh").write_text("\n\nx | y\n")
+    (tree / "docs/disclosure-map.md").write_text(HEADER + GOOD)
+    other = tree / "other.md"
+
+    def expect(name, args, code, *wanted):
+        run = subprocess.run(["bash", str(checker), *args], text=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, timeout=30)
+        if run.returncode != code or any(w not in run.stdout for w in wanted):
+            bad.append(f"{name}: exit {run.returncode}, expected {code} with "
+                       f"{wanted}; it printed: {run.stdout.strip()}")
+
+    for name, rows, code, wanted in CASES:
+        other.write_text(HEADER + rows)
+        expect(name, ["--map", str(other)], code, wanted)
+    expect("the default map", [], 0, "2 unique citations hold")
+    expect("--lines", ["--lines"], 0, "row 1  a.js:1  one()\n",
+           "row 1  sub/b.sh:3  x | y\n", "2 unique citations hold")
+    expect("a map that is not there", ["--map", str(tree / "no.md")], 1,
+           "disclosure map missing")
+    expect("an unknown option", ["--line"], 2, "usage:")
+
+if bad:
+    print("Packaging check failed — the disclosure map's checker:",
+          file=sys.stderr)
+    for problem in bad:
+        print("  " + problem, file=sys.stderr)
+    sys.exit(1)
+print(f"disclosure map checker: {len(CASES) + 4} cases behave")
+PY
