@@ -760,6 +760,11 @@ check "  double-tab row survives untouched" "$(cat "$home/.xdg/state/oskar/insta
 reset; mkdir -p "$home/.xdg/state/oskar"; printf 'link\tdest\t/abs/path\t\n' > "$home/.xdg/state/oskar/install-record"
 check "a trailing-tab row in XDG_STATE_HOME/oskar/install-record is preserved" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
 check "  trailing-tab row survives untouched" "$(cat "$home/.xdg/state/oskar/install-record")" $'link\tdest\t/abs/path\t'
+reset; mkdir -p "$home/.xdg/state/oskar" "$(dirname "$cli")"; printf 'link\tde\0st\t%s\n' "$cli" > "$home/.xdg/state/oskar/install-record"
+ln -sfn dest "$cli"
+check "a NUL-containing legacy record never matches ownership" "$(state_home_override="$home/.xdg/state" rec matches "$cli")" 1
+rm -f "$cli"
+check "a NUL-containing legacy record is preserved untouched on install" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")$(tr -d '\0' < "$home/.xdg/state/oskar/install-record" | cmp -s - "$home/.xdg/state/oskar/install-record"; echo $?)" 01
 reset; mkdir -p "$home/.xdg/state/oskar"; printf 'secret\n' > "$home/.xdg/state/oskar/install-record"; chmod 000 "$home/.xdg/state/oskar/install-record"
 check "an unreadable file at XDG_STATE_HOME/oskar/install-record does not break install" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
 chmod 600 "$home/.xdg/state/oskar/install-record"

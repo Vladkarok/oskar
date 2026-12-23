@@ -124,6 +124,7 @@ record_state() {
 # a directory). The XDG-derived one counts only while it is a separate
 # file from the fixed one.
 record_file_ok() { [[ -f "$1" && ! -L "$1" ]]; }
+record_no_nul() { tr -d '\0' < "$1" | cmp -s - "$1"; }
 record_line_ok() {
   local line="$1"
   [[ "$line" =~ ^file$'\t'[0-9a-f]{64}$'\t'/[^$'\t']+$ ]] ||
@@ -140,7 +141,7 @@ record_lookup() {
   local file raw kind rest digest path
   for file in "$RECORD" "$RECORD_ALT"; do
     [[ "$file" == "$RECORD" ]] || record_alt_present || continue
-    record_file_ok "$file" && [[ -r "$file" ]] || continue
+    record_file_ok "$file" && [[ -r "$file" ]] && record_no_nul "$file" || continue
     while IFS= read -r raw || [[ -n "$raw" ]]; do
       record_line_ok "$raw" || continue
       kind="${raw%%$'\t'*}"
@@ -218,7 +219,7 @@ record_update() {
     # it has OSKar's own record format: an unrelated user file at
     # $XDG_STATE_HOME/oskar/install-record must never be discarded.
     local alt_ok=1 alt_rows=0 raw
-    if ! record_file_ok "$RECORD_ALT" || [[ ! -r "$RECORD_ALT" ]]; then
+    if ! record_file_ok "$RECORD_ALT" || [[ ! -r "$RECORD_ALT" ]] || ! record_no_nul "$RECORD_ALT"; then
       alt_ok=0
     else
       while IFS= read -r raw || [[ -n "$raw" ]]; do
@@ -246,7 +247,7 @@ record_update() {
   tmp="$(mktemp "$dir/.install-record.XXXXXX")" || die "record: cannot write in $dir"
   if ! {
     for file in "$RECORD" ${alt:+"$alt"}; do
-      record_file_ok "$file" && [[ -r "$file" ]] || continue
+      record_file_ok "$file" && [[ -r "$file" ]] && record_no_nul "$file" || continue
       while IFS= read -r raw || [[ -n "$raw" ]]; do
         record_line_ok "$raw" || continue
         kind="${raw%%$'\t'*}"
