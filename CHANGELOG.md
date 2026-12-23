@@ -3,6 +3,17 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.4.5
+
+### Fixed
+
+- **Prevented save-echo lost updates on `config.json` and `state.json`**: `PrivateSaves.js` now coordinates `FileView` reloads with pending saves so rapid edits (and programmatic state saves) are never overwritten in memory or on disk by a delayed echo of an earlier save, while preserving malformed-file stand-off (§114), gating pre-load saves until the initial read settles, accepting genuine external edits/reverts (and clearing the failure notice once live and disk agree), and re-attaching `FileView`'s watcher immediately after creating a previously missing file.
+- **Bounded save process execution**: wrapped `PrivateSaves.qml`'s writer and both `0700` directory makers in a single `BoundedProcess` runner (`timeout -k 2 10` plus 15 s SIGTERM / 500 ms SIGKILL backstop and sync/async spawn-failure settling), covered by 30 pure-JS tests and 27 new Qt Quick Tests (`tests/quick/private-saves.qml`).
+
+### Changed
+
+- **Text-anchored disclosure map**: converted all 151 citations in `docs/disclosure-map.md` from line numbers to unique text anchors verified by `tools/disclosure-map-check.sh` (with `--lines` and `--map`, plus 21 self-tests in `tools/package-check.sh`).
+
 ## 0.4.4
 
 ### Changed
