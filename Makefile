@@ -19,7 +19,7 @@ DESTDIR ?=
 
 PLUGIN_RUNTIME := Panel.qml BarWidget.qml Keyboard.qml HelperLink.qml HelperPresence.qml PasteChords.qml PrivateSaves.qml PrivateSaves.js ClipboardHost.qml HoldMenu.qml KeyboardLayout.js \
 	KeyboardSession.js ModifierReducer.js Config.js Theme.qml \
-	CursorPolicy.js CursorPolicy.qml LayoutDevices.js SettleGuard.js SeatMotion.js SeatFollow.js \
+	CursorPolicy.js CursorPolicy.qml DockedRelayout.qml LayoutDevices.js SettleGuard.js SeatMotion.js SeatFollow.js \
 	EmojiPage.qml EmojiPage.js EmojiCatalog.js EmojiCatalogData1.js EmojiCatalogData2.js EmojiCatalogData3.js TextGlyphs.js \
 	LanguageControl.js HoldColumn.js SocketWatch.js Dwell.js DwellTrigger.qml \
 	InputProfile.js HintLine.js CapPress.js ReadLane.js BoundedRead.qml \

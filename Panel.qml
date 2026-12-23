@@ -6,7 +6,6 @@ import QtQuick
 import qs.Commons
 import qs.Ui
 import "ClipboardPaste.js" as ClipboardPaste
-import "GapsNudge.js" as GapsNudge
 import "Config.js" as ConfigFile
 import "EmojiPage.js" as EmojiGrid
 import "InputProfile.js" as InputProfile
@@ -597,83 +596,6 @@ Item {
         root.opened = true  // and isPluginOpen reads it back
     }
 
-    // Local workaround for a Hyprland limitation (measured at scale 2):
-    // the docked panel's exclusive zone registers (reserved = the strip's
-    // height) and NEW tiled windows respect it, but Hyprland does not
-    // relayout the windows that were tiled while the panel was closed —
-    // their bottoms stay behind the strip until something else forces a
-    // layout. One config keyword write forces it: GapsNudge.js reads
-    // general:gaps_out in whatever form Hyprland answers, moves one number
-    // by one, and the restore on the next tick writes the exact original
-    // text back; every write is judged by reading the value back. An
-    // answer it does not understand writes nothing.
-    //
-    // One chain at a time: a nudge arriving while the chain is busy is
-    // QUEUED and re-runs from the chain's end (a rapid open-close-open
-    // must not leave tiled windows under the strip), never started in the
-    // +1 window, where its read would capture the nudged value as the
-    // original.
-    property bool relayoutBusy: false
-    property bool relayoutPending: false
-    property var relayoutNudge: GapsNudge.initial()
-    Timer {
-        id: relayoutKickoff
-        interval: 150
-        repeat: false
-        onTriggered: relayoutProbe.running = true
-    }
-    Process {
-        id: relayoutProbe
-        command: ["hyprctl", "getoption", "-j", "general:gaps_out"]
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.runRelayoutStep(GapsNudge.start(this.text))
-        }
-    }
-    Process {
-        id: relayoutSet
-        command: []
-        // Whatever hyprctl answered, the chain reads the value back.
-        onExited: root.runRelayoutStep(GapsNudge.written(root.relayoutNudge))
-    }
-    Process {
-        id: relayoutCheck
-        command: ["hyprctl", "getoption", "-j", "general:gaps_out"]
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.runRelayoutStep(
-                GapsNudge.readBack(root.relayoutNudge, this.text))
-        }
-    }
-    Timer {
-        id: relayoutRestore
-        interval: 60
-        repeat: false
-        onTriggered: root.runRelayoutStep(GapsNudge.restoreDue(root.relayoutNudge))
-    }
-    function runRelayoutStep(step) {
-        root.relayoutNudge = step.state
-        if (step.log) {
-            if (step.log.level === "error") console.error(step.log.text)
-            else if (step.log.level === "warn") console.warn(step.log.text)
-            else console.log(step.log.text)
-        }
-        if (step.action === "write") {
-            relayoutSet.command = ["hyprctl", "keyword", "general:gaps_out", step.value]
-            relayoutSet.running = true
-        } else if (step.action === "read") {
-            relayoutCheck.running = true
-        } else if (step.action === "wait") {
-            relayoutRestore.restart()
-        } else {
-            root.relayoutBusy = false
-            if (root.relayoutPending) {
-                root.relayoutPending = false
-                nudgeHyprlandRelayout()
-            }
-        }
-    }
-
     // The map itself, once the output is chosen (or given up on). The
     // relayout nudge follows the zone (zoneReserved below), which a
     // docked panel gains here: the exclusive zone the tiled windows
@@ -707,16 +629,7 @@ Item {
     // nudges.
     readonly property bool zoneReserved: ConfigFile.reservesZone(
         root.opened && root.placed, root.mode)
-    onZoneReservedChanged: root.nudgeHyprlandRelayout()
-
-    function nudgeHyprlandRelayout() {
-        if (root.relayoutBusy) {
-            root.relayoutPending = true
-            return
-        }
-        root.relayoutBusy = true
-        relayoutKickoff.restart()
-    }
+    DockedRelayout { reserved: root.zoneReserved }
 
     function close() {  // Omarchy shell-IPC: hide calls this
         root.opened = false  // the shell's toggle pairs the two
