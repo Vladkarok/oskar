@@ -612,7 +612,7 @@ rescan_and_enable_plugin() {
   else
     warn "shell not answering; the plugin is picked up on the next shell start"
   fi
-  if omarchy plugin enable "$PLUGIN_ID" >/dev/null 2>&1; then
+  if omarchy plugin enable "$PLUGIN_ID" >/dev/null 2>&1; then # initial enable
     say "plugin enabled in the shell"
   else
     # The shell occasionally has not finished absorbing the rescan when

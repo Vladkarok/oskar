@@ -1910,7 +1910,7 @@ Item {
                         grow: root.chromeHitGrow30
                         enabled: !dictationHost.busy
                         hoverShows: root.inputAfford.tooltipHoverShows
-                        dwellActive: root.chromeDwellActive
+                        dwellActive: root.chromeDwellActive // dictation chip dwell
                         dwellDelayMs: root.dwellDelayMs
                         dwellAccent: tokens.accent
                         onActivated: function (source) {
