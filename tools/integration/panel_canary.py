@@ -43,16 +43,41 @@ from hold_column import ANSI, Daemon, Failure, LiveSession, wait_for
 
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "")
 
+MAKEFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "..", "..", "Makefile")
+
+
+def payload_modules(makefile):
+    """The QML and JS names on the Makefile's PLUGIN_RUNTIME list, read as
+    tools/package-check.sh reads it: continued lines, comments stripped."""
+    names, listing = [], False
+    for line in makefile.splitlines():
+        if not listing:
+            start = re.match(r"PLUGIN_RUNTIME\s*:?=", line)
+            if not start:
+                continue
+            listing, line = True, line[start.end():]
+        more = re.search(r"\\\s*$", line)
+        names += re.sub(r"\\\s*$", "", line.split("#")[0]).split()
+        if not more:
+            break
+    modules = [name for name in names if name.endswith((".qml", ".js"))]
+    if not modules:
+        raise Failure("no QML/JS names in the Makefile's PLUGIN_RUNTIME; "
+                      "the warning sweep would watch nothing")
+    return modules
+
+
 # Our files, for the warning sweep: a warning naming our tree carries the
 # tree's path (the leg loads file:~/oskar/…, the packaged panel
 # /usr/share/oskar/…) and one of our basenames. Both halves are
 # required, so the omarchy shell's own Commons/Ui files cannot collide.
-OURS = re.compile(
-    r"(Panel|Keyboard|HelperLink|PasteChords|PrivateSaves|ClipboardHost|HoldMenu|DragLine|BarWidget|Theme|HoverTooltip|KeyClickSound|CursorPolicy|SettingsLayer"
-    r"|Settings\w*|EmojiPage|EmojiCatalog|LanguageControl|HoldColumn"
-    r"|LayoutDevices|ModifierReducer|KeyboardSession|ClipboardPaste|Config|HelperReplies"
-    r"|TextGlyphs|UiStrings|ShareQueue|SocketWatch|SettleGuard|SeatMotion|Dwell|GapsNudge"
-    r"|InputProfile|SettingsPlacement|Placement|ReadLane|BoundedRead|ChromeChip|OverlayState|CapPress)\.(qml|js)")
+# The basenames are the package's own list, so a new module is watched as
+# soon as it ships; tools/package-check.sh proves it on every test run.
+with open(MAKEFILE, encoding="utf-8") as _makefile:
+    PAYLOAD = payload_modules(_makefile.read())
+OURS = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, PAYLOAD))
+                  + r")(?!\w)")
 OURS_LINE = re.compile(r"oskar")
 GRANDFATHERED = "Cannot anchor to an item that isn't a parent or sibling"
 FALLBACK = "keycap fallback"
