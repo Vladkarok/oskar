@@ -459,7 +459,6 @@ Item {
 
     function probeDependencies() {
         depProbe.running = true
-        lifecycleProbe.running = true
     }
 
     function setupDependencies() {
@@ -469,56 +468,21 @@ Item {
 
     // ---- helper lifecycle actions ----
     //
-    // Retry runs the one command the spec names, detached like every other
-    // process spawn here, and lets the socket client's existing repair path
-    // (rebuild when the socket file exists, hello, configure) do the
-    // reconnecting — no poll behind the button. Copy hands the install
-    // command to the compositor clipboard through Quickshell's own
-    // clipboardText; nothing is ever installed, built or elevated by the
-    // panel itself.
-    //
-    // The copied command is the lifecycle command: one
-    // `oskar setup` converges registration, plugin enable and the
-    // unit — and exists both for the package (/usr/bin) and after any
-    // source install.sh run (~/.local/bin). Only a never-installed source
-    // checkout lacks it, and exactly there the checkout's own install.sh
-    // is the honest command; the probe picks once at startup.
-    property bool lifecycleCommandAvailable: false
-    readonly property string installCommand: root.lifecycleCommandAvailable
-        ? "oskar setup"
-        : "bash '" + (Quickshell.env("HOME") || "").replace(/'/g, "'\\''")
-            + "/.config/omarchy/plugins/io.github.vladkarok.oskar/install.sh'"
+    // HelperPresence owns the unit probe, the start command and the choice
+    // of install command. Copy hands that command to the compositor clipboard
+    // through Quickshell's own clipboardText; nothing is ever installed,
+    // built or elevated by the panel itself.
+    readonly property string installCommand: helperPresence.installCommand
 
-    // Starting goes through `oskar start`, which starts oskar.service only
-    // when the unit systemd resolves is OSKar's. A source checkout (or an
-    // `omarchy plugin add` clone) carries bin/oskar in the plugin
-    // directory; the package's payload does not, and installs the command
-    // as /usr/bin/oskar — named by full path, because PATH may put another
-    // program called oskar first. A non-zero exit reports back on the hint line.
-    Process {
-        id: retryProcess
-        property bool sawExit: false
-        command: ["bash", "-c",
-            "d=\"$HOME/.config/omarchy/plugins/io.github.vladkarok.oskar\"; "
-            + "if [ -f \"$d/bin/oskar\" ]; then exec bash \"$d/bin/oskar\" start; "
-            + "elif [ -x /usr/bin/oskar ]; then exec /usr/bin/oskar start; "
-            + "else exit 127; fi"]
-        onExited: (exitCode, exitStatus) => {
-            sawExit = true
-            if (exitCode !== 0 || exitStatus !== 0)
-                root.flashRefused(UiStrings.tr("hint.retryFailed", root.uiLang))
-        }
-        onRunningChanged: {
-            if (!running && !sawExit)
-                root.flashRefused(UiStrings.tr("hint.retryFailed", root.uiLang))
-        }
+    HelperPresence {
+        id: helperPresence
+        connected: keyboard.serviceConnected
+        inputReady: keyboard.inputReady
+        incompatible: keyboard.serviceIncompatible
+        onRetryFailed: root.flashRefused(UiStrings.tr("hint.retryFailed", root.uiLang))
     }
 
-    function retryService() {
-        if (retryProcess.running) return
-        retryProcess.sawExit = false
-        retryProcess.running = true
-    }
+    function retryService() { helperPresence.retry() }
 
     function copyInstallCommand() {
         var cmd = root.installCommand
@@ -1376,98 +1340,6 @@ Item {
     }
 
     Process {
-        id: unitProbe
-        property bool sawExit: false
-        // Whether the helper's user unit exists at all: exit 0 = not-found,
-        // exit 1 = installed unit, exit 2 = systemctl error (keeps retrying
-        // instead of misclassifying an error as installed).
-        command: ["bash", "-c",
-            "st=$(systemctl --user show oskar.service -p LoadState --value 2>/dev/null) || exit 2; "
-            + "[ -n \"$st\" ] || exit 2; "
-            + "[ \"$st\" = not-found ]"]
-        onExited: (exitCode, exitStatus) => {
-            sawExit = true
-            unitProbeWatchdog.stop()
-            if (exitStatus === 0 && exitCode === 0) {
-                root.serviceMissing = true
-                root.unitKnownInstalled = false
-            } else if (exitStatus === 0 && exitCode === 1) {
-                root.serviceMissing = false
-                root.unitKnownInstalled = true
-            }
-            root.unitProbeSettled = true
-        }
-        onRunningChanged: {
-            if (running) {
-                sawExit = false
-                unitProbeWatchdog.restart()
-            } else {
-                unitProbeWatchdog.stop()
-                // Failed spawn (no onExited) must not trap first-run in "starting".
-                if (!sawExit) root.unitProbeSettled = true
-            }
-        }
-    }
-    Timer {
-        id: unitProbeWatchdog
-        interval: 3000
-        repeat: false
-        onTriggered: {
-            if (unitProbe.running) unitProbe.running = false
-            root.unitProbeSettled = true
-        }
-    }
-    // The unit probe's answer: the user unit is not installed at all
-    // (systemd LoadState not-found). The keyboard reads it IN, for its
-    // lifecycle kind.
-    property bool serviceMissing: false
-    // False until the first unit probe exits or a helper connects, preventing
-    // a brief "not running" flash before "not installed" lands.
-    property bool unitProbeSettled: false
-    // Once the unit is known to exist, a stopped helper needs no more
-    // probes until the next connection; only a missing unit keeps asking.
-    property bool unitKnownInstalled: false
-    // Asks at once and then every few seconds while the helper is disconnected —
-    // driven directly off disconnected state (never lifecycleKind) so probing
-    // runs while lifecycleKind holds in "starting".
-    Timer {
-        interval: 5000
-        repeat: true
-        triggeredOnStart: true
-        running: !keyboard.inputReady && !keyboard.serviceConnected
-            && !keyboard.serviceIncompatible
-        onTriggered: {
-            if (unitProbe.running) return
-            if (root.unitProbeSettled && !root.serviceMissing && root.unitKnownInstalled)
-                return
-            unitProbe.running = true
-        }
-    }
-    Connections {
-        target: keyboard
-        function onServiceConnectedChanged() {
-            if (keyboard.serviceConnected) {
-                root.serviceMissing = false
-                root.unitKnownInstalled = false
-                root.unitProbeSettled = true
-            }
-        }
-    }
-
-    Process {
-        id: lifecycleProbe
-        // One startup check for the installed lifecycle command (ticket
-        // 32): present as /usr/bin/oskar from the package and as
-        // ~/.local/bin/oskar after any source install.sh. Reruns are
-        // pointless — installation paths do not appear mid-session.
-        command: ["bash", "-c",
-            "test -x /usr/bin/oskar || test -x \"$HOME/.local/bin/oskar\""]
-        onExited: (exitCode, exitStatus) => {
-            root.lifecycleCommandAvailable = exitCode === 0 && exitStatus === 0
-        }
-    }
-
-    Process {
         id: depSetup
         // The app-id is omitted: xdg-terminal-exec resolves the
         // preferred terminal on its own and the title is enough context.
@@ -2267,9 +2139,9 @@ Item {
                 // blank cap.
                 superMark: root.superMark
                 // Whether the helper's user unit exists at all: the
-                // panel's unit probe answers it, the lifecycle kind reads it.
-                serviceMissing: root.serviceMissing
-                unitProbing: !root.unitProbeSettled
+                // panel's HelperPresence answers it, the lifecycle kind reads it.
+                serviceMissing: helperPresence.serviceMissing
+                unitProbing: !helperPresence.settled
                 // Dwell-to-type: the caps' rest-to-type
                 // behaviour and its delay, resolved override over default
                 // above and handed down as one voice — the keyboard owns
