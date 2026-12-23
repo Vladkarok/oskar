@@ -591,6 +591,32 @@ for ambient in "" "$sandbox/elsewhere"; do
   rm -rf "$root/daemon/target" "$sandbox/elsewhere"
 done
 
+# ---- what became of the helper travels over a descriptor, never a path ----
+for verb in install upgrade; do
+  printf 'precious\n' > "$sandbox/precious"; ln -sfn "$sandbox/precious" "$sandbox/precious-link"
+  reset; mkdir -p "$(dirname "$reg")"; ln -s "$root" "$reg"
+  cmd=("$root/install.sh" --prebuilt "$matching"); [[ "$verb" == upgrade ]] && cmd=("$root/bin/oskar" upgrade --prebuilt "$matching")
+  check "$verb with OSKAR_HELPER_OUTCOME_FILE naming a symlink: exit 0" "$(sbx OSKAR_HELPER_OUTCOME_FILE="$sandbox/precious-link" bash "${cmd[@]}" >"$sandbox/out" 2>&1; echo $?)" 0
+  check "  the link and the file behind it are untouched" "$(readlink "$sandbox/precious-link") $(cat "$sandbox/precious")" "$sandbox/precious precious"
+done
+reset
+check "install.sh reports a new helper on OSKAR_HELPER_OUTCOME_FD" "$(sbx OSKAR_HELPER_OUTCOME_FD=7 bash "$root/install.sh" --prebuilt "$matching" 7>"$sandbox/fd" >"$sandbox/out" 2>&1; echo $?)$(cat "$sandbox/fd")" 0installed
+check "  and a kept one" "$(sbx OSKAR_HELPER_OUTCOME_FD=7 bash "$root/install.sh" 7>"$sandbox/fd" >"$sandbox/out" 2>&1; echo $?)$(cat "$sandbox/fd")" 0kept
+for bad in 0 1 2 08 x '7;id' 9; do
+  check "OSKAR_HELPER_OUTCOME_FD='$bad' (no channel): the install still succeeds, the bare word is not printed" "$(sbx OSKAR_HELPER_OUTCOME_FD="$bad" bash "$root/install.sh" --prebuilt "$matching" 9>&- >"$sandbox/out" 2>&1; echo $?)$(grep -c '^installed$' "$sandbox/out")" 00
+done
+# Interrupted mid-build, by a signal to the whole process group as Ctrl-C
+# sends it: nothing is left in the temporary directory.
+if command -v setsid >/dev/null 2>&1; then
+  mkdir -p "$sandbox/killcargo"
+  for sig in INT TERM; do
+    printf '#!/bin/sh\necho building > "%s/reached"\nkill -%s 0\nsleep 5\n' "$sandbox" "$sig" > "$sandbox/killcargo/cargo"; chmod +x "$sandbox/killcargo/cargo"
+    reset; mkdir -p "$(dirname "$reg")"; ln -s "$root" "$reg"; rm -f "$sandbox/reached"; rm -rf "$sandbox/tmp"; mkdir "$sandbox/tmp"
+    tpath="$sandbox/bin:$sandbox/killcargo:$sandbox/toolbox" sbx "$(command -v setsid)" -w bash "$root/bin/oskar" upgrade >"$sandbox/out" 2>&1
+    check "upgrade interrupted by SIG$sig during the build leaves no temporary file" "$(cat "$sandbox/reached") $(command ls -A "$sandbox/tmp" | wc -l)" "building 0"
+  done
+else skip "upgrade interrupted during the build (no setsid)"; fi
+
 # ---- oskar upgrade never calls a kept helper an upgrade ----
 reset; run --prebuilt "$matching" >/dev/null; mkdir -p "$(dirname "$reg")"; ln -s "$root" "$reg"
 hsum="$(sum "$helper")"; : > "$sandbox/systemctl.log"; : > "$sandbox/omarchy.log"

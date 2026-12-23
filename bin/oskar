@@ -623,8 +623,21 @@ take_prebuilt() {
   [[ -f "$1" ]] || die "no such file: $1"
   PREBUILT="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 }
+# install.sh's own word on the helper, "installed" or "kept": cargo on PATH
+# says nothing about what it did. It comes back through an inherited
+# descriptor. The file behind it is unlinked before install.sh starts, so
+# an interrupted build leaves nothing behind and no trap is needed.
+HELPER_OUTCOME=installed
 run_install_sh() {
-  bash "$PAYLOAD/install.sh" ${PREBUILT:+--prebuilt "$PREBUILT"}
+  local report out back status=0
+  report="$(mktemp)" || return 1
+  exec {out}>"$report" {back}<"$report" || return 1
+  rm -f -- "$report"
+  OSKAR_HELPER_OUTCOME_FD="$out" \
+    bash "$PAYLOAD/install.sh" ${PREBUILT:+--prebuilt "$PREBUILT"} || status=$?
+  read -r HELPER_OUTCOME <&"$back" || HELPER_OUTCOME=""
+  exec {out}>&- {back}<&-
+  return "$status"
 }
 
 cmd_setup() {
@@ -682,7 +695,7 @@ cmd_upgrade() {
     esac
   done
   detect_mode
-  local target report helper_outcome=installed
+  local target
   target="$(registration_target)"
   # An `omarchy plugin add` clone is this install's registration itself.
   registration_is_payload_clone && target="$PAYLOAD"
@@ -699,11 +712,7 @@ incompatible halves; run: oskar setup --migrate-source"
   fi
 
   if [[ "$MODE" == "source" ]]; then
-    # install.sh's own word: cargo on PATH says nothing about what it did.
-    report="$(mktemp)"
-    OSKAR_HELPER_OUTCOME_FILE="$report" run_install_sh ||
-      { rm -f -- "$report"; die "install.sh did not finish; nothing was restarted"; }
-    helper_outcome="$(<"$report")"; rm -f -- "$report"
+    run_install_sh || die "install.sh did not finish; nothing was restarted"
   else
     systemctl --user daemon-reload
     say "unit definitions reloaded"
@@ -728,7 +737,7 @@ incompatible halves; run: oskar setup --migrate-source"
   else
     warn "could not restart the shell; run: omarchy restart shell"
   fi
-  [[ "$helper_outcome" == installed ]] || die "panel updated, helper NOT updated. \
+  [[ "$HELPER_OUTCOME" == installed ]] || die "panel updated, helper NOT updated. \
 To update it: omarchy pkg add rust, then oskar upgrade; or, without cargo, \
 oskar upgrade --prebuilt <tarball>"
   say "upgrade complete ($MODE payload)"

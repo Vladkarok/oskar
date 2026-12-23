@@ -328,11 +328,13 @@ else
   echo "Helper $helper_outcome. It will start with your next graphical session."
 fi
 
-# `oskar upgrade` names a file here to learn what became of the helper:
-# "installed", or "kept" when nothing could supply a newer one. Keeping it
-# is a success for this script and not one for an upgrade.
-if [[ -n "${OSKAR_HELPER_OUTCOME_FILE:-}" ]]; then
-  printf '%s\n' "$helper_outcome" > "$OSKAR_HELPER_OUTCOME_FILE"
+# `oskar upgrade` opens a descriptor and names it here to learn what became
+# of the helper: "installed", or "kept" when nothing could supply a newer
+# one. Keeping it is a success for this script and not one for an upgrade.
+# A descriptor, not a path: a path left in the environment would be written.
+if [[ "${OSKAR_HELPER_OUTCOME_FD:-}" =~ ^[1-9][0-9]*$ ]] && ((OSKAR_HELPER_OUTCOME_FD > 2)); then
+  { printf '%s\n' "$helper_outcome" >&"$OSKAR_HELPER_OUTCOME_FD"; } 2>/dev/null \
+    || echo "install.sh: could not report on descriptor $OSKAR_HELPER_OUTCOME_FD (OSKAR_HELPER_OUTCOME_FD); the install itself is done" >&2
 else
   # The shell keeps the panel it loaded until it restarts. Said, never done:
   # when to restart it is the user's choice. `oskar upgrade` does it itself.
