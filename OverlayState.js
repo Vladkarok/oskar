@@ -11,6 +11,7 @@
 //   popoverOpen:       bool
 //   emojiOpen:         bool
 //   emojiSearchArmed:  bool
+//   emojiArmSeq:       int, counts arms so a late callback knows its own
 //   customEditorField: string
 //   customEditorLabel: string
 //   hexEditing:        bool
@@ -23,6 +24,7 @@ function initial() {
         popoverOpen: false,
         emojiOpen: false,
         emojiSearchArmed: false,
+        emojiArmSeq: 0,
         customEditorField: "",
         customEditorLabel: "",
         hexEditing: false,
@@ -89,6 +91,7 @@ function finalize(prev, next, actions) {
             popoverOpen: next.popoverOpen,
             emojiOpen: next.emojiOpen,
             emojiSearchArmed: next.emojiSearchArmed,
+            emojiArmSeq: next.emojiArmSeq,
             customEditorField: next.customEditorField,
             customEditorLabel: next.customEditorLabel,
             hexEditing: next.hexEditing,
@@ -105,6 +108,7 @@ function clone(state) {
         popoverOpen: state.popoverOpen,
         emojiOpen: state.emojiOpen,
         emojiSearchArmed: state.emojiSearchArmed,
+        emojiArmSeq: state.emojiArmSeq,
         customEditorField: state.customEditorField,
         customEditorLabel: state.customEditorLabel,
         hexEditing: state.hexEditing,
@@ -232,6 +236,7 @@ function armEmojiSearch(state) {
         return { state: state, actions: [] }
     var next = clone(state)
     next.emojiSearchArmed = true
+    next.emojiArmSeq = state.emojiArmSeq + 1
     return finalize(state, next, [])
 }
 
@@ -298,7 +303,12 @@ function focusPrimeFired(state) {
 }
 
 /// A pick settled: the search gives the keyboard back, and the query stands,
-/// so the tile under a parked pointer never becomes another emoji.
-function emojiPickSettled(state) {
-    return disarmEmojiSearch(state, false)
+/// so the tile under a parked pointer never becomes another emoji. With
+/// `closeAfterPick` the page closes too. `pickArmSeq` is `emojiArmSeq` as it
+/// was at the pick: a search armed since then is the user typing again, and a
+/// late settle takes neither the keyboard nor the page from it.
+function emojiPickSettled(state, pickArmSeq, closeAfterPick) {
+    if (emojiSearchActive(state) && pickArmSeq !== state.emojiArmSeq)
+        return { state: state, actions: [] }
+    return closeAfterPick ? closeEmoji(state) : disarmEmojiSearch(state, false)
 }

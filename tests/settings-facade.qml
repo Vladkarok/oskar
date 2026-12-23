@@ -332,7 +332,7 @@ QtObject {
             u.focusPrimeFired()
 
             suite.events = []
-            u.emojiPickSettled()
+            u.emojiPickSettled(u.emojiArmSeq, false)
             T.equal(u.emojiOpen, true)
             T.equal(u.emojiSearchArmed, false)
             T.equal(u.focusMode, "none")
@@ -341,7 +341,7 @@ QtObject {
             // The panel disarms before it delivers, so a pick usually
             // settles on an already released search: nothing left to do.
             suite.events = []
-            u.emojiPickSettled()
+            u.emojiPickSettled(u.emojiArmSeq, false)
             T.equal(u.emojiOpen, true)
             T.deepEqual(suite.events, [])
 
@@ -350,6 +350,75 @@ QtObject {
             u.escapeEmoji()
             T.equal(u.emojiOpen, true)
             T.equal(suite.events.indexOf("emoji:clear") >= 0, true)
+        })
+
+        T.test("a pick settling after the search was armed again leaves that search alone", function () {
+            [false, true].forEach(function (closeAfterPick) {
+                suite.reset({})
+                u.toggleEmoji()
+                u.armEmojiSearch()
+                // The pick: the panel disarms, then hands it over.
+                u.disarmEmojiSearch(false)
+                var pickSeq = u.emojiArmSeq
+                u.armEmojiSearch()
+                u.focusPrimeFired()
+
+                suite.events = []
+                u.emojiPickSettled(pickSeq, closeAfterPick)
+                T.equal(u.emojiOpen, true, "page, close " + closeAfterPick)
+                T.equal(u.emojiSearchArmed, true, "search, close " + closeAfterPick)
+                T.equal(u.focusMode, "on-demand", "focus, close " + closeAfterPick)
+                T.deepEqual(suite.events, [])
+
+                // The page closed and opened again in between is no different.
+                u.toggleEmoji()
+                u.toggleEmoji()
+                u.armEmojiSearch()
+                u.emojiPickSettled(pickSeq, closeAfterPick)
+                T.equal(u.emojiSearchActive, true, "reopened, close " + closeAfterPick)
+            })
+        })
+
+        T.test("queued picks settle against the search each was made from", function () {
+            suite.reset({})
+            u.toggleEmoji()
+            u.armEmojiSearch()
+            u.disarmEmojiSearch(false)
+            var first = u.emojiArmSeq
+            u.armEmojiSearch()
+            var second = u.emojiArmSeq
+            T.equal(second !== first, true, "each arming is its own")
+            u.emojiPickSettled(first, true)
+            T.equal(u.emojiSearchActive, true)
+            u.emojiPickSettled(second, false)
+            T.equal(u.emojiSearchActive, false)
+            T.equal(u.emojiOpen, true)
+        })
+
+        T.test("close after pick closes the page unless a newer search is armed", function () {
+            suite.reset({})
+            u.toggleEmoji()
+            u.armEmojiSearch()
+            suite.events = []
+            u.emojiPickSettled(u.emojiArmSeq, true)
+            T.equal(u.emojiOpen, false)
+            T.equal(u.emojiSearchArmed, false)
+            T.deepEqual(suite.events, ["park:popover", "prime:stop"])
+
+            // Armed again and let go again: no search left to protect.
+            u.toggleEmoji()
+            u.armEmojiSearch()
+            u.disarmEmojiSearch(false)
+            var pickSeq = u.emojiArmSeq
+            u.armEmojiSearch()
+            u.disarmEmojiSearch(false)
+            u.emojiPickSettled(pickSeq, true)
+            T.equal(u.emojiOpen, false)
+
+            // A pick from the browsed grid, no search ever armed for it.
+            u.toggleEmoji()
+            u.emojiPickSettled(u.emojiArmSeq, true)
+            T.equal(u.emojiOpen, false)
         })
 
         T.test("custom colour editor snapshots oldColor before notifying open and cycles through empty when switching fields", function () {

@@ -421,6 +421,23 @@ QtObject {
             T.equal(next.state.clientClass, "steam_proton")
         })
 
+        T.test("each pick completes with the arm generation it was made under", function () {
+            var a = ClipboardPaste.txnPick(ClipboardPaste.txnInitial(),
+                "😀", "foot", "read", 1)
+            var b = ClipboardPaste.txnPick(a.state, "🔥", "foot", "read", 2)
+            T.equal(b.action, "queued")
+            var ready = ClipboardPaste.txnSnapshotted(b.state, b.state.seq, { text: "x" })
+            var retried = ClipboardPaste.txnServed(ready.state, ready.state.seq, "x")
+            var served = ClipboardPaste.txnServed(retried.state, retried.state.seq, "😀")
+            var first = ClipboardPaste.txnChordDone(served.state, served.state.seq, true)
+            T.equal(first.action, "completed")
+            T.equal(first.armSeq, 1)
+            var next = ClipboardPaste.txnNext(first.state)
+            served = ClipboardPaste.txnServed(next.state, next.state.seq, "🔥")
+            T.equal(ClipboardPaste.txnChordDone(
+                served.state, served.state.seq, true).armSeq, 2)
+        })
+
         T.test("a pick whose class did not resolve carries the empty class, never a guess", function () {
             // focusedClientClass() could not name the client: the empty
             // class rides the transaction so the routing table applies its

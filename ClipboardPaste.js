@@ -121,9 +121,9 @@ function readTimedOut(state, seq, target) {
 // moment, the same derivation the paste chord's shape table uses — and
 // the arrival dispatches with the carried value; it must never be
 // re-derived when the verify lands, since that second opinion can
-// disagree with the click's. Queued picks queue `{emoji, clientClass}`
-// pairs, so promotion is not a re-derivation either; terminal outcomes
-// carry nothing.
+// disagree with the click's. `armSeq` rides along the same way: the emoji
+// search's arm generation at the click, handed back only by a completion.
+// Queued picks queue all three, so promotion is not a re-derivation either.
 //
 // The clipboard a pick replaces. A delivered pick leaves its emoji in the
 // clipboard — that is how an emoji picker works, and putting the old
@@ -161,7 +161,7 @@ function readTimedOut(state, seq, target) {
 // serves the pick; a check that stalls or serves anything else writes
 // nothing.
 function txnInitial() {
-    return { seq: 0, phase: "idle", pending: "", clientClass: "",
+    return { seq: 0, phase: "idle", pending: "", clientClass: "", armSeq: 0,
         attempts: 0, queue: [], before: { none: "unread" }, observed: "none",
         restoreCheck: null }
 }
@@ -169,7 +169,7 @@ function txnInitial() {
 function txnWith(state, changes) {
     var next = {
         seq: state.seq, phase: state.phase, pending: state.pending,
-        clientClass: state.clientClass, attempts: state.attempts,
+        clientClass: state.clientClass, armSeq: state.armSeq, attempts: state.attempts,
         queue: state.queue, before: state.before, observed: state.observed,
         restoreCheck: state.restoreCheck
     }
@@ -183,7 +183,7 @@ var NO_SNAPSHOT = { none: "unread" }
 // queued pick, which inherits it.
 function txnIdle(state, changes) {
     var idle = txnWith(state, { phase: "idle", pending: "", clientClass: "",
-        attempts: 0, observed: "none" })
+        armSeq: 0, attempts: 0, observed: "none" })
     if (idle.queue.length === 0) idle.before = NO_SNAPSHOT
     return changes ? txnWith(idle, changes) : idle
 }
@@ -276,7 +276,7 @@ var READ_SCRIPT = "h=x-kde-passwordmanagerhint; "
     + "printf %s \"${data%.}\""
 var READ_SECRET_EXIT = 3
 
-function txnPick(state, emoji, clientClass, before) {
+function txnPick(state, emoji, clientClass, before, armSeq) {
     var payload = String(emoji || "")
     var cls = String(clientClass || "")
     // An empty payload is refused rather than queued: nothing could ever
@@ -293,7 +293,7 @@ function txnPick(state, emoji, clientClass, before) {
             return { state: state, action: "refused-full" }
         return {
             state: txnWith(state, {
-                queue: state.queue.concat([{ emoji: payload, clientClass: cls }])
+                queue: state.queue.concat([{ emoji: payload, clientClass: cls, armSeq: armSeq }])
             }),
             action: "queued"
         }
@@ -305,7 +305,7 @@ function txnPick(state, emoji, clientClass, before) {
     return {
         state: txnWith(state, {
             seq: state.seq + 1, phase: reading ? "snapshotting" : "publishing",
-            pending: payload, clientClass: cls, attempts: 0,
+            pending: payload, clientClass: cls, armSeq: armSeq, attempts: 0,
             before: reading ? NO_SNAPSHOT : snapshotOf(before),
             observed: "none", restoreCheck: null
         }),
@@ -381,7 +381,7 @@ function txnChordDone(state, seq, success) {
     if (success === true) {
         var done = txnIdle(state)
         if (done.queue.length > 0) done.before = { text: state.pending }
-        return { state: done, action: "completed", emoji: state.pending }
+        return { state: done, action: "completed", emoji: state.pending, armSeq: state.armSeq }
     }
     var owed = checkFor(state)
     return { state: txnIdle(state, { restoreCheck: owed.check }), action: "cancelled",
@@ -418,7 +418,7 @@ function txnNext(state) {
     var pick = state.queue[0]
     var next = txnWith(state, {
         seq: state.seq + 1, phase: "publishing", pending: pick.emoji,
-        clientClass: pick.clientClass, attempts: 0, observed: "none",
+        clientClass: pick.clientClass, armSeq: pick.armSeq, attempts: 0, observed: "none",
         queue: state.queue.slice(1)
     })
     return { state: next, action: "publish", emoji: pick.emoji }

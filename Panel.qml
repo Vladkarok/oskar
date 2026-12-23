@@ -247,21 +247,15 @@ Item {
             // with a SIGSEGV, and there is no reason for it to run inside
             // one. Capture the arm generation so a late callback cannot disarm
             // a fresher search click.
-            var armGen = root.emojiArmSeq
+            var armGen = settingsSurfaces.emojiArmSeq
             Qt.callLater(function () {
-                if (root.emojiSearchActive && root.emojiArmSeq === armGen) {
+                if (root.emojiSearchActive && settingsSurfaces.emojiArmSeq === armGen) {
                     settingsSurfaces.disarmEmojiSearch(false)
                     console.log("[oskar] emoji search disarmed: focus moved to",
                         root.focusedClientClass() || "an unnamed client")
                 }
             })
         }
-    }
-    property int emojiArmSeq: 0
-    onEmojiSearchActiveChanged: if (emojiSearchActive) emojiArmSeq += 1
-
-    function emojiPickSettled() {
-        settingsSurfaces.emojiPickSettled()
     }
 
     function applyEmojiSearchInput(action, text) {
@@ -1109,10 +1103,9 @@ Item {
         pasteChordStart: (wmClass, done) => keyboard.pasteCurrent(wmClass, done)
         insertLocalText: (text) => root.insertLocalClipboardText(text)
 
-        onPickSettled: function (emoji) {
+        onPickSettled: function (emoji, armSeq) {
             root.recordEmojiSuccess(emoji)
-            root.emojiPickSettled()
-            if (root.emojiCloseAfterPick) settingsSurfaces.closeEmoji()
+            settingsSurfaces.emojiPickSettled(armSeq, root.emojiCloseAfterPick)
         }
     }
 
@@ -2860,7 +2853,8 @@ Item {
                     ? EmojiGrid.entryForTone(entry, root.emojiSkinTone,
                         EmojiGrid.allEntries()) : entry
                 if (root.emojiSearchActive) settingsSurfaces.disarmEmojiSearch(false)
-                clipboardHost.requestEmojiPick(delivered.emoji, root.focusedClientClass())
+                clipboardHost.requestEmojiPick(delivered.emoji, root.focusedClientClass(),
+                    settingsSurfaces.emojiArmSeq)
             }
             onSkinToneChosen: function (tone) { root.chooseEmojiSkinTone(tone) }
             onDismissed: settingsSurfaces.closeEmoji()

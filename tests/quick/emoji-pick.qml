@@ -17,6 +17,8 @@ Item {
     property var delivered: []
     property int settled: 0
     property bool armedAtDelivery: false
+    property int pickArmSeq: 0
+    property bool closeAfterPick: false
 
     QtObject {
         id: tk
@@ -66,6 +68,7 @@ Item {
             if (overlaySurfaces.emojiSearchActive)
                 overlaySurfaces.disarmEmojiSearch(false)
             root.armedAtDelivery = overlaySurfaces.emojiSearchArmed
+            root.pickArmSeq = overlaySurfaces.emojiArmSeq
             root.delivered = root.delivered.concat([entry.emoji])
             settle.restart()
         }
@@ -77,7 +80,7 @@ Item {
         id: settle
         interval: 150
         onTriggered: {
-            overlaySurfaces.emojiPickSettled()
+            overlaySurfaces.emojiPickSettled(root.pickArmSeq, root.closeAfterPick)
             root.settled += 1
         }
     }
@@ -110,6 +113,7 @@ Item {
             wait(100)
             root.delivered = []
             root.settled = 0
+            root.closeAfterPick = false
             expected = page.gridEntries[0].emoji
             verify(expected !== EmojiGrid.groupEntries(EmojiGrid.allEntries(),
                 page.activeGroup)[0].emoji,
@@ -137,6 +141,30 @@ Item {
             tryCompare(root, "settled", 2, 2000)
             compare(root.delivered, [expected, expected])
             compare(root.armedAtDelivery, false)
+        }
+
+        function test_late_settle_spares_a_search_armed_again_data() {
+            return [{ tag: "stays open", close: false },
+                { tag: "close after pick", close: true }]
+        }
+
+        function test_late_settle_spares_a_search_armed_again(data) {
+            root.closeAfterPick = data.close
+            mouseClick(grid, grid.cellWidth * 0.45, grid.cellHeight * 0.45)
+            compare(root.delivered, [expected])
+            compare(root.settled, 0)
+            overlaySurfaces.armEmojiSearch()
+            mouseMove(root, 799, 599)
+            tryCompare(root, "settled", 1, 2000)
+            verify(page.visible)
+            verify(page.searchArmed)
+        }
+
+        function test_close_after_pick_closes_the_page() {
+            root.closeAfterPick = true
+            mouseClick(grid, grid.cellWidth * 0.45, grid.cellHeight * 0.45)
+            tryCompare(root, "settled", 1, 2000)
+            verify(!page.visible)
         }
 
         function test_escape_clears_the_kept_query() {

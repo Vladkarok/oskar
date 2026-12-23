@@ -22,6 +22,7 @@ QtObject {
     readonly property bool emojiOpen: overlay.emojiOpen
     readonly property bool emojiSearchArmed: overlay.emojiSearchArmed
     readonly property bool emojiSearchActive: OverlayState.emojiSearchActive(overlay)
+    readonly property int emojiArmSeq: overlay.emojiArmSeq
     readonly property bool hexEditing: overlay.hexEditing
     readonly property string hexEditField: overlay.hexEditField
     readonly property string customEditorField: overlay.customEditorField
@@ -103,7 +104,9 @@ QtObject {
     function disarmEmojiSearch(clearQuery) {
         step(OverlayState.disarmEmojiSearch(overlay, clearQuery === true))
     }
-    function emojiPickSettled() { step(OverlayState.emojiPickSettled(overlay)) }
+    function emojiPickSettled(pickArmSeq, closeAfterPick) {
+        step(OverlayState.emojiPickSettled(overlay, pickArmSeq, closeAfterPick === true))
+    }
     function escapeEmoji() { step(OverlayState.escapeEmoji(overlay)) }
     function dismissOutside() { step(OverlayState.dismissOutside(overlay)) }
     function backdropClick() { step(OverlayState.backdropClick(overlay)) }

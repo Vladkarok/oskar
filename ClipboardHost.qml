@@ -37,7 +37,7 @@ Item {
     property bool wlCopyMissing: false
     readonly property bool wlClipboardMissing: wlPasteMissing || wlCopyMissing
 
-    signal pickSettled(string emoji)
+    signal pickSettled(string emoji, int armSeq)
 
     // ---- Paste-chip click & panel-local read ----
 
@@ -286,11 +286,11 @@ Item {
         return ClipboardPaste.snapshotPlan(root.chip.kind, refreshing)
     }
 
-    function requestEmojiPick(emoji, clientClass) {
-        request(emoji, clientClass, undefined)
+    function requestEmojiPick(emoji, clientClass, armSeq) {
+        request(emoji, clientClass, undefined, armSeq)
     }
 
-    function request(emoji, clientClass, before) {
+    function request(emoji, clientClass, before, armSeq) {
         if (root.wlClipboardMissing) {
             // Re-probe so installing wl-clipboard mid-session recovers without
             // having to close and reopen the panel.
@@ -305,7 +305,7 @@ Item {
         }
         var plan = before !== undefined ? before : snapshotPlan()
         var picked = ClipboardPaste.txnPick(
-            root.emojiTxnState, emoji, clientClass, plan)
+            root.emojiTxnState, emoji, clientClass, plan, armSeq)
         root.emojiTxnState = picked.state
         if (picked.action === "queued") {
             console.log("[oskar] emoji pick queued behind an unfinished paste")
@@ -400,7 +400,7 @@ Item {
         var done = ClipboardPaste.txnChordDone(root.emojiTxnState, seq, success)
         root.emojiTxnState = done.state
         if (done.action === "completed") {
-            root.pickSettled(done.emoji)
+            root.pickSettled(done.emoji, done.armSeq)
         } else if (done.action === "cancelled") {
             console.warn("[oskar] emoji paste chord refused or aborted; no usage recorded")
             restoreClipboard(done.restore)
