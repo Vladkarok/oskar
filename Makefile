@@ -14,8 +14,14 @@
 # here: package() writes only files; activation is the explicit, idempotent
 # user action `oskar setup`.
 
-HELPER := daemon/target/release/oskar-daemon
 DESTDIR ?=
+
+# The helper is built for the host triple into daemon/target, and staged from
+# exactly there, whatever CARGO_TARGET_DIR, CARGO_BUILD_TARGET or a cargo
+# config names: the same rule as install.sh. A shell fragment that sets
+# $$host, asked from daemon/ as cargo is, or fails the recipe.
+RESOLVE_HOST = host=$$(cd daemon && rustc -vV | sed -n 's/^host: //p'); \
+	[ -n "$$host" ] || { echo "make: rustc did not report the host target; nothing was built or staged" >&2; exit 1; }
 
 PLUGIN_RUNTIME := Panel.qml BarWidget.qml Keyboard.qml HelperLink.qml HelperPresence.qml PasteChords.qml PrivateSaves.qml PrivateSaves.js ClipboardHost.qml HoldMenu.qml KeyboardLayout.js \
 	KeyboardSession.js ModifierReducer.js Config.js Theme.qml \
@@ -33,10 +39,17 @@ PLUGIN_RUNTIME := Panel.qml BarWidget.qml Keyboard.qml HelperLink.qml HelperPres
 .PHONY: build check stage install
 
 build:
-	cargo build --release --locked --manifest-path daemon/Cargo.toml
+	@$(RESOLVE_HOST); set -ex; cd daemon; unset CARGO_BUILD_TARGET; \
+	cargo build --locked --release \
+		--manifest-path "$(CURDIR)/daemon/Cargo.toml" \
+		--target-dir "$(CURDIR)/daemon/target" --target "$$host"
 
+# The suites' own `cargo test` takes its target from the environment, which
+# outranks a cargo config.
 check: build
-	./tools/run-tests.sh
+	@$(RESOLVE_HOST); set -x; \
+	CARGO_BUILD_TARGET="$$host" CARGO_TARGET_DIR="$(CURDIR)/daemon/target" \
+		./tools/run-tests.sh
 
 # The packaged unit differs from the source-install unit in exactly one
 # line: ExecStart points at the packaged helper instead of %h/.local.
@@ -44,7 +57,8 @@ check: build
 # reviewed source.
 stage: build
 	install -Dm755 bin/oskar "$(DESTDIR)/usr/bin/oskar"
-	install -Dm755 "$(HELPER)" \
+	@$(RESOLVE_HOST); set -x; \
+	install -Dm755 "daemon/target/$$host/release/oskar-daemon" \
 		"$(DESTDIR)/usr/lib/oskar/oskar-daemon"
 	install -Dm644 systemd/oskar.service \
 		"$(DESTDIR)/usr/lib/systemd/user/oskar.service.tmp"

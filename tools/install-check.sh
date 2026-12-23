@@ -808,6 +808,125 @@ reset
 check "oskar setup with qt6-declarative 6.12.0-1: refused, exit 1" "$(STUB_QT_VER=6.12.0-1 oskar setup --prebuilt "$matching")" 1
 check "  nothing written and nothing registered" "$(written)$(link_is "$reg")" untouchednone
 
+# ---- the fixed record path: only a record is ever rewritten ----
+# An unrelated or damaged file there stops the install; it is not dropped.
+bad_record() { # <name> <maker>
+  record_refusal "$1" "mkdir -p \"\$(dirname \"\$record_file\")\"; $2; command cp \"\$record_file\" \"\$sandbox/record.before\""
+  check "  it says which file is no install record" "$(grep -c -F "$record_file is not an OSKar install record" "$sandbox/out")" 1
+  check "  write and forget refuse too" "$(rec write "$unit")$(rec forget "$unit")" 11
+  check "  the file is byte-identical, and nothing is left beside it" "$(cmp -s "$sandbox/record.before" "$record_file" && echo same)$(command ls -A "$(dirname "$record_file")" | wc -l)" same1
+}
+good_row="link"$'\t'"dest"$'\t'"/abs/path"
+bad_record "path holds personal notes" 'printf "personal notes\n" > "$record_file"'
+bad_record "with one foreign line after a good one" 'printf "%s\nmy note\n" "$good_row" > "$record_file"'
+bad_record "with a malformed digest" 'printf "file\tnot-a-sha256\t/abs/path\n" > "$record_file"'
+bad_record "with a fourth field" 'printf "%s\textra\n" "$good_row" > "$record_file"'
+bad_record "with a NUL byte" 'printf "link\tde\0st\t/abs/path\n" > "$record_file"'
+if dir_modes_bind; then
+record_refusal "that cannot be read" 'mkdir -p "$(dirname "$record_file")"; printf "secret\n" > "$record_file"; chmod 000 "$record_file"'
+chmod 600 "$record_file"
+check "  the file is unchanged" "$(cat "$record_file")" secret
+else skip "a record that cannot be read (file modes do not bind this user)"; fi
+reset; run --prebuilt "$matching" >/dev/null; printf 'my note\n' >> "$record_file"
+check "a damaged record proves nothing" "$(rec matches "$unit")$(rec lookup "$unit")" 11
+check "  uninstall removes nothing and names the record" "$(unrun)$([[ -e "$unit" && -e "$helper" && -L "$cli" ]] && echo kept)$(grep -c -F "$record_file is not an OSKar install record" "$sandbox/out")" 3kept1
+reset; mkdir -p "$(dirname "$record_file")"; : > "$record_file"
+check "an empty record file: install succeeds and records" "$(run --prebuilt "$matching")$(wc -l < "$record_file")" 03
+reset; mkdir -p "$(dirname "$record_file")"; printf '%s' "$good_row" > "$record_file"
+check "a valid record without a final newline keeps its line" "$(run --prebuilt "$matching")$(grep -c -x -F "$good_row" "$record_file")$(wc -l < "$record_file")" 014
+
+# ---- oskar help, status and doctor with a tool missing ----
+reset
+helpfor() { sbx bash "$root/bin/oskar" help | sed -n "/^  $1 /,/^  $2 /p" | sed '$d' | tr -s ' \n' ' '; }
+check "help: setup warns and exits 0 over a kept helper" "$(helpfor setup upgrade | grep -c 'Warns and exits 0 when')$(helpfor setup upgrade | grep -c 'xits 1')" 10
+check "help: upgrade exits 1 over one" "$(helpfor upgrade status | grep -c 'Exits 1 when a source install')" 1
+python3 -I -c 'import os, socket, sys; os.makedirs(os.path.dirname(sys.argv[1])); socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$sandbox/run/oskar/control.sock"
+check "status without socat: exit 0, socat named, no mismatch" "$(oskar status)$(grep -c 'protocol:.*socat is not installed' "$sandbox/out")$(grep -c 'MISMATCH' "$sandbox/out")" 010
+mkdir -p "$sandbox/nohyprctl"
+for t in "$sandbox"/bin/*; do
+  [[ "$(basename "$t")" == hyprctl ]] || ln -s "$t" "$sandbox/nohyprctl/$(basename "$t")"
+done
+check "doctor without hyprctl: runs to its verdict, exit 1" "$(tpath="$sandbox/nohyprctl:$sandbox/toolbox" oskar doctor)$(grep -c 'oskar: doctor: .*uncheckable' "$sandbox/out")" 11
+check "  the share is unknown because hyprctl is missing, nothing unbound" "$(grep -c '^unknown keymap share.*hyprctl is not available' "$sandbox/out")$(grep -c 'unbound variable' "$sandbox/out")" 10
+
+# ---- uninstall.sh reads ExecStart as systemd does ----
+for assign in 'ExecStart = ' 'ExecStart	=	' '  ExecStart ='; do
+  reset; run --prebuilt "$matching" >/dev/null; printf '[Service]\n%s%%h/.local/libexec/oskar-daemon --mine\n' "$assign" > "$unit"
+  check "uninstall, an edited unit with '${assign//$'\t'/<tab>}' our helper: exit 0" "$(unrun)" 0
+  check "  the unit and the helper it runs stay" "$(grep -c -- --mine "$unit")$([[ -e "$helper" ]] && echo left || echo gone)" 1left
+done
+# One that runs another program: neither it nor its program is touched, and
+# it holds our helper back no more than 'ExecStart=/other/helper' does.
+reset; run --prebuilt "$matching" >/dev/null; mkdir -p "$home/other"; printf 'theirs\n' > "$home/other/helper"
+printf '[Service]\nExecStart = %s\n' "$home/other/helper" > "$unit"; before="$(what "$unit") $(what "$home/other/helper")"
+check "uninstall, an edited unit with 'ExecStart = /other/helper': exit 0" "$(unrun)" 0
+check "  the unit and its helper are untouched" "$(what "$unit") $(what "$home/other/helper")" "$before"
+check "  ours, which nothing runs, goes" "$([[ -e "$helper" ]] && echo left || echo gone)" gone
+
+# ---- a deleted ~/.local/bin/oskar does not block uninstall.sh ----
+left() { local p; for p in "$unit" "$helper" "$record_file"; do if [[ -e "$p" ]]; then printf 1; else printf 0; fi; done; }
+force_unrun() { sbx bash "${1:-$root}/uninstall.sh" --force >"$sandbox/out" 2>&1; echo $?; }
+for how in unrun force_unrun; do
+  reset; run --prebuilt "$matching" >/dev/null; rm -f "$cli"
+  check "$how with the command deleted: exit 0" "$($how)" 0
+  check "  unit, helper and record are gone" "$(left)" 000
+  check "  so is the enablement link, and nothing was moved aside" "$(link_is "$wants")$(find "$home" -name '*.uninstalled-*' | wc -l)" none0
+  check "  a second run has nothing to do" "$($how)$(grep -c 'already absent' "$sandbox/out")" 01
+done
+reset; run --prebuilt "$matching" >/dev/null; rm -f "$cli"; printf '# my tweak\n' >> "$unit"
+check "command deleted, edited unit that runs the helper: both stay" "$(unrun)$(left)" 0111
+check "  the record still names this checkout" "$(sbx bash "$root/bin/oskar" record lookup "$cli")" "$(printf 'link\t%s' "$root/bin/oskar")"
+check "  --force then finishes, the unit moved aside" "$(force_unrun)$(left)$(grep -l '# my tweak' "$unit".uninstalled-* | wc -l)" 00001
+reset; run --prebuilt "$matching" >/dev/null; rm -f "$cli" "$record_file"
+check "command deleted, no record: nothing proven, exit 3" "$(unrun)$(left)" 3110
+check "  --force moves both aside" "$(force_unrun)$(left)$(find "$home" -name '*.uninstalled-*' | wc -l)" 00002
+# Another checkout installed last: its install stays, --force or not, while
+# that checkout exists.
+other="$sandbox/other2"; mkdir -p "$other"
+command cp -r "$root/bin" "$root/systemd" "$root/install.sh" "$root/uninstall.sh" "$root/manifest.json" "$root/prebuilt.sha256" "$other/"
+reset; installer="$other/install.sh" run --prebuilt "$matching" >/dev/null; rm -f "$cli"
+check "command deleted, the record names another checkout: left alone" "$(unrun)$(left)$(force_unrun)$(left)" 01110111
+check "  it names that checkout" "$(grep -c -F "belong to another install ($other/bin/oskar)" "$sandbox/out")" 1
+check "  which can uninstall it" "$(force_unrun "$other")$(left)" 0000
+reset; installer="$other/install.sh" run --prebuilt "$matching" >/dev/null; rm -f "$cli"; rec forget "$cli" >/dev/null
+mkdir -p "$(dirname "$reg")"; ln -s "$other" "$reg"
+check "command deleted and unrecorded, another checkout registered: left alone" "$(unrun)$(left)" 0111
+reset; installer="$other/install.sh" run --prebuilt "$matching" >/dev/null; rm -f "$cli"; mv "$other" "$other.gone"
+check "command deleted, the checkout it named gone: removed" "$(unrun)$(left)" 0000
+
+# ---- make build and make stage: the host's helper, from where it was built ----
+if command -v make >/dev/null 2>&1; then
+  ln -s "$(command -v make)" "$sandbox/toolbox/make"
+  # A stale helper waits where cargo puts one when it is given no target.
+  mk="$sandbox/mk"; mkdir -p "$mk/daemon/target/release" "$mk/third_party"
+  command cp "$repo_root"/*.qml "$repo_root"/*.js "$repo_root/Makefile" "$repo_root/LICENSE" "$repo_root/manifest.json" "$mk/"
+  command cp -r "$repo_root/assets" "$repo_root/systemd" "$repo_root/bin" "$mk/"
+  command cp -r "$repo_root/third_party/emoji" "$mk/third_party/"
+  built="$mk/daemon/target/x86_64-unknown-linux-gnu/release/oskar-daemon"
+  mkrun() { # <cargo directory> <make argument or VAR=value>...
+    local cargo="$1"; shift
+    tpath="$sandbox/bin:$cargo:$sandbox/toolbox" sbx "$@" >"$sandbox/out" 2>&1; echo $?
+  }
+  n=0
+  for ambient in plain CARGO_TARGET_DIR CARGO_BUILD_TARGET config; do
+    reset; n=$((n + 1)); dest="$sandbox/dest$n"; vars=()
+    case "$ambient" in
+      CARGO_TARGET_DIR) vars=("CARGO_TARGET_DIR=$sandbox/redirected") ;;
+      CARGO_BUILD_TARGET) vars=(CARGO_BUILD_TARGET=aarch64-unknown-linux-gnu) ;;
+      config) mkdir -p "$home/.cargo"; printf '[build]\ntarget = "aarch64-unknown-linux-gnu"\n' > "$home/.cargo/config.toml" ;;
+    esac
+    rm -f "$built"; printf stale > "$mk/daemon/target/release/oskar-daemon"
+    check "make build, cargo redirected by $ambient: exit 0, built for the host in daemon/target" "$(mkrun "$sandbox/targetcargo" ${vars[@]+"${vars[@]}"} make -C "$mk" build)$(cat "$built" 2>/dev/null)" 0fresh
+    rm -f "$built"
+    check "  make stage stages that one, not a stale one" "$(mkrun "$sandbox/targetcargo" ${vars[@]+"${vars[@]}"} make -C "$mk" stage DESTDIR="$dest")$(cat "$dest/usr/lib/oskar/oskar-daemon" 2>/dev/null)" 0fresh
+    check "  with the packaged unit and the panel" "$(grep -c -x 'ExecStart=/usr/lib/oskar/oskar-daemon' "$dest/usr/lib/systemd/user/oskar.service" 2>/dev/null)$([[ -f "$dest/usr/share/oskar/plugin/Panel.qml" ]] && echo there)" 1there
+  done
+  check "  and nothing was built in the redirected directory" "$([[ -e "$sandbox/redirected" ]] && echo there || echo none)" none
+  reset
+  check "make stage without rustc: fails" "$(mkrun "$sandbox/norustc" make -C "$mk" stage DESTDIR="$sandbox/destno")" 2
+  check "  names rustc, and stages nothing" "$(grep -c 'rustc did not report the host target' "$sandbox/out")$([[ -e "$sandbox/destno" ]] && echo staged || echo none)" 1none
+else skip "make build and make stage (no make)"; fi
+
 # ---- tools/check-release.sh: all four assets by digest, three exit codes ----
 # A release of its own: a repository with a pushed tag, a makepkg, a curl
 # and a gh that serve files from the sandbox. Nothing is asked of GitHub.

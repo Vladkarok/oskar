@@ -130,6 +130,16 @@ record_line_ok() {
   [[ "$line" =~ ^file$'\t'[0-9a-f]{64}$'\t'/[^$'\t']+$ ]] ||
   [[ "$line" =~ ^link$'\t'[^$'\t']+$'\t'/[^$'\t']+$ ]]
 }
+# An install record as a whole: readable, no NUL bytes, and every non-empty
+# line in the record's own format. Any other file at a record path is
+# someone else's or damaged: it proves nothing and is never rewritten.
+record_valid() {
+  local raw
+  record_file_ok "$1" && [[ -r "$1" ]] && record_no_nul "$1" || return 1
+  while IFS= read -r raw || [[ -n "$raw" ]]; do
+    [[ -z "$raw" ]] || record_line_ok "$raw" || return 1
+  done < "$1"
+}
 record_alt_present() {
   [[ -n "$RECORD_ALT" ]] && record_file_ok "$RECORD_ALT" \
     && ! [[ -e "$RECORD" && "$RECORD_ALT" -ef "$RECORD" ]]
@@ -141,7 +151,7 @@ record_lookup() {
   local file raw kind rest digest path
   for file in "$RECORD" "$RECORD_ALT"; do
     [[ "$file" == "$RECORD" ]] || record_alt_present || continue
-    record_file_ok "$file" && [[ -r "$file" ]] && record_no_nul "$file" || continue
+    record_valid "$file" || continue
     while IFS= read -r raw || [[ -n "$raw" ]]; do
       record_line_ok "$raw" || continue
       kind="${raw%%$'\t'*}"
@@ -167,7 +177,7 @@ record_matches() {
 }
 
 # Whether the record can be read and replaced, without changing
-# anything: sha256sum on PATH, the record path absent or a regular file,
+# anything: sha256sum on PATH, the record path absent or a valid record,
 # its directory present and writable or creatable. The reason goes to
 # stderr. install.sh asks before it writes or moves anything.
 record_usable() {
@@ -180,6 +190,10 @@ record_usable() {
   fi
   if [[ -e "$RECORD" && ! -f "$RECORD" ]]; then
     printf 'oskar: record: %s is not a regular file; move it away yourself\n' "$RECORD" >&2
+    return 1
+  fi
+  if [[ -e "$RECORD" ]] && ! record_valid "$RECORD"; then
+    printf 'oskar: record: %s is not an OSKar install record (it cannot be read, or holds something OSKar did not write); move it away yourself\n' "$RECORD" >&2
     return 1
   fi
   dir="$(dirname "$RECORD")"
@@ -215,24 +229,10 @@ record_update() {
   done
   local alt=""
   if record_alt_present; then
-    # Only migrate and remove a legacy record when every non-empty line in
-    # it has OSKar's own record format: an unrelated user file at
+    # Only migrate and remove a legacy record that is one, with at least
+    # one line: an unrelated user file at
     # $XDG_STATE_HOME/oskar/install-record must never be discarded.
-    local alt_ok=1 alt_rows=0 raw
-    if ! record_file_ok "$RECORD_ALT" || [[ ! -r "$RECORD_ALT" ]] || ! record_no_nul "$RECORD_ALT"; then
-      alt_ok=0
-    else
-      while IFS= read -r raw || [[ -n "$raw" ]]; do
-        [[ -z "$raw" ]] && continue
-        if record_line_ok "$raw"; then
-          alt_rows=$((alt_rows + 1))
-        else
-          alt_ok=0
-          break
-        fi
-      done < "$RECORD_ALT"
-    fi
-    if ((alt_ok && alt_rows > 0)); then
+    if record_valid "$RECORD_ALT" && grep -q . "$RECORD_ALT"; then
       alt="$RECORD_ALT"
     else
       warn "record: leaving $RECORD_ALT untouched (not an OSKar install record)"
@@ -247,7 +247,7 @@ record_update() {
   tmp="$(mktemp "$dir/.install-record.XXXXXX")" || die "record: cannot write in $dir"
   if ! {
     for file in "$RECORD" ${alt:+"$alt"}; do
-      record_file_ok "$file" && [[ -r "$file" ]] && record_no_nul "$file" || continue
+      record_valid "$file" || continue
       while IFS= read -r raw || [[ -n "$raw" ]]; do
         record_line_ok "$raw" || continue
         kind="${raw%%$'\t'*}"
@@ -303,10 +303,13 @@ record_aside() {
 }
 
 cmd_record() {
-  local usage="usage: oskar record {matches <path> | write <path>... | \
+  local usage="usage: oskar record {matches <path> | lookup <path> | write <path>... | \
 forget <path>... | aside <path> <word> | usable}"
   case "${1:-}" in
     matches) [[ $# -eq 2 ]] || die "$usage"; record_matches "$2" ;;
+    # What the record holds for a path, whatever is there now.
+    lookup) [[ $# -eq 2 ]] && record_path_ok "$2" || die "$usage"
+      record_lookup "$(record_norm "$2")" ;;
     write|forget) [[ $# -ge 2 ]] || die "$usage"; record_update "$@" ;;
     aside) [[ $# -eq 3 ]] || die "$usage"; record_aside "$2" "$3" ;;
     usable) [[ $# -eq 1 ]] || die "$usage"; record_usable ;;
@@ -797,7 +800,7 @@ oskar upgrade --prebuilt <tarball>"
 
 protocol_probe() {
   # One hello roundtrip against the live helper. Prints the reply line.
-  command -v socat >/dev/null 2>&1 || { printf 'unknown (socat not installed)\n'; return; }
+  command -v socat >/dev/null 2>&1 || { printf 'no socat\n'; return; }
   [[ -S "$SOCKET" ]] || { printf 'no socket\n'; return; }
   printf 'hello %s\n' "$PROTOCOL_VERSION" |
     timeout 2 socat -t1 - UNIX-CONNECT:"$SOCKET" 2>/dev/null | head -n1
@@ -839,6 +842,8 @@ cmd_status() {
   local proto="ok (protocol $PROTOCOL_VERSION)"
   if [[ "$reply" == "hello $PROTOCOL_VERSION" ]]; then
     :
+  elif [[ "$reply" == "no socat" ]]; then
+    proto="unknown (socat is not installed, so the helper was not asked; pacman: socat)"
   elif [[ "$reply" == "no socket" || -z "$reply" ]]; then
     proto="not answering (helper down?)"
   else
@@ -1111,11 +1116,14 @@ doctor_keymap_share() {
   # and each swap resets clients' group (types-the-wrong-alphabet
   # defect). A kb_file the USER set is legitimate input — name the
   # divergence, do not erase the distinction.
-  local what="keymap share (input:kb_file)" raw kb
+  local what="keymap share (input:kb_file)" raw="" kb
   local published="${DOCTOR_SOCKET%/*}/keymap.xkb"
-  if command -v hyprctl >/dev/null 2>&1; then
-    raw="$(hyprctl getoption input:kb_file -j 2>/dev/null || true)"
+  if ! command -v hyprctl >/dev/null 2>&1; then
+    doc_unknown "$what" "hyprctl is not available — cannot read the \
+compositor setting"
+    return
   fi
+  raw="$(hyprctl getoption input:kb_file -j 2>/dev/null || true)"
   if [[ -z "$raw" ]]; then
     doc_unknown "$what" "cannot read the compositor setting (hyprctl \
 failed — run doctor inside the graphical session)"
@@ -1442,9 +1450,9 @@ Usage: oskar <command>
                              the shell, enable/start the helper service.
                              Idempotent. --migrate-source moves a source
                              install's unit aside (kept, renamed) when the
-                             install record proves it OSKar's. Exits 1
-                             when a source install had neither cargo nor a
-                             tarball and kept the old helper.
+                             install record proves it OSKar's. Warns and
+                             exits 0 when a source install had neither
+                             cargo nor a tarball and kept the old helper.
   upgrade [--prebuilt <tarball>]
                             After a package/source update: reload unit
                              definitions, restart the helper, restart the
@@ -1462,7 +1470,7 @@ Usage: oskar <command>
                              state and foreign directories.
   start                     Start the helper service when the unit systemd
                              runs is OSKar's; otherwise say why, exit 1.
-  record matches <path> | write <path>... | forget <path>... | aside <path> <word> | usable
+  record matches <path> | lookup <path> | write <path>... | forget <path>... | aside <path> <word> | usable
                             The install record install.sh and
                              uninstall.sh consult: what OSKar wrote
                              outside its checkout, by digest.

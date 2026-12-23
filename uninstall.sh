@@ -17,7 +17,8 @@
 # edited unit that still runs the helper keeps the helper, so no enabled
 # unit is left pointing at a missing binary. `--force` is consent to
 # finish anyway: what does not match the record is moved aside (nothing
-# is deleted), all or nothing.
+# is deleted), all or nothing. A missing ~/.local/bin/oskar holds nothing
+# back: the record still says which checkout installed last.
 set -euo pipefail
 
 # Root's HOME and session are not the user's: run as root, this would
@@ -58,8 +59,8 @@ unit_runs_helper() {
   [[ -r "$1" ]] || return 0
   local line
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line#"${line%%[![:space:]]*}"}"
-    [[ "$line" == ExecStart=* ]] || continue
+    # systemd allows whitespace before the key and around the "=".
+    [[ "$line" =~ ^[[:space:]]*ExecStart[[:space:]]*= ]] || continue
     [[ "$line" == *"%h/.local/libexec/oskar-daemon"* \
       || "$line" == *"$HOME/.local/libexec/oskar-daemon"* ]] && return 0
   done < "$1"
@@ -80,9 +81,26 @@ state_line() {
 # checkout installed LAST uses them, and the command symlink names that
 # checkout. Removing them while another checkout's install is live would
 # gut its service mid-flight, so this checkout removes them only while
-# the command points here.
-cli_owner="$(readlink -f "$cli" 2>/dev/null || true)"
-if [[ "$cli_owner" != "$(readlink -f "$here/bin/oskar")" ]]; then
+# the command points here. With the command gone, the link the record holds
+# for it names that checkout, and failing that the registration does; when
+# neither leads to a checkout that still exists, no other install is there
+# to protect.
+here_cli="$(readlink -f "$here/bin/oskar")"
+if present "$cli"; then
+  cli_owner="$(readlink -f "$cli" 2>/dev/null || true)"
+else
+  cli_owner="$here_cli"
+  recorded="$(oskar_cmd record lookup "$cli" 2>/dev/null || true)"
+  [[ "$recorded" == link$'\t'* ]] || recorded=""
+  for candidate in "${recorded#link$'\t'}" "$reg/bin/oskar"; do
+    if [[ -f "$candidate" ]]; then
+      cli_owner="$(readlink -f "$candidate")"
+      break
+    fi
+  done
+fi
+if [[ "$cli_owner" != "$here_cli" ]] \
+    || ! { present "$cli" || present "$binary" || present "$unit"; }; then
   if [[ "$(readlink -f "$reg" 2>/dev/null || true)" == "$(readlink -f "$here")" ]]; then
     oskar_cmd teardown
   else
@@ -112,6 +130,8 @@ for path in "$unit" "$binary" "$cli"; do
 done
 
 if ((${#remove[@]} == 0 && ${#unmatched[@]})) && [[ -z "$force" ]]; then
+  # A record that cannot be used says so itself, on stderr.
+  oskar_cmd record usable || true
   echo "uninstall.sh: none of these files matches OSKar's install record:" >&2
   printf '  %s\n' "${unmatched[@]}" >&2
   echo "This install was made by an OSKar version older than its install record, or the files were changed since. Nothing was removed or switched off." >&2
@@ -191,8 +211,13 @@ for path in ${remove[@]+"${remove[@]}"}; do
 done
 
 gone=(${removed[@]+"${removed[@]}"} ${moved_from[@]+"${moved_from[@]}"})
-if ((${#gone[@]})); then
-  oskar_cmd record forget "${gone[@]}" \
+# A command deleted by hand is forgotten too; but while the helper is held
+# back its line stays: it is what names this checkout to the uninstall.sh
+# that finishes the job.
+forget=(${gone[@]+"${gone[@]}"})
+if [[ -z "$held" ]] && ! present "$cli"; then forget+=("$cli"); fi
+if ((${#forget[@]})); then
+  oskar_cmd record forget "${forget[@]}" \
     || echo "uninstall.sh: the install record could not be updated" >&2
 fi
 unit_gone=""
