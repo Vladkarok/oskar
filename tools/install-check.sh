@@ -668,6 +668,25 @@ sbx OSKAR_DOCTOR_SOCKET="$sandbox/run/d.sock" bash "$root/bin/oskar" doctor >"$s
 check "doctor on a helper older than its source names the way without cargo" "$(grep 'predates daemon/src' "$sandbox/out" | grep -c 'cargo.*oskar upgrade --prebuilt <tarball>')" 1
 rm -rf "$root/daemon/src" "$sandbox/bin/socat"
 
+# ---- nor does setup call a kept helper a complete setup ----
+# First install: with nothing to install as the helper, setup does nothing.
+reset
+check "first setup with no cargo and no tarball: exit 1, nothing activated" "$(STUB_ACTIVE=0 oskar setup)$(grep -c 'nothing was activated' "$sandbox/out")" 11
+check "  nothing written, nothing registered" "$(written) $(link_is "$reg")" "untouched none"
+# Over an install: everything setup owns is done, and the kept helper is
+# said, with an exit that stops `oskar setup && omarchy-restart-shell`.
+reset; run --prebuilt "$matching" >/dev/null; hsum="$(sum "$helper")"; : > "$sandbox/systemctl.log"
+check "setup over an install, no cargo and no tarball: exit 1" "$(STUB_ACTIVE=0 oskar setup)" 1
+check "  it says what was done and what was not" "$(grep -c 'registered.*enabled.*helper was NOT updated' "$sandbox/out")" 1
+check "  naming both ways to update the helper" "$(grep -c 'omarchy pkg add rust.*oskar setup --prebuilt <tarball>' "$sandbox/out")" 1
+check "  and never calls the setup complete" "$(grep -c 'setup complete' "$sandbox/out")" 0
+check "  the panel is registered, the plugin and the unit enabled" "$(link_is "$reg") $(grep -c '^omarchy plugin enable' "$sandbox/omarchy.log") $(link_is "$wants")" "$root 1 $unit"
+check "  the helper is the one that was there" "$(sum "$helper")" "$hsum"
+check "setup with a tarball: exit 0, complete" "$(STUB_ACTIVE=0 oskar setup --prebuilt "$matching")$(grep -c 'setup complete' "$sandbox/out")$(grep -c 'NOT updated' "$sandbox/out")" 010
+check "  it still says how to load the new panel" "$(grep -c -F "$restart_line" "$sandbox/out")" 1
+check "setup with a cargo that builds: exit 0, complete" "$(tpath="$sandbox/bin:$sandbox/targetcargo:$sandbox/toolbox" STUB_ACTIVE=0 oskar setup)$(grep -c 'setup complete' "$sandbox/out")$(cat "$helper")" 01fresh
+rm -rf "$root/daemon/target"
+
 # ---- the shell's XDG directories may differ from the session's ----
 reset; state_home_override="$home/.xdg/state" run --prebuilt "$matching" >/dev/null; : > "$sandbox/systemctl.log"
 check "install from a shell with its own XDG_STATE_HOME; Retry from the session without it" "$(oskar start)" 0

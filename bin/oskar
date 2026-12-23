@@ -684,6 +684,10 @@ to /usr/bin first on your PATH — call this one by its full path"
   ensure_registration
   rescan_and_enable_plugin
   enable_unit
+  [[ "$HELPER_OUTCOME" == installed ]] || die "the panel is registered and the \
+service enabled, but the helper was NOT updated: the one already installed \
+was kept. To update it: omarchy pkg add rust, then oskar setup; or, without \
+cargo, oskar setup --prebuilt <tarball>"
   say "setup complete ($MODE payload)"
 }
 
@@ -1394,7 +1398,9 @@ Usage: oskar <command>
                              the shell, enable/start the helper service.
                              Idempotent. --migrate-source moves a source
                              install's unit aside (kept, renamed) when the
-                             install record proves it OSKar's.
+                             install record proves it OSKar's. Exits 1
+                             when a source install had neither cargo nor a
+                             tarball and kept the old helper.
   upgrade [--prebuilt <tarball>]
                             After a package/source update: reload unit
                              definitions, restart the helper, restart the
