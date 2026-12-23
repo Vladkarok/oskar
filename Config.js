@@ -1060,7 +1060,8 @@ function typingKeyStep(keyFill, panelBg, foreground) {
     }
     var lifted = mixRgb(panel, fg, 0.18)
     var fromKey = mixRgb(keyFill, fg, 0.15)
-    return contrastRatio(lifted, panel) >= contrastRatio(fromKey, panel)
+    return contrastRatio(fg, fromKey) < 4.5
+        || contrastRatio(lifted, panel) >= contrastRatio(fromKey, panel)
         ? lifted : fromKey
 }
 

@@ -53,10 +53,8 @@ TestCase {
             { tag: "custom translucent red accent", theme: tokyoNight,
                 custom: { panelBackground: "#000000", textColor: "#ffffff",
                     accentColor: "#80ff0000" } },
-            // Known defect: typingKeyStep takes the light theme's key for
-            // its lift over the custom dark panel, under light text.
             { tag: "custom black and red on light", theme: warmPaper,
-                custom: blackRed, paleKeys: true }
+                custom: blackRed }
         ]
     }
 
@@ -105,8 +103,6 @@ TestCase {
     function test_glyphs_on_typing_keys_data() { return palettes() }
     function test_glyphs_on_typing_keys(row) {
         var t = themeFor(row)
-        if (row.paleKeys)
-            expectFail(row.tag, "light text on the light theme's keys")
         atLeast(t.keyForeground, t.typingKeyFill, text, "rest")
         atLeast(t.keyForeground, t.keyHoverFill, text, "hover")
         atLeast(t.keyForeground, t.keyActiveFill, pressed, "press")
@@ -132,8 +128,6 @@ TestCase {
     function test_secondary_legends_data() { return palettes() }
     function test_secondary_legends(row) {
         var t = themeFor(row)
-        if (row.paleKeys)
-            expectFail(row.tag, "light text on the light theme's keys")
         atLeast(t.secondaryKeyInk, t.typingKeyFill, text, "rest")
         atLeast(t.secondaryKeyInk, t.keyHoverFill, text, "hover")
         atLeast(t.secondaryKeyInk, t.keyActiveFill, pressed, "press")
@@ -148,8 +142,6 @@ TestCase {
             .every(function (fill) { return Config.contrastRatio(accent, fill) >= text })
         compare(hexOf(t.deadKeyInk), hexOf(reads ? accent : t.keyForeground))
         atLeast(t.deadKeyInk, t.popupsBackground, text, "hold strip")
-        if (row.paleKeys)
-            expectFail(row.tag, "light text on the light theme's keys")
         atLeast(t.deadKeyInk, t.typingKeyFill, text, "rest")
         atLeast(t.deadKeyInk, t.keyHoverFill, text, "hover")
     }
