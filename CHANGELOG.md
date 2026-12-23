@@ -3,6 +3,14 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.4.3
+
+### Fixed
+
+- **Installer & CLI build/upgrade hardening**: `install.sh` now runs `rustc` and `cargo build` from `daemon/`, unsets `CARGO_BUILD_TARGET`, pins `--target-dir` and `--target` to the host triple (failing closed if `rustc` cannot report it), so ambient Cargo environment variables or `.cargo/config.toml` settings can never silently install a stale helper binary; reports helper outcome over an inherited file descriptor (`OSKAR_HELPER_OUTCOME_FD`) with closed-FD and `SIGPIPE` isolation instead of a path variable; `oskar upgrade` defers the helper restart in `install.sh` so active-session source upgrades restart `oskar.service` once instead of twice; `oskar setup` warns clearly (while exiting 0) when keeping an existing helper without `cargo` or `--prebuilt`; legacy `$XDG_STATE_HOME/oskar/install-record` migration strictly validates raw lines (no NUL bytes, no tab-collapsing, 64-hex `file` digests) before migrating or removing.
+- **Emoji search & hotplug recovery**: moved `emojiArmSeq` into `OverlayState.js` and carried the captured arm generation on every queued emoji pick so a late pick settlement never disarms or closes a freshly re-armed search; added a bounded `follow_udev` recheck (up to 8 × 250 ms) in `daemon/src/hyprland.rs` using `seat::keyboard_inventory` so a hotplugged physical keyboard transiently rejected while udev writes its database is announced again once udev settles.
+- **Release consistency verification**: `tools/check-release.sh` now derives the prebuilt pin from the pushed tag (`v$pkgver:prebuilt.sha256`), verifies SHA256 digests for all four release assets (`tar.gz`, `.sha256`, `PKGBUILD`, `oskar.install`), fetches release notes and assets independently, and exits `2` on `INCOMPLETE` (`0` PASS, `1` FAIL).
+
 ## 0.4.2
 
 ### Fixed
