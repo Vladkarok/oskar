@@ -146,7 +146,14 @@ TestCase {
         atLeast(t.deadKeyInk, t.keyHoverFill, text, "hover")
     }
 
-    function test_custom_mid_grey_panel_keeps_typing_keys_readable() {
+    function test_custom_mid_grey_panel_keeps_typing_keys_readable_data() {
+        return [
+            { tag: "hover 0.08", hover: 0.08 },
+            { tag: "hover 0.16", hover: 0.16 }
+        ]
+    }
+    function test_custom_mid_grey_panel_keeps_typing_keys_readable(data) {
+        Style.hoverFillAlpha = data.hover
         var t = themeFor({
             theme: warmPaper,
             custom: { panelBackground: "#404040", textColor: "#cccccc",

@@ -204,10 +204,29 @@ Item {
 
         function test_hung_process_times_out_and_unwedges() {
             relayout.processTimeoutMs = 80
+            relayout.killGraceMs = 60
             relayout.reserved = true
             // Read starts and never answers; timeout stops it and clears busy.
             flying("getoption")
             tryCompare(relayout, "busy", false, 500)
+        }
+
+        function test_sigterm_ignored_escalates_to_sigkill_and_unwedges() {
+            relayout.processTimeoutMs = 60
+            relayout.killGraceMs = 60
+            relayout.reserved = true
+            read(gaps)
+            write("11 10 10 10")
+            read(bumped)
+            // Restore write ignores SIGTERM: procTimeout -> SIGTERM -> killGraceMs
+            // -> SIGKILL (signal 9) -> readback sees bumped -> retries restore -> finishes.
+            var stuck = flying("hyprctl keyword")
+            stuck.ignoreTerm = true
+            tryVerify(function () { return stuck.signals.indexOf(9) !== -1 }, 600)
+            read(bumped)
+            write("10 10 10 10")
+            read(gaps)
+            verify(!relayout.busy)
         }
     }
 }

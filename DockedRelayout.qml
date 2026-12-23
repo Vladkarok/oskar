@@ -25,8 +25,11 @@ Item {
 
     // Where the chain's verdicts are written.
     property var journal: console
-    // Bounded wait for each hyprctl step so a hung child cannot wedge busy.
+    // Bounded wait for each hyprctl step (SIGTERM at processTimeoutMs, then
+    // SIGKILL + forced settle at killGraceMs) so a child ignoring SIGTERM
+    // cannot leave `busy` wedged or leave gaps nudged.
     property int processTimeoutMs: 3000
+    property int killGraceMs: 500
 
     property bool busy: false
     property bool pending: false
@@ -34,6 +37,11 @@ Item {
     property bool readSettled: true
     property bool writeSettled: true
     property bool checkSettled: true
+
+    function stopTimers() {
+        procTimeout.stop()
+        procKillTimer.stop()
+    }
 
     function nudge() {
         if (busy) {
@@ -46,34 +54,37 @@ Item {
 
     function startRead() {
         readSettled = false
+        procKillTimer.stop()
         procTimeout.restart()
         gapsRead.running = true
         if (!gapsRead.running && !readSettled) {
             readSettled = true
-            procTimeout.stop()
+            stopTimers()
             Qt.callLater(function () { relayout.run(GapsNudge.start("")) })
         }
     }
 
     function startWrite(value) {
         writeSettled = false
+        procKillTimer.stop()
         procTimeout.restart()
         gapsWrite.command = ["hyprctl", "keyword", "general:gaps_out", value]
         gapsWrite.running = true
         if (!gapsWrite.running && !writeSettled) {
             writeSettled = true
-            procTimeout.stop()
+            stopTimers()
             Qt.callLater(function () { relayout.run(GapsNudge.written(relayout.chain)) })
         }
     }
 
     function startCheck() {
         checkSettled = false
+        procKillTimer.stop()
         procTimeout.restart()
         gapsCheck.running = true
         if (!gapsCheck.running && !checkSettled) {
             checkSettled = true
-            procTimeout.stop()
+            stopTimers()
             Qt.callLater(function () { relayout.run(GapsNudge.readBack(relayout.chain, "")) })
         }
     }
@@ -110,9 +121,34 @@ Item {
         id: procTimeout
         interval: relayout.processTimeoutMs
         onTriggered: {
-            if (gapsRead.running) gapsRead.running = false
-            if (gapsWrite.running) gapsWrite.running = false
-            if (gapsCheck.running) gapsCheck.running = false
+            var live = false
+            if (gapsRead.running) { gapsRead.running = false; live = true }
+            if (gapsWrite.running) { gapsWrite.running = false; live = true }
+            if (gapsCheck.running) { gapsCheck.running = false; live = true }
+            if (live && (!relayout.readSettled || !relayout.writeSettled || !relayout.checkSettled))
+                procKillTimer.restart()
+        }
+    }
+
+    // Quickshell's `running = false` sends SIGTERM only; escalate to SIGKILL
+    // and force-settle the wedged step if the child still has not exited.
+    Timer {
+        id: procKillTimer
+        interval: relayout.killGraceMs
+        onTriggered: {
+            if (!relayout.readSettled) {
+                relayout.readSettled = true
+                if (gapsRead.running) gapsRead.signal(9)
+                relayout.run(GapsNudge.start(""))
+            } else if (!relayout.writeSettled) {
+                relayout.writeSettled = true
+                if (gapsWrite.running) gapsWrite.signal(9)
+                relayout.run(GapsNudge.written(relayout.chain))
+            } else if (!relayout.checkSettled) {
+                relayout.checkSettled = true
+                if (gapsCheck.running) gapsCheck.signal(9)
+                relayout.run(GapsNudge.readBack(relayout.chain, ""))
+            }
         }
     }
 
@@ -124,14 +160,14 @@ Item {
             onStreamFinished: {
                 if (relayout.readSettled) return
                 relayout.readSettled = true
-                procTimeout.stop()
+                relayout.stopTimers()
                 relayout.run(GapsNudge.start(this.text))
             }
         }
         onRunningChanged: {
             if (running || relayout.readSettled) return
             relayout.readSettled = true
-            procTimeout.stop()
+            relayout.stopTimers()
             relayout.run(GapsNudge.start(""))
         }
     }
@@ -142,13 +178,13 @@ Item {
         onExited: {
             if (relayout.writeSettled) return
             relayout.writeSettled = true
-            procTimeout.stop()
+            relayout.stopTimers()
             relayout.run(GapsNudge.written(relayout.chain))
         }
         onRunningChanged: {
             if (running || relayout.writeSettled) return
             relayout.writeSettled = true
-            procTimeout.stop()
+            relayout.stopTimers()
             relayout.run(GapsNudge.written(relayout.chain))
         }
     }
@@ -161,14 +197,14 @@ Item {
             onStreamFinished: {
                 if (relayout.checkSettled) return
                 relayout.checkSettled = true
-                procTimeout.stop()
+                relayout.stopTimers()
                 relayout.run(GapsNudge.readBack(relayout.chain, this.text))
             }
         }
         onRunningChanged: {
             if (running || relayout.checkSettled) return
             relayout.checkSettled = true
-            procTimeout.stop()
+            relayout.stopTimers()
             relayout.run(GapsNudge.readBack(relayout.chain, ""))
         }
     }

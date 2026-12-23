@@ -1053,27 +1053,28 @@ function accentInkOn(surface, accent, foreground) {
 //   4.5:1, return whichever candidate gives the higher text contrast.
 // - Light themes: typing keys stay bright/crisp (55% toward white), while
 //   control keys step darker toward foreground (13%) for instant separation.
-function typingKeyStep(keyFill, panelBg, foreground) {
+function typingKeyStep(keyFill, panelBg, foreground, hoverMix) {
     var panel = colorChannels(panelBg) || { r: 0, g: 0, b: 0, a: 1 }
     var fg = colorChannels(foreground) || { r: 1, g: 1, b: 1, a: 1 }
     if (relativeLuminance(panel) > relativeLuminance(fg)) {
         return mixRgb(panel, { r: 1, g: 1, b: 1, a: 1 }, 0.55)
     }
+    var hover = hoverMix === undefined ? 0.08 : clamp01(Number(hoverMix))
     var fromKey = mixRgb(keyFill, fg, 0.15)
     var lifts = [0.18, 0.14, 0.10, 0.06, 0.03, 0.0]
     var lifted = panel
     for (var i = 0; i < lifts.length; i++) {
         var cand = mixRgb(panel, fg, lifts[i])
         if (contrastRatio(fg, cand) >= 4.5
-                && contrastRatio(fg, mixRgb(cand, fg, 0.08)) >= 4.5) {
+                && contrastRatio(fg, mixRgb(cand, fg, hover)) >= 4.5) {
             lifted = cand
             break
         }
     }
     var fromOk = contrastRatio(fg, fromKey) >= 4.5
-        && contrastRatio(fg, mixRgb(fromKey, fg, 0.08)) >= 4.5
+        && contrastRatio(fg, mixRgb(fromKey, fg, hover)) >= 4.5
     var liftedOk = contrastRatio(fg, lifted) >= 4.5
-        && contrastRatio(fg, mixRgb(lifted, fg, 0.08)) >= 4.5
+        && contrastRatio(fg, mixRgb(lifted, fg, hover)) >= 4.5
     if (fromOk && liftedOk) {
         return contrastRatio(lifted, panel) >= contrastRatio(fromKey, panel)
             ? lifted : fromKey

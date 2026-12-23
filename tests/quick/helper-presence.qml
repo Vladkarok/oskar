@@ -222,17 +222,24 @@ Item {
         }
 
         function test_a_superseded_stillborn_probe_still_redrives() {
-            FakeProcesses.stillborn = "systemctl"
-            make({ probeTimeoutMs: 5000, pollMs: 5000 })
-            asked(1)
-            // Supersede while run 1 is stillborn (never emitted started/exited).
-            presence.connected = true
-            presence.connected = false
+            // Exercise BoundedRead directly with default killUnstarted=true:
+            // request("a") while stillborn, supersede with request("b") so the
+            // lane enters retiring with queued="b", then failStart() -> redrive("b").
+            var comp = Qt.createComponent("../../BoundedRead.qml")
+            compare(comp.status, Component.Ready)
+            FakeProcesses.stillborn = "echo"
+            var reader = createTemporaryObject(comp, root, { command: ["echo", "hi"], timeoutMs: 5000 })
+            var redriven = []
+            reader.redrive.connect(function (tag) { redriven.push(tag) })
+            reader.request("a")
+            var p = FakeProcesses.all[FakeProcesses.all.length - 1]
+            verify(p.running)
+            reader.request("b")
+            verify(reader.retiring)
             FakeProcesses.stillborn = ""
-            probe.failStart()
-            asked(2)
-            probe.finish(0, "not-found\n")
-            verify(presence.serviceMissing)
+            p.failStart()
+            tryCompare(redriven, "length", 1, 500)
+            compare(redriven[0], "b")
         }
 
         // ---- retry ----

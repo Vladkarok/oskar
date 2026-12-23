@@ -12,10 +12,22 @@ QtObject {
     property int starts: 0
     property real startedAt: 0
     property var ran: []            // the command of every run, in order
+    property bool ignoreTerm: false // stays running on SIGTERM until signal(9)
+    property var signals: []
     signal started()
     signal exited(int exitCode, int exitStatus)
 
     function line() { return command.join(" ") }
+
+    function signal(sig) {
+        signals = signals.concat([sig])
+        if (sig === 9 && running) {
+            ignoreTerm = false
+            processId = null
+            running = false
+            exited(137, 1)
+        }
+    }
 
     function finish(exitCode, text, exitStatus) {
         if (stdout) {
@@ -34,7 +46,13 @@ QtObject {
     }
 
     onRunningChanged: {
-        if (!running) return
+        if (!running) {
+            // Mirror Quickshell: running = false sends SIGTERM only, so a
+            // child that ignores SIGTERM remains running until killed.
+            if (ignoreTerm && processId !== null) running = true
+            return
+        }
+        if (ignoreTerm && processId !== null) return
         if (FakeProcesses.refuse !== "" && line().indexOf(FakeProcesses.refuse) >= 0) {
             running = false
             return

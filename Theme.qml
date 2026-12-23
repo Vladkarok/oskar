@@ -230,7 +230,8 @@ QtObject {
     // `keyBackground` override is honoured verbatim.
     readonly property color typingKeyFill: {
         if (hasOverride("keyBackground")) return keyFill
-        var stepped = ConfigFile.typingKeyStep(keyFill, panelBackground, keyForeground)
+        var stepped = ConfigFile.typingKeyStep(keyFill, panelBackground,
+            keyForeground, ConfigFile.keyHoverMix(hoverFillAlpha))
         return Qt.rgba(stepped.r, stepped.g, stepped.b, 1)
     }
     readonly property color keyHoverFill: mixColor(typingKeyFill, keyForeground,

@@ -11,10 +11,12 @@ QtObject {
     property var processId: null
     property int starts: 0
     property var ran: []            // the command of every run, in order
+    property var signals: []
     signal started()
     signal exited(int exitCode, int exitStatus)
 
     function line() { return command.join(" ") }
+    function signal(sig) { signals = signals.concat([sig]) }
 
     function finish(exitCode, text, exitStatus) {
         if (stdout) {
