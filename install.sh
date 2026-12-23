@@ -144,30 +144,24 @@ if [[ -n "$prebuilt" ]]; then
 elif command -v cargo >/dev/null; then
   echo "Building the input helper..."
   # Run rustc and cargo from daemon/ so an unrelated caller .cargo/config.toml
-  # or rustup override is never inherited; pin both --target-dir and (when
-  # rustc reports the host triple) --target so ~/.cargo/config.toml
-  # [build].target or CARGO_BUILD_TARGET cannot redirect the output. Never
-  # delete pre-existing files under target/ before the build succeeds.
+  # or rustup override is never inherited; pin both --target-dir and --target
+  # to the host triple so ~/.cargo/config.toml [build].target or
+  # CARGO_BUILD_TARGET cannot redirect the output. Fail closed if rustc cannot
+  # report the host triple, and never delete files under target/ before build.
   host_triple="$(cd "$here/daemon" && rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
+  if [[ -z "$host_triple" ]]; then
+    echo "install.sh: rustc is required alongside cargo to determine the host target; nothing was installed." >&2
+    exit 1
+  fi
   (
     cd "$here/daemon"
     unset CARGO_BUILD_TARGET
-    if [[ -n "$host_triple" ]]; then
-      exec cargo build --locked --release \
-        --manifest-path "$here/daemon/Cargo.toml" \
-        --target-dir "$here/daemon/target" \
-        --target "$host_triple"
-    else
-      exec cargo build --locked --release \
-        --manifest-path "$here/daemon/Cargo.toml" \
-        --target-dir "$here/daemon/target"
-    fi
+    exec cargo build --locked --release \
+      --manifest-path "$here/daemon/Cargo.toml" \
+      --target-dir "$here/daemon/target" \
+      --target "$host_triple"
   )
-  if [[ -n "$host_triple" ]]; then
-    staged="$here/daemon/target/$host_triple/release/oskar-daemon"
-  else
-    staged="$here/daemon/target/release/oskar-daemon"
-  fi
+  staged="$here/daemon/target/$host_triple/release/oskar-daemon"
   [[ -f "$staged" ]] || { echo "install.sh: cargo finished without producing $staged" >&2; exit 1; }
 elif ours "$binary"; then
   # The helper OSKar installed is in place, unchanged, and nothing here

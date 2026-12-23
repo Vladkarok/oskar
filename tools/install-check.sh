@@ -79,7 +79,9 @@ chmod +x "$sandbox/failln/ln" "$sandbox/shortinstall/install"
 for tool in bash sh tar sed grep find install ln mkdir readlink dirname basename uname head mktemp rm cat cmp printf cut sort seq sleep timeout gzip tr mv date realpath pwd sha256sum chmod vercmp; do
   path=$(command -v "$tool" 2>/dev/null) && ln -s "$path" "$sandbox/toolbox/$tool"
 done
-printf '#!/bin/sh\necho "cargo must not run" >&2; exit 99\n' > "$sandbox/withcargo/cargo"; chmod +x "$sandbox/withcargo/cargo"
+printf '#!/bin/sh\necho "cargo must not run" >&2; exit 99\n' > "$sandbox/withcargo/cargo"
+printf '#!/bin/sh\necho "rustc 1.85.0"\necho "host: x86_64-unknown-linux-gnu"\n' > "$sandbox/withcargo/rustc"
+chmod +x "$sandbox/withcargo/cargo" "$sandbox/withcargo/rustc"
 printf '#!/bin/sh\necho 20260101-000000\n' > "$sandbox/datestub/date"; chmod +x "$sandbox/datestub/date"
 mkdir -p "$sandbox/nosha" "$sandbox/nopacman"
 for t in "$sandbox"/toolbox/*; do
@@ -623,6 +625,11 @@ ln -s "$sandbox/exttarget" "$root/daemon/target"
 check "a failing build with daemon/target as a directory symlink: exit 99" "$(tpath="$sandbox/bin:$sandbox/withcargo:$sandbox/toolbox" run)" 99
 check "  an unrecorded binary behind the symlink survives untouched" "$(cat "$sandbox/exttarget/release/oskar-daemon")" untouched
 rm -rf "$root/daemon/target" "$sandbox/exttarget"
+mkdir -p "$sandbox/norustc"; cp "$sandbox/targetcargo/cargo" "$sandbox/norustc/cargo"
+reset; mkdir -p "$root/daemon/target/release"; printf stale > "$root/daemon/target/release/oskar-daemon"
+check "cargo without rustc on PATH fails closed instead of staging a stale binary: exit 1" "$(tpath="$sandbox/bin:$sandbox/norustc:$sandbox/toolbox" run)" 1
+check "  nothing was installed" "$(written)" untouched
+rm -rf "$root/daemon/target"
 
 # ---- what became of the helper travels over a descriptor, never a path ----
 for verb in install upgrade; do
@@ -652,6 +659,7 @@ done
 # sends it: nothing is left in the temporary directory.
 if command -v setsid >/dev/null 2>&1; then
   mkdir -p "$sandbox/killcargo"
+  cp "$sandbox/withcargo/rustc" "$sandbox/killcargo/rustc"
   for sig in INT TERM; do
     printf '#!/bin/sh\necho building > "%s/reached"\nkill -%s 0\nsleep 5\n' "$sandbox" "$sig" > "$sandbox/killcargo/cargo"; chmod +x "$sandbox/killcargo/cargo"
     reset; mkdir -p "$(dirname "$reg")"; ln -s "$root" "$reg"; rm -f "$sandbox/reached"; rm -rf "$sandbox/tmp"; mkdir "$sandbox/tmp"
@@ -692,8 +700,10 @@ check "  the unit and the shell are restarted all the same" "$(grep -c 'helper r
 check "upgrade with a tarball: exit 0, complete" "$(STUB_ACTIVE=0 oskar upgrade --prebuilt "$matching")$(grep -c 'upgrade complete' "$sandbox/out")$(grep -c 'NOT updated' "$sandbox/out")" 010
 # cargo on PATH proves nothing about what install.sh did: a build that
 # succeeds is an updated helper, a build that fails is no upgrade at all.
-mkdir -p "$sandbox/buildcargo" "$root/daemon/target/release"
-printf '#!/bin/sh\nprintf built > "%s"\n' "$root/daemon/target/release/oskar-daemon" > "$sandbox/buildcargo/cargo"; chmod +x "$sandbox/buildcargo/cargo"
+mkdir -p "$sandbox/buildcargo" "$root/daemon/target/x86_64-unknown-linux-gnu/release"
+printf '#!/bin/sh\nmkdir -p "%s"\nprintf built > "%s/oskar-daemon"\n' "$root/daemon/target/x86_64-unknown-linux-gnu/release" "$root/daemon/target/x86_64-unknown-linux-gnu/release" > "$sandbox/buildcargo/cargo"
+printf '#!/bin/sh\necho "rustc 1.85.0"\necho "host: x86_64-unknown-linux-gnu"\n' > "$sandbox/buildcargo/rustc"
+chmod +x "$sandbox/buildcargo/cargo" "$sandbox/buildcargo/rustc"
 check "upgrade with a cargo that builds: exit 0, complete" "$(tpath="$sandbox/bin:$sandbox/buildcargo:$sandbox/toolbox" STUB_ACTIVE=0 oskar upgrade)$(grep -c 'upgrade complete' "$sandbox/out")" 01
 check "  the built helper is installed" "$(cat "$helper")" built
 rm -rf "$root/daemon/target"
@@ -744,6 +754,12 @@ check "  malformed row survives untouched" "$(cat "$home/.xdg/state/oskar/instal
 reset; mkdir -p "$home/.xdg/state/oskar"; printf 'file\t%064d\t/abs/path\textra\n' 0 > "$home/.xdg/state/oskar/install-record"
 check "a 4-field row in XDG_STATE_HOME/oskar/install-record is preserved" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
 check "  4-field row survives untouched" "$(grep -c 'extra$' "$home/.xdg/state/oskar/install-record")" 1
+reset; mkdir -p "$home/.xdg/state/oskar"; printf 'link\t\tdest\t/abs/path\n' > "$home/.xdg/state/oskar/install-record"
+check "a double-tab row in XDG_STATE_HOME/oskar/install-record is preserved" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
+check "  double-tab row survives untouched" "$(cat "$home/.xdg/state/oskar/install-record")" $'link\t\tdest\t/abs/path'
+reset; mkdir -p "$home/.xdg/state/oskar"; printf 'link\tdest\t/abs/path\t\n' > "$home/.xdg/state/oskar/install-record"
+check "a trailing-tab row in XDG_STATE_HOME/oskar/install-record is preserved" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
+check "  trailing-tab row survives untouched" "$(cat "$home/.xdg/state/oskar/install-record")" $'link\tdest\t/abs/path\t'
 reset; mkdir -p "$home/.xdg/state/oskar"; printf 'secret\n' > "$home/.xdg/state/oskar/install-record"; chmod 000 "$home/.xdg/state/oskar/install-record"
 check "an unreadable file at XDG_STATE_HOME/oskar/install-record does not break install" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
 chmod 600 "$home/.xdg/state/oskar/install-record"

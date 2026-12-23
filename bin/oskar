@@ -124,6 +124,11 @@ record_state() {
 # a directory). The XDG-derived one counts only while it is a separate
 # file from the fixed one.
 record_file_ok() { [[ -f "$1" && ! -L "$1" ]]; }
+record_line_ok() {
+  local line="$1"
+  [[ "$line" =~ ^file$'\t'[0-9a-f]{64}$'\t'/[^$'\t']+$ ]] ||
+  [[ "$line" =~ ^link$'\t'[^$'\t']+$'\t'/[^$'\t']+$ ]]
+}
 record_alt_present() {
   [[ -n "$RECORD_ALT" ]] && record_file_ok "$RECORD_ALT" \
     && ! [[ -e "$RECORD" && "$RECORD_ALT" -ef "$RECORD" ]]
@@ -132,11 +137,16 @@ record_alt_present() {
 # "<kind>\t<digest>" the record holds for a normalised path: the fixed
 # record's line, else the XDG-derived record's.
 record_lookup() {
-  local file kind digest path
+  local file raw kind rest digest path
   for file in "$RECORD" "$RECORD_ALT"; do
     [[ "$file" == "$RECORD" ]] || record_alt_present || continue
-    record_file_ok "$file" || continue
-    while IFS=$'\t' read -r kind digest path || [[ -n "$kind" ]]; do
+    record_file_ok "$file" && [[ -r "$file" ]] || continue
+    while IFS= read -r raw || [[ -n "$raw" ]]; do
+      record_line_ok "$raw" || continue
+      kind="${raw%%$'\t'*}"
+      rest="${raw#*$'\t'}"
+      digest="${rest%%$'\t'*}"
+      path="${rest#*$'\t'}"
       if [[ "$path" == "$1" ]]; then
         printf '%s\t%s\n' "$kind" "$digest"
         return 0
@@ -207,16 +217,13 @@ record_update() {
     # Only migrate and remove a legacy record when every non-empty line in
     # it has OSKar's own record format: an unrelated user file at
     # $XDG_STATE_HOME/oskar/install-record must never be discarded.
-    local alt_ok=1 alt_rows=0 ak ad ap extra
+    local alt_ok=1 alt_rows=0 raw
     if ! record_file_ok "$RECORD_ALT" || [[ ! -r "$RECORD_ALT" ]]; then
       alt_ok=0
     else
-      while IFS=$'\t' read -r ak ad ap extra || [[ -n "$ak" ]]; do
-        [[ -z "$ak" && -z "$ad" && -z "$ap" && -z "$extra" ]] && continue
-        if [[ -z "$extra" && "$ap" == /* && "$ap" != *$'\t'* ]] && {
-          [[ "$ak" == file && "$ad" =~ ^[0-9a-f]{64}$ ]] ||
-          [[ "$ak" == link && -n "$ad" && "$ad" != *$'\t'* ]]
-        }; then
+      while IFS= read -r raw || [[ -n "$raw" ]]; do
+        [[ -z "$raw" ]] && continue
+        if record_line_ok "$raw"; then
           alt_rows=$((alt_rows + 1))
         else
           alt_ok=0
@@ -232,17 +239,20 @@ record_update() {
   fi
   [[ "$op" == write || -e "$RECORD" || -L "$RECORD" || -n "$alt" ]] || return 0
   record_usable || die "record: nothing was recorded"
-  local dir tmp kind digest file
+  local dir tmp kind rest digest file raw
   local -A seen=()
   dir="$(dirname "$RECORD")"
   [[ -d "$dir" ]] || mkdir -p -m 0700 "$dir" || die "record: cannot create $dir"
   tmp="$(mktemp "$dir/.install-record.XXXXXX")" || die "record: cannot write in $dir"
   if ! {
     for file in "$RECORD" ${alt:+"$alt"}; do
-      record_file_ok "$file" || continue
-      while IFS=$'\t' read -r kind digest path || [[ -n "$kind" ]]; do
-        case "$kind" in file|link) ;; *) continue ;; esac
-        [[ -n "$digest" && "$path" == /* ]] || continue
+      record_file_ok "$file" && [[ -r "$file" ]] || continue
+      while IFS= read -r raw || [[ -n "$raw" ]]; do
+        record_line_ok "$raw" || continue
+        kind="${raw%%$'\t'*}"
+        rest="${raw#*$'\t'}"
+        digest="${rest%%$'\t'*}"
+        path="${rest#*$'\t'}"
         [[ -z "${named[$path]:-}" && -z "${seen[$path]:-}" ]] || continue
         seen["$path"]=1
         printf '%s\t%s\t%s\n' "$kind" "$digest" "$path"
