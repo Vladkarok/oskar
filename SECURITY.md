@@ -62,7 +62,8 @@ daemon's own sloppy writes.
 - **Clipboard preview rich text** — a text/plain payload with a
   remote image tag could make the preview issue a network request.
   Fixed: `Text.PlainText`, always; `wl-copy` takes the text on stdin, never in argv; every
-  `wl-paste` reader is stream-capped at 64 KiB so a malicious
+  `wl-paste` reader is stream-capped at 64 KiB + 1 sentinel byte (accepting
+  up to 64 KiB inclusive) so a malicious
   clipboard owner cannot balloon the shell's memory through the
   collector.
 - **Dev-tool surfaces** — the nested-lab harness used a predictable
@@ -71,7 +72,7 @@ daemon's own sloppy writes.
   `permissions: contents: read`, and persists no credentials; the
   panel no longer falls back to a predictable `/tmp` sound file.
 
-**Later hardening (0.3.1–0.4.0):**
+**Later hardening (0.3.1–0.4.6):**
 
 - **Qt clipboard read-on-change guard (QTBUG-149610)** — `install.sh`
   and `oskar setup`/`upgrade` require `qt6-declarative >= 6.12.1` via
@@ -108,6 +109,16 @@ daemon's own sloppy writes.
   when dwell is on. OSKar captures no audio, but a cloud backend
   configured in Omarchy (Superwhisper in Cloud mode, for example) may
   send audio off the device after the hand-off.
+- **Fail-closed clipboard MIME checks & helper/build hardening** — both
+  `READ_SCRIPT` and `COUNT_SCRIPT` check `wl-paste --list-types` before
+  and after reading and exit closed (code 4, printing nothing) if either
+  listing fails; `PrivateSaves` bounds every directory-creation and
+  atomic-write process under `timeout -k 2 10`; the helper compiles with
+  `panic = "abort"` and `systemd/oskar.service` sets `LimitCORE=0`;
+  hotplugged devices pass a sysfs libinput group fallback plus bounded
+  udev recheck; both `install.sh` and `Makefile` pin Cargo's target
+  directory and host triple; and `bin/oskar` strictly validates the
+  install record before trusting or migrating it.
 
 **What OSKar changes outside its own directories** — installed files,
 settings files, the clipboard, Hyprland runtime settings — what it puts

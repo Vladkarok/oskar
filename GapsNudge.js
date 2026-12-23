@@ -2,7 +2,7 @@
 
 // The docked panel's relayout nudge, pure: what to write to
 // `general:gaps_out` to force Hyprland to relayout the tiled windows, and
-// what to write back. The processes live in Panel.qml; this module owns the
+// what to write back. The processes live in DockedRelayout.qml; this module owns the
 // values and the chain's verdicts.
 //
 // Why a nudge at all: the docked panel's exclusive zone registers and NEW

@@ -40,9 +40,11 @@ To update: `omarchy plugin update io.github.vladkarok.oskar`, then rerun
 reruns `install.sh` and restarts the helper and the Omarchy shell itself
 (if a source install has neither `cargo` nor a `--prebuilt` tarball,
 `oskar upgrade` still restarts the shell for the new panel, reports that
-the helper was not updated, and exits 1). A panel newer than its helper
-says it needs updating, and its Copy button hands over the command that
-reinstalls it. To remove everything but your settings:
+the helper was not updated, and exits 1). A panel whose protocol version
+is newer than its helper says it needs updating, and its Copy button
+hands over the command that reinstalls it (within the same protocol
+version, rerun `install.sh` or `oskar upgrade` to pick up helper fixes).
+To remove everything but your settings:
 
 ```sh
 bash ~/.config/omarchy/plugins/io.github.vladkarok.oskar/uninstall.sh
@@ -453,7 +455,7 @@ keystrokes or read your keymap.
 Honest edges: root can do what root always can (no same-user tool
 draws that line); the daemon trusts its same-user callers on a line
 protocol (the same-user trust boundary is documented in
-SECURITY.md; there is no network listener, no telemetry, no accounts — the
+SECURITY.md); there is no network listener, no telemetry, no accounts — the
 vision document calls the product a system utility and means it.
 
 ## What OSKar changes on your system
@@ -485,14 +487,22 @@ back. This list is the contract: a change that is not here is a bug.
   shows the error and keeps the last valid values. A file that is a
   symlink (a dotfile manager's) is written through: the link stays, and
   its target is replaced by a new file with mode `0600` (hard links to
-  the old target no longer share it). Keys OSKar does not know are kept,
+  the old target no longer share it); before creating the temp file, the
+  writer (bounded by `timeout -k 2 10`) sweeps any stale `.oskar-save.*`
+  temp file of its own older than a minute in that target directory. Keys OSKar does not know are kept,
   up to 64 KiB of them; a file carrying more is treated as unparseable.
 - **Runtime files.** `$XDG_RUNTIME_DIR/oskar/` holds the control socket,
   the keymap the helper publishes (`keymap.xkb`), the record of your own
   `kb_file` (`user-keymap-source`) and, with the click sound on,
   `keyclick.wav`. The directory goes away when your last session ends.
-- **What the panel reads.** While the panel is open it reads the
-  clipboard's type list and size on every change, for the paste chip,
+- **What the panel reads.** While the panel is open, `wl-paste --watch
+  echo .` notifies it on clipboard changes (note: `wl-paste --watch`
+  asks the owning app for the selection on every change into a pipe that
+  neither `wl-paste` nor `echo` reads, so the bytes never reach OSKar,
+  though a one-shot clipboard offer can be consumed even when marked
+  secret). On each change the panel reads the clipboard's type list and,
+  for ordinary text, streams up to 64 KiB + 1 byte through `wc` (without
+  storing the text) for the paste chip,
   which shows only the kind and the number of characters ("Paste text ·
   24 characters"). The text itself is read only while you point at the
   paste chip (or hold it, on touch), shown in its tooltip and dropped when
@@ -502,10 +512,12 @@ back. This list is the contract: a change that is not here is a bug.
   times to verify that its own publish landed; and, if the pick fails,
   once more to decide whether to put the previous text back. The text
   read before publishing is held only until the pick settles; what the
-  other pick reads return is compared and not kept. Every read checks the type
-  list before and after reading and discards the text if content is
+  other pick reads return is compared and not kept. Every read (and the
+  character-count probe) checks the type
+  list before and after reading and fails closed if either listing fails
+  or reports content
   marked secret by a password manager (the `x-kde-passwordManagerHint`
-  type) at either check; the chip then says "Hidden content" and still
+  type); the chip then says "Hidden content" and still
   pastes it into the focused app by the paste chord. OSKar's own fields
   (the emoji search, a colour field) take text only: a click there with
   hidden content or an image on the clipboard shows "Only text pastes
@@ -529,7 +541,11 @@ back. This list is the contract: a change that is not here is a bug.
   `omarchy-dictation`, its adapter, and the named backend are on `PATH` — on
   first load, when that file changes, or after a failed dictation toggle — so
   the optional dictation button appears only when a dictation backend is
-  installed and steady-state re-opens spawn no processes.
+  installed and steady-state re-opens spawn no processes. The panel also
+  makes read-only status queries (`hyprctl cursorpos`, `hyprctl -j
+  getoption general:border_size`, `systemctl --user show oskar.service`),
+  and the helper reads keyboard metadata under `/sys/class/input` and
+  `/run/udev/data` to skip pseudo-devices.
 - **The clipboard.** An emoji pick goes through the clipboard: the emoji
   replaces what the clipboard held, and a delivered pick leaves it there.
   A pick that fails puts back what was there before, as plain text, only
