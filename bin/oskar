@@ -207,13 +207,16 @@ record_update() {
     # Only migrate and remove a legacy record when every non-empty line in
     # it has OSKar's own record format: an unrelated user file at
     # $XDG_STATE_HOME/oskar/install-record must never be discarded.
-    local alt_ok=1 alt_rows=0 ak ad ap
-    if ! record_file_ok "$RECORD_ALT"; then
+    local alt_ok=1 alt_rows=0 ak ad ap extra
+    if ! record_file_ok "$RECORD_ALT" || [[ ! -r "$RECORD_ALT" ]]; then
       alt_ok=0
     else
-      while IFS=$'\t' read -r ak ad ap || [[ -n "$ak" ]]; do
-        [[ -z "$ak" && -z "$ad" && -z "$ap" ]] && continue
-        if [[ ( "$ak" == file || "$ak" == link ) && -n "$ad" && "$ap" == /* ]]; then
+      while IFS=$'\t' read -r ak ad ap extra || [[ -n "$ak" ]]; do
+        [[ -z "$ak" && -z "$ad" && -z "$ap" && -z "$extra" ]] && continue
+        if [[ -z "$extra" && "$ap" == /* && "$ap" != *$'\t'* ]] && {
+          [[ "$ak" == file && "$ad" =~ ^[0-9a-f]{64}$ ]] ||
+          [[ "$ak" == link && -n "$ad" && "$ad" != *$'\t'* ]]
+        }; then
           alt_rows=$((alt_rows + 1))
         else
           alt_ok=0

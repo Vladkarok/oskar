@@ -143,14 +143,12 @@ if [[ -n "$prebuilt" ]]; then
   [[ -n "$staged" ]] || { echo "$prebuilt holds no oskar-daemon" >&2; exit 1; }
 elif command -v cargo >/dev/null; then
   echo "Building the input helper..."
-  # Clear any previous build artifact so a misplaced build can never
-  # silently install a stale binary; run from daemon/ so an unrelated
-  # caller .cargo/config.toml is not inherited, and pass --target when
-  # rustc reports the host triple so ~/.cargo/config.toml [build].target
-  # cannot redirect the build either.
-  rm -f "$here/daemon/target/release/oskar-daemon" \
-        "$here/daemon/target"/*/release/oskar-daemon
-  host_triple="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
+  # Run rustc and cargo from daemon/ so an unrelated caller .cargo/config.toml
+  # or rustup override is never inherited; pin both --target-dir and (when
+  # rustc reports the host triple) --target so ~/.cargo/config.toml
+  # [build].target or CARGO_BUILD_TARGET cannot redirect the output. Never
+  # delete pre-existing files under target/ before the build succeeds.
+  host_triple="$(cd "$here/daemon" && rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
   (
     cd "$here/daemon"
     unset CARGO_BUILD_TARGET
@@ -165,14 +163,12 @@ elif command -v cargo >/dev/null; then
         --target-dir "$here/daemon/target"
     fi
   )
-  if [[ -n "$host_triple" && -f "$here/daemon/target/$host_triple/release/oskar-daemon" ]]; then
+  if [[ -n "$host_triple" ]]; then
     staged="$here/daemon/target/$host_triple/release/oskar-daemon"
-  elif [[ -f "$here/daemon/target/release/oskar-daemon" ]]; then
-    staged="$here/daemon/target/release/oskar-daemon"
   else
-    echo "install.sh: cargo finished without producing oskar-daemon under $here/daemon/target" >&2
-    exit 1
+    staged="$here/daemon/target/release/oskar-daemon"
   fi
+  [[ -f "$staged" ]] || { echo "install.sh: cargo finished without producing $staged" >&2; exit 1; }
 elif ours "$binary"; then
   # The helper OSKar installed is in place, unchanged, and nothing here
   # can build a newer one: keep it. The panel says so if its protocol no

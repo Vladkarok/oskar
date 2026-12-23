@@ -618,6 +618,11 @@ printf stale > "$root/daemon/target/release/oskar-daemon"
 check "a build with ~/.cargo/config.toml [build].target over a stale binary: exit 0" "$(tpath="$sandbox/bin:$sandbox/targetcargo:$sandbox/toolbox" sbx bash "$root/install.sh" >"$sandbox/out" 2>&1; echo $?)" 0
 check "  the fresh build is installed, not the stale one" "$(cat "$helper")" fresh
 rm -rf "$root/daemon/target" "$home/.cargo"
+reset; mkdir -p "$sandbox/exttarget/release"; printf untouched > "$sandbox/exttarget/release/oskar-daemon"
+ln -s "$sandbox/exttarget" "$root/daemon/target"
+check "a failing build with daemon/target as a directory symlink: exit 99" "$(tpath="$sandbox/bin:$sandbox/withcargo:$sandbox/toolbox" run)" 99
+check "  an unrecorded binary behind the symlink survives untouched" "$(cat "$sandbox/exttarget/release/oskar-daemon")" untouched
+rm -rf "$root/daemon/target" "$sandbox/exttarget"
 
 # ---- what became of the helper travels over a descriptor, never a path ----
 for verb in install upgrade; do
@@ -733,6 +738,16 @@ check "  the old record is gone and nothing was moved aside" "$([[ -e "$home/.xd
 reset; mkdir -p "$home/.xdg/state/oskar"; printf 'personal notes\n' > "$home/.xdg/state/oskar/install-record"
 check "an unrelated file at XDG_STATE_HOME/oskar/install-record is preserved" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
 check "  its contents survive untouched" "$(cat "$home/.xdg/state/oskar/install-record")" "personal notes"
+reset; mkdir -p "$home/.xdg/state/oskar"; printf 'file\tnot-a-sha256\t/abs/path\n' > "$home/.xdg/state/oskar/install-record"
+check "a malformed file row in XDG_STATE_HOME/oskar/install-record is preserved" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
+check "  malformed row survives untouched" "$(cat "$home/.xdg/state/oskar/install-record")" $'file\tnot-a-sha256\t/abs/path'
+reset; mkdir -p "$home/.xdg/state/oskar"; printf 'file\t%064d\t/abs/path\textra\n' 0 > "$home/.xdg/state/oskar/install-record"
+check "a 4-field row in XDG_STATE_HOME/oskar/install-record is preserved" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
+check "  4-field row survives untouched" "$(grep -c 'extra$' "$home/.xdg/state/oskar/install-record")" 1
+reset; mkdir -p "$home/.xdg/state/oskar"; printf 'secret\n' > "$home/.xdg/state/oskar/install-record"; chmod 000 "$home/.xdg/state/oskar/install-record"
+check "an unreadable file at XDG_STATE_HOME/oskar/install-record does not break install" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
+chmod 600 "$home/.xdg/state/oskar/install-record"
+check "  unreadable file survives untouched" "$(cat "$home/.xdg/state/oskar/install-record")" secret
 reset; run --prebuilt "$matching" >/dev/null; foreign_enabled
 check "teardown from a shell with its own XDG_CONFIG_HOME" "$(config_home_override="$home/.xdg/config" oskar teardown)" 0
 check "  removes the enablement link systemd made under ~/.config" "$(link_is "$wants")" none

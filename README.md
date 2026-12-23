@@ -201,7 +201,7 @@ One product, four languages, each with a job:
   hold-column pick needs, how dead keys compose, how the emoji search
   ranks, how dwell and touch behave, whether the panel follows a
   layout-group change. Pure, stateless, and covered by 802 offscreen
-  test cases plus 37 Qt Quick Tests and 426 install-check tests — the
+  test cases plus 37 Qt Quick Tests and 434 install-check tests — the
   repo's main regression net.
 - **Rust** (the `oskar-daemon` helper) — everything at the seat: it
   compiles and mirrors the XKB keymap, owns the virtual keyboard, and
