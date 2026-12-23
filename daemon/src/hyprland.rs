@@ -16,7 +16,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::json;
-use crate::seat::{EventSink, Keyboard, SeatBackend, SeatError, SeatEvent, IO_BOUND};
+use crate::seat::{
+    current_keyboard_inventory, EventSink, Keyboard, KeyboardInventory, SeatBackend, SeatError,
+    SeatEvent, IO_BOUND,
+};
 
 /// A `j/devices` answer is a few KiB per dozen devices; anything past this
 /// is not an answer the seat verbs can use.
@@ -27,6 +30,9 @@ const MAX_REPLY: usize = 1024 * 1024;
 const MAX_REQUEST: usize = 8 * 1024;
 /// One socket2 line past this is skipped whole, not buffered.
 const MAX_EVENT_LINE: usize = 64 * 1024;
+/// How long a hotplug waits for udev to describe a keyboard's last node.
+const UDEV_ROUNDS: usize = 8;
+const UDEV_ROUND: Duration = Duration::from_millis(250);
 
 pub(crate) struct Hyprland {
     socket1: PathBuf,
@@ -160,6 +166,9 @@ impl Hyprland {
     /// taken the device in, so a burst is coalesced and then the device list
     /// is re-read until it changes — or a short window passes — before the
     /// listeners are told to re-read it themselves.
+    ///
+    /// udev may still be describing the device then, and nothing in
+    /// `/dev/input` marks the moment it is done: see `follow_udev`.
     fn watch_hotplug(&self, sink: &dyn EventSink) {
         let Some(watch) = InputNodeWatch::open(Path::new("/dev/input")) else {
             eprintln!("[oskar] cannot watch /dev/input; seat hotplug events are off");
@@ -171,8 +180,9 @@ impl Hyprland {
                 .ok()
         };
         let mut known = names();
+        let mut woken = false;
         loop {
-            match watch.wait(None) {
+            match if woken { Ok(true) } else { watch.wait(None) } {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(error) => {
@@ -191,9 +201,18 @@ impl Hyprland {
                 now = names();
             }
             known = now;
+            // Read before the listeners are: a record landing in between
+            // then costs one spare event instead of a missed one.
+            let told = current_keyboard_inventory();
             if sink.listening() {
                 sink.send(SeatEvent::Devices);
             }
+            woken = follow_udev(
+                sink,
+                told,
+                || watch.wait_out(UDEV_ROUND),
+                current_keyboard_inventory,
+            );
         }
     }
 }
@@ -258,6 +277,40 @@ impl SeatBackend for Hyprland {
             eprintln!("[oskar] cannot spawn the hotplug watch; device events are off");
         }
     }
+}
+
+/// Tells the listeners once more when udev, late with a hotplugged keyboard,
+/// has described it: `told` is the inventory they were last told to read.
+/// Bounded to `UDEV_ROUNDS` calls of `wait`, each a round long and answering
+/// whether `/dev/input` changed. A change ends the wait with nothing sent and
+/// returns true: that hotplug is the caller's to announce. If udev never
+/// finishes, only an inventory that did move is worth an event.
+fn follow_udev(
+    sink: &dyn EventSink,
+    told: KeyboardInventory,
+    mut wait: impl FnMut() -> std::io::Result<bool>,
+    mut read: impl FnMut() -> KeyboardInventory,
+) -> bool {
+    if !told.awaiting_udev {
+        return false;
+    }
+    let mut now = told.clone();
+    for _ in 0..UDEV_ROUNDS {
+        match wait() {
+            Ok(false) => {}
+            Ok(true) => return true,
+            // The caller's next wait meets the same failure and reports it.
+            Err(_) => return false,
+        }
+        now = read();
+        if !now.awaiting_udev {
+            break;
+        }
+    }
+    if now != told && sink.listening() {
+        sink.send(SeatEvent::Devices);
+    }
+    false
 }
 
 /// Reads socket2 lines until EOF or a hard error, handing each event the
@@ -564,6 +617,20 @@ impl InputNodeWatch {
             changed |= event_node_named(bytes);
         }
         Ok(changed)
+    }
+
+    /// Like `wait`, but a wake for another name does not cut `time` short.
+    fn wait_out(&self, time: Duration) -> std::io::Result<bool> {
+        let deadline = Instant::now() + time;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if self.wait(Some(left))? {
+                return Ok(true);
+            }
+            if left.as_millis() == 0 {
+                return Ok(false);
+            }
+        }
     }
 }
 
@@ -1064,6 +1131,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// `follow_udev` over scripted inventories, the last one repeating: its
+    /// answer, the events it sent and the rounds it waited. `/dev/input`
+    /// answers `woken` in round `at`, and nothing in the others.
+    fn followed(
+        inventories: &[KeyboardInventory],
+        at: usize,
+        woken: impl Fn() -> std::io::Result<bool>,
+    ) -> (bool, Vec<SeatEvent>, usize) {
+        let sink = Recorder {
+            listening: true,
+            seen: Mutex::new(Vec::new()),
+        };
+        let rounds = std::cell::Cell::new(0);
+        let interrupted = follow_udev(
+            &sink,
+            inventories[0].clone(),
+            || {
+                rounds.set(rounds.get() + 1);
+                if rounds.get() == at { woken() } else { Ok(false) }
+            },
+            || inventories[rounds.get().min(inventories.len() - 1)].clone(),
+        );
+        (interrupted, sink.seen.into_inner().unwrap(), rounds.get())
+    }
+
+    #[test]
+    fn a_keyboard_udev_describes_late_is_announced_once_more() {
+        let inventory = |names: &[&str], awaiting_udev| KeyboardInventory {
+            names: names.iter().map(|name| name.to_string()).collect(),
+            awaiting_udev,
+        };
+        let quiet = || Ok(false);
+        let held = inventory(&[], true);
+        let settled = inventory(&["kbd"], false);
+
+        // Nothing was held back: no wait, no second event.
+        assert_eq!(followed(std::slice::from_ref(&settled), 0, quiet), (false, vec![], 0));
+        // Described in the third round: one event, and the wait is over.
+        assert_eq!(
+            followed(&[held.clone(), held.clone(), held.clone(), settled.clone()], 0, quiet),
+            (false, vec![SeatEvent::Devices], 3)
+        );
+        // In the last round still counts.
+        let mut late = vec![held.clone(); UDEV_ROUNDS];
+        late.push(settled.clone());
+        assert_eq!(
+            followed(&late, 0, quiet),
+            (false, vec![SeatEvent::Devices], UDEV_ROUNDS)
+        );
+        // Never described: the bound ends it, with nothing new to tell.
+        assert_eq!(followed(std::slice::from_ref(&held), 0, quiet), (false, vec![], UDEV_ROUNDS));
+        // One keyboard of two described: told once, at the bound.
+        assert_eq!(
+            followed(&[held.clone(), inventory(&["kbd"], true)], 0, quiet),
+            (false, vec![SeatEvent::Devices], UDEV_ROUNDS)
+        );
+        // Another hotplug takes over, and its own event covers this one.
+        assert_eq!(
+            followed(&[held.clone(), held.clone(), settled.clone()], 2, || Ok(true)),
+            (true, vec![], 2)
+        );
+        // A broken watch ends the wait; the caller's next wait reports it.
+        assert_eq!(
+            followed(&[held], 1, || Err(std::io::ErrorKind::Other.into())),
+            (false, vec![], 1)
+        );
+    }
+
     #[test]
     fn a_queue_overflow_reads_as_a_change() {
         let record = |mask: u32, name: &[u8]| {
@@ -1097,6 +1232,15 @@ mod tests {
         std::fs::remove_file(dir.join("event42")).unwrap();
         assert!(watch.wait(short).unwrap(), "an event node vanished");
         assert!(InputNodeWatch::open(&dir.join("absent")).is_none());
+
+        // `wait_out` sits through the other names, and still hears a node.
+        std::fs::write(dir.join("mouse0"), "").unwrap();
+        let started = Instant::now();
+        assert!(!watch.wait_out(Duration::from_millis(100)).unwrap());
+        assert!(started.elapsed() >= Duration::from_millis(99));
+        std::fs::write(dir.join("event43"), "").unwrap();
+        assert!(watch.wait_out(Duration::from_secs(5)).unwrap());
+        assert!(started.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

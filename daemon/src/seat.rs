@@ -35,6 +35,26 @@ fn kernel_device_group(event: &Path) -> Option<String> {
 /// so it rejects its whole device until its record appears. Missing metadata
 /// produces no candidate, never a guess.
 fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
+    keyboard_inventory(input_root, udev_root).names
+}
+
+/// One look at the kernel's input devices and udev's records of them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct KeyboardInventory {
+    /// See `physical_keyboard_names`.
+    pub(crate) names: Vec<String>,
+    /// A device with a keyboard in it is being held back only because udev
+    /// has yet to describe one of its nodes, the keyboard's own included:
+    /// `names` may grow with no further change in `/dev/input`.
+    pub(crate) awaiting_udev: bool,
+}
+
+/// The inventory of the running system.
+pub(crate) fn current_keyboard_inventory() -> KeyboardInventory {
+    keyboard_inventory(Path::new("/sys/class/input"), Path::new("/run/udev/data"))
+}
+
+fn keyboard_inventory(input_root: &Path, udev_root: &Path) -> KeyboardInventory {
     struct Device {
         name: String,
         group: String,
@@ -54,10 +74,11 @@ fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
     };
 
     let Ok(entries) = std::fs::read_dir(input_root) else {
-        return Vec::new();
+        return KeyboardInventory { names: Vec::new(), awaiting_udev: false };
     };
     let mut devices = Vec::new();
-    let mut undescribed_groups = std::collections::HashSet::new();
+    // Whether one of the group's undescribed nodes has a keyboard's keys.
+    let mut undescribed_groups = std::collections::HashMap::<String, bool>::new();
     for entry in entries.flatten() {
         let event = entry.file_name();
         if !event.to_string_lossy().starts_with("event") {
@@ -70,9 +91,19 @@ fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
         let Ok(dev) = std::fs::read_to_string(path.join("dev")) else {
             continue;
         };
+        let keys =
+            std::fs::read_to_string(path.join("device/capabilities/key")).unwrap_or_default();
+        let typing_keys = (2..=11)
+            .chain(16..=25)
+            .chain(30..=38)
+            .chain(44..=50)
+            .chain([28, 57])
+            .all(|code| has_key(&keys, code));
         let Ok(properties) = std::fs::read_to_string(udev_root.join(format!("c{}", dev.trim())))
         else {
-            undescribed_groups.extend(kernel_device_group(&path));
+            if let Some(group) = kernel_device_group(&path) {
+                *undescribed_groups.entry(group).or_insert(false) |= typing_keys;
+            }
             continue;
         };
         let property = |wanted: &str| {
@@ -87,21 +118,12 @@ fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
         if group.is_empty() {
             continue;
         }
-        let keys =
-            std::fs::read_to_string(path.join("device/capabilities/key")).unwrap_or_default();
-        let typing_positions = (2..=11)
-            .chain(16..=25)
-            .chain(30..=38)
-            .chain(44..=50)
-            .chain([28, 57]);
         devices.push(Device {
             name: name.trim().to_string(),
             group,
             keyboard: property("ID_INPUT_KEYBOARD") == Some("1"),
             physical: property("ID_BUS").is_some() && property("ID_PATH").is_some(),
-            typing_keys: typing_positions
-                .into_iter()
-                .all(|code| has_key(&keys, code)),
+            typing_keys,
             pointer: [
                 "ID_INPUT_MOUSE",
                 "ID_INPUT_TOUCHPAD",
@@ -118,15 +140,22 @@ fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
         .filter(|device| device.pointer)
         .map(|device| device.group.as_str())
         .collect();
-    let mut names: Vec<String> = devices
+    let candidates: Vec<&Device> = devices
         .iter()
         .filter(|device| {
             device.keyboard
                 && device.physical
                 && device.typing_keys
                 && !pointer_groups.contains(device.group.as_str())
-                && !undescribed_groups.contains(&device.group)
         })
+        .collect();
+    let awaiting_udev = undescribed_groups.iter().any(|(group, typing_keys)| {
+        !pointer_groups.contains(group.as_str())
+            && (*typing_keys || candidates.iter().any(|device| device.group == *group))
+    });
+    let mut names: Vec<String> = candidates
+        .iter()
+        .filter(|device| !undescribed_groups.contains_key(&device.group))
         .map(|device| {
             device
                 .name
@@ -156,7 +185,7 @@ fn physical_keyboard_names(input_root: &Path, udev_root: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names.dedup();
-    names
+    KeyboardInventory { names, awaiting_udev }
 }
 
 pub(crate) fn startup_keyboard_reply() -> String {
@@ -998,10 +1027,39 @@ mod tests {
         record("13:3", "ID_INPUT_MOUSE", mouse_group);
         assert_eq!(physical_keyboard_names(&input, &udev), ["real-keyboard"]);
 
+        // That mouse is settled; only the peers nobody described are left,
+        // and no keyboard shares a device with them.
+        std::fs::write(input.join("event4/device/capabilities/key"), "0").unwrap();
+        std::fs::write(input.join("event5/device/capabilities/key"), "0").unwrap();
+        assert!(!keyboard_inventory(&input, &udev).awaiting_udev);
+
         // A keyboard is held back only until its last node is described.
         node("event7", "13:7", "Real Keyboard Keys", "046d", "c31c", "usb-0000:00:14.0-4/input2");
-        assert!(physical_keyboard_names(&input, &udev).is_empty());
+        std::fs::write(input.join("event7/device/capabilities/key"), "0").unwrap();
+        assert_eq!(
+            keyboard_inventory(&input, &udev),
+            KeyboardInventory { names: Vec::new(), awaiting_udev: true }
+        );
         record("13:7", "ID_INPUT_KEY", keyboard_group);
-        assert_eq!(physical_keyboard_names(&input, &udev), ["real-keyboard"]);
+        assert_eq!(
+            keyboard_inventory(&input, &udev),
+            KeyboardInventory { names: vec!["real-keyboard".into()], awaiting_udev: false }
+        );
+
+        // Nor is its own record any less awaited than a sibling's.
+        std::fs::remove_file(udev.join("c13:1")).unwrap();
+        assert!(keyboard_inventory(&input, &udev).awaiting_udev);
+        std::fs::remove_file(udev.join("c13:7")).unwrap();
+        assert!(keyboard_inventory(&input, &udev).awaiting_udev);
+        record("13:7", "ID_INPUT_KEY", keyboard_group);
+        record("13:1", "ID_INPUT_KEYBOARD", keyboard_group);
+        assert!(!keyboard_inventory(&input, &udev).awaiting_udev);
+
+        // A device already known to be a pointer has nothing left to await.
+        node("event8", "13:8", "Mouse Extra Keys", "1532", "00b2", "usb-0000:00:14.0-5/input2");
+        assert!(!keyboard_inventory(&input, &udev).awaiting_udev);
+        // Until it is known, it may yet be a keyboard.
+        std::fs::remove_file(udev.join("c13:3")).unwrap();
+        assert!(keyboard_inventory(&input, &udev).awaiting_udev);
     }
 }
