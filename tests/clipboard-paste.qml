@@ -5,16 +5,19 @@ import "harness.js" as T
 
 QtObject {
     // A reader script's secret discipline, as exact clauses: the hint is
-    // named first, the full check (list the types, match the hint as a
-    // whole line, exit with the secret code) runs once before the read and
-    // once after it, and the payload is printed only after the second.
-    // Substrings are not enough: a check whose `grep` or `exit` is gone
-    // still mentions `--list-types`.
+    // named first, the full check (list the types, exit if they cannot be
+    // listed, match the hint as a whole line, exit with the secret code)
+    // runs once before the read and once after it, and the output is
+    // printed only after the second. Substrings are not enough: a check
+    // whose `grep` or `exit` is gone still mentions `--list-types`.
     function secretChecksAround(script, readClause) {
         var hint = "h=x-kde-passwordmanagerhint; "
-        var check = "wl-paste --list-types 2>/dev/null | grep -qix \"$h\" && exit "
+        var check = "types=$(wl-paste --list-types 2>/dev/null) || exit "
+            + ClipboardPaste.READ_UNLISTED_EXIT + "; "
+            + "printf '%s\\n' \"$types\" | grep -qix \"$h\" && exit "
             + ClipboardPaste.READ_SECRET_EXIT + "; "
-        T.equal(script.indexOf(hint), 0, "the hint is named first: " + script)
+        T.equal(script.indexOf(hint + check), 0,
+            "the hint is named first and nothing runs before the check: " + script)
         var first = script.indexOf(check)
         var second = first >= 0 ? script.indexOf(check, first + check.length) : -1
         var third = second >= 0 ? script.indexOf(check, second + check.length) : -1
@@ -26,8 +29,12 @@ QtObject {
         T.equal(read > first && read < second, true,
             "one check before the read, one after: " + script)
         T.equal(script.indexOf(readClause, read + 1), -1, "one read: " + script)
-        T.equal(script.indexOf("printf %s") > second, true,
-            "the payload is printed only after the second check: " + script)
+        // Nothing but the two checks and one final print: the print is the
+        // whole of what follows the second check.
+        T.equal(/^printf %s "[^"]*"$/.test(script.slice(second + check.length)), true,
+            "the output is printed only after the second check: " + script)
+        T.equal(script.slice(first + check.length, second).indexOf("printf %s"), -1,
+            "nothing is printed before the second check: " + script)
     }
 
     Component.onCompleted: {
@@ -721,6 +728,41 @@ QtObject {
             secretChecksAround(ClipboardPaste.READ_SCRIPT, "wl-paste --no-newline")
         })
 
+        T.test("a clipboard whose types cannot be listed gives no caller anything", function () {
+            // wl-paste exits 1 both for an empty clipboard and for a failed
+            // listing: either way nothing was read, and nothing is claimed.
+            var code = ClipboardPaste.READ_UNLISTED_EXIT
+            T.equal(code, 4)
+            T.deepEqual(ClipboardPaste.snapshotFromRead(code, ""), { none: "unread" })
+            T.equal(ClipboardPaste.localReadText(code, ""), null)
+            var size = counted("", code)
+            T.equal(ClipboardPaste.chipShown(size), "empty", "no size, no chip")
+            T.equal(size.kind, "text", "and not called secret either")
+            var peek = ClipboardPaste.chipPeekStart(counted("7 7"))
+            var seen = ClipboardPaste.chipPeekRead(peek.state, peek.seq, code, "").state
+            T.equal(seen.peek, "")
+            T.equal(ClipboardPaste.chipShown(seen), "text")
+            // The host hands a failed restore check over as null.
+            var pick = pickWith({ text: "user text" }).state
+            var owed = ClipboardPaste.txnVerifyTimedOut(pick, pick.seq)
+            T.deepEqual(ClipboardPaste.txnRestoreChecked(owed.state, owed.restore.check,
+                null, false).restore, { none: "unread" }, "nothing is written")
+        })
+
+        T.test("a snapshot fits up to 64 KiB inclusive, and the reader can tell", function () {
+            var fits = new Array(65536 + 1).join("a")
+            T.equal(ClipboardPaste.snapshotFromRead(0, fits).text === fits, true, "65536 bytes fit")
+            T.deepEqual(ClipboardPaste.snapshotFromRead(0, fits + "a"), { none: "too large" })
+            // Bytes, not characters: 21845 * 3 + 1 is the cap exactly.
+            var wide = new Array(21845 + 1).join("€") + "a"
+            T.equal(ClipboardPaste.snapshotFromRead(0, wide).text === wide, true, "counted in bytes")
+            T.deepEqual(ClipboardPaste.snapshotFromRead(0, wide + "a"), { none: "too large" })
+            // One byte past the cap, or a cut read would look like one that fits.
+            var scripts = [ClipboardPaste.READ_SCRIPT, ClipboardPaste.COUNT_SCRIPT]
+            for (var i = 0; i < scripts.length; i++)
+                T.deepEqual(scripts[i].match(/head -c \d+/g), ["head -c 65537"])
+        })
+
         T.test("the pick's snapshot is one read at the pick, and only of plain text", function () {
             T.equal(ClipboardPaste.snapshotPlan("text", false), "read")
             T.deepEqual(ClipboardPaste.snapshotPlan("text", true), { none: "stale" },
@@ -735,13 +777,6 @@ QtObject {
             T.deepEqual(ClipboardPaste.snapshotFromRead(0, null), { none: "unread" })
             T.deepEqual(ClipboardPaste.snapshotFromRead(0, ""), { none: "empty" })
             T.deepEqual(ClipboardPaste.snapshotFromRead(0, "a\u0000b"), { none: "not text" })
-            var big = new Array(65537).join("a")
-            T.deepEqual(ClipboardPaste.snapshotFromRead(0, big.slice(1)), { text: big.slice(1) },
-                "65535 bytes fit")
-            T.deepEqual(ClipboardPaste.snapshotFromRead(0, big), { none: "too large" },
-                "the reader's own cap may have cut it")
-            var wide = new Array(21847).join("€")
-            T.deepEqual(ClipboardPaste.snapshotFromRead(0, wide), { none: "too large" })
             T.equal(ClipboardPaste.utf8Length("😀€a"), 8)
         })
 

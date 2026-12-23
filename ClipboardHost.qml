@@ -107,10 +107,18 @@ Item {
 
     // ---- CLIPBOARD observation, count & peek ----
 
+    // Held for one turn to restart the watch. Assigning `running` instead
+    // would drop its binding, and the watch would outlive the panel.
+    property bool watchRestarting: false
+
     // wl-paste --watch never exits on its own; setpriv ties its life to the shell's.
+    // It also asks the clipboard's owner for the content on every change,
+    // secret content included; `echo` never reads it. No wl-paste option
+    // watches without asking: --list-types exits after one listing, and a
+    // --type that is not offered is never notified.
     Process {
         id: clipboardWatch
-        running: root.opened
+        running: root.opened && !root.watchRestarting
         command: ["setpriv", "--pdeathsig", "TERM", "wl-paste", "--watch", "echo", "."]
         stdout: SplitParser {
             onRead: function () { root.refreshPreview() }
@@ -162,8 +170,8 @@ Item {
                     root.wlCopyMissing = false
                 }
                 if (wasPasteMissing && root.opened && !clipboardWatch.running) {
-                    clipboardWatch.running = false
-                    clipboardWatch.running = true
+                    root.watchRestarting = true
+                    Qt.callLater(() => { root.watchRestarting = false })
                 }
             }
             var res = ClipboardPaste.refreshTypesResult(

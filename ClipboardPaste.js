@@ -247,15 +247,15 @@ function snapshotPlan(kind, refreshing) {
 }
 
 /// The snapshot a completed read gives: the shared reader's exit code and
-/// output. Text at the reader's own cap may be cut short, so it is not put
-/// back.
+/// output. The reader reads one byte past the cap, so text over it was cut
+/// short and is not put back; text exactly at it is whole.
 function snapshotFromRead(exitCode, text) {
     if (exitCode === READ_SECRET_EXIT) return { none: "secret" }
     if (exitCode !== 0 || text === null || text === undefined) return { none: "unread" }
     var value = String(text)
     if (value === "") return { none: "empty" }
     if (value.indexOf("\u0000") >= 0) return { none: "not text" }
-    if (utf8Length(value) >= SNAPSHOT_CAP) return { none: "too large" }
+    if (utf8Length(value) > SNAPSHOT_CAP) return { none: "too large" }
     return { text: value }
 }
 
@@ -263,18 +263,26 @@ function snapshotFromRead(exitCode, text) {
 // the panel-local paste, the emoji verify, the restore check). It lists the
 // types before AND after reading: content a password manager marks secret
 // (x-kde-passwordManagerHint) is not read at all, and a secret that
-// landed during the read is discarded unprinted. Exit 3 means secret. The
-// payload is asked for as text (`--type text`): without a type wl-paste
-// serves an image-only offer's bytes, and every reader here wants text, so
-// such a clipboard reads empty instead. The stream is capped (a malicious
-// owner cannot balloon the shell's memory), and it runs under setsid so a
+// landed during the read is discarded unprinted. Exit 3 means secret. A
+// listing that fails cannot say the content is not secret, so nothing is
+// read or printed without one: exit 4, which an empty clipboard gives too
+// (wl-paste fails the listing of both alike). Callers take it as a failed
+// read. The payload is asked for as text (`--type text`): without a type
+// wl-paste serves an image-only offer's bytes, and every reader here wants
+// text, so such a clipboard reads empty instead. The stream is capped (a
+// malicious owner cannot balloon the shell's memory), one byte past the
+// snapshot's cap so that a cut read shows, and it runs under setsid so a
 // watchdog can kill the whole group.
-var READ_SCRIPT = "h=x-kde-passwordmanagerhint; "
-    + "wl-paste --list-types 2>/dev/null | grep -qix \"$h\" && exit 3; "
-    + "data=$(wl-paste --no-newline --type text 2>/dev/null | head -c 65536; printf .); "
-    + "wl-paste --list-types 2>/dev/null | grep -qix \"$h\" && exit 3; "
-    + "printf %s \"${data%.}\""
 var READ_SECRET_EXIT = 3
+var READ_UNLISTED_EXIT = 4
+var TYPES_CHECK = "types=$(wl-paste --list-types 2>/dev/null) || exit " + READ_UNLISTED_EXIT + "; "
+    + "printf '%s\\n' \"$types\" | grep -qix \"$h\" && exit " + READ_SECRET_EXIT + "; "
+var READ_SCRIPT = "h=x-kde-passwordmanagerhint; "
+    + TYPES_CHECK
+    + "data=$(wl-paste --no-newline --type text 2>/dev/null | head -c "
+    + (SNAPSHOT_CAP + 1) + "; printf .); "
+    + TYPES_CHECK
+    + "printf %s \"${data%.}\""
 
 function txnPick(state, emoji, clientClass, before, armSeq) {
     var payload = String(emoji || "")
@@ -486,9 +494,10 @@ function chipTypes(state, kind) {
 // read would give. One byte past the cap tells a capped clipboard from one
 // exactly at it.
 var COUNT_SCRIPT = "h=x-kde-passwordmanagerhint; "
-    + "wl-paste --list-types 2>/dev/null | grep -qix \"$h\" && exit 3; "
-    + "n=$(wl-paste --no-newline --type text 2>/dev/null | head -c 65537 | LC_ALL=C.UTF-8 wc -mc); "
-    + "wl-paste --list-types 2>/dev/null | grep -qix \"$h\" && exit 3; "
+    + TYPES_CHECK
+    + "n=$(wl-paste --no-newline --type text 2>/dev/null | head -c "
+    + (SNAPSHOT_CAP + 1) + " | LC_ALL=C.UTF-8 wc -mc); "
+    + TYPES_CHECK
     + "printf %s \"$n\""
 
 /// The count read answered.
