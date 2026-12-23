@@ -200,8 +200,8 @@ One product, four languages, each with a job:
   the panel makes: what each keycap types, which modifiers a
   hold-column pick needs, how dead keys compose, how the emoji search
   ranks, how dwell and touch behave, whether the panel follows a
-  layout-group change. Pure, stateless, and covered by 802 offscreen
-  test cases plus 37 Qt Quick Tests and 442 install-check tests — the
+  layout-group change. Pure, stateless, and covered by 804 offscreen
+  test cases plus 256 Qt Quick Tests and 450 install-check tests — the
   repo's main regression net.
 - **Rust** (the `oskar-daemon` helper) — everything at the seat: it
   compiles and mirrors the XKB keymap, owns the virtual keyboard, and
@@ -689,7 +689,7 @@ explains why it works that way.
 | path | what it is |
 |---|---|
 | `manifest.json` | plugin manifest (`io.github.vladkarok.oskar`) |
-| `Panel.qml`, `ChromeChip.qml` | the keyboard window (docked strip or floating overlay) and the shared header/chrome chip interaction model |
+| `Panel.qml`, `ChromeChip.qml`, `HelperPresence.qml`, `DockedRelayout.qml` | the keyboard window (docked strip or floating overlay), shared header/chrome chip, helper-unit presence probe, and docked relayout nudge |
 | `Keyboard.qml` + the extracted seams (`HelperLink.qml`, `PasteChords.qml`, `HoldMenu.qml`) | key grid, layout tracking, reply dispatch, keycap pipeline; the socket client and paste chords live in their seams (§105–§106) |
 | `KeyboardLayout.js`, `CapPress.js`, `HoldColumn.js` | key rows, keysym and dead-key tables, XKB position mapping, press/touch/dwell cap state machine, and hold-strip variants |
 | `Dwell.js`, `DwellTrigger.qml`, `InputProfile.js` | Dwell v2 click-free state machine, reusable dwell trigger for chrome/overlays, and mouse/touch/auto pointer profile |
