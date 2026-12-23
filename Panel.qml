@@ -1072,8 +1072,6 @@ Item {
         return null
     }
 
-    // The FileViews above load their files synchronously at creation, so the
-    // parsed overrides and state are already applied by the time this runs.
     Component.onCompleted: {
         root.probeDependencies()
         // Answered before the first open, so that open draws the border

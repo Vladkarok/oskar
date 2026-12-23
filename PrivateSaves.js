@@ -299,9 +299,12 @@ function landed(state, path, text, error) {
             broken: false, initSave: null, written: view.written,
             known: text, unsaved: false
         }, false, null, true)
-    // First read found no file: if a save was already asked for, keep the
-    // live edit and start that save now instead of wiping it to defaults.
+    // First read found no file: if a change is already queued behind this
+    // read, inspect it before releasing any held pre-load save so an
+    // existing file created during startup is never overwritten.
     if (wasInitial && text === null) {
+        if (view.queued)
+            return finish(false, { broken: false }, false, null, false)
         if (initSave !== null)
             return finish(false, {
                 broken: false, initSave: null, known: null
@@ -489,13 +492,15 @@ function finished(state, ok, why, unhealthyPaths) {
         var existing = next.views[done.path]
         if (existing) {
             var wasMissing = existing.known === null
-            next = withView(next, done.path, {
-                known: done.payload,
-                // Re-attach FileView's watcher once a previously missing file
-                // has been created (if creation didn't already trigger a read),
-                // so future external edits are observed.
-                deferred: existing.deferred || (wasMissing && !existing.reading)
-            })
+            next = withView(next, done.path, { known: done.payload })
+            // Re-attach FileView's watcher immediately once a previously
+            // missing file has been created (before draining any queued save),
+            // so an intervening malformed external edit is caught first.
+            if (wasMissing && !existing.reading) {
+                var reattach = reloadRequested(next, done.path, false)
+                next = reattach.state
+                actions = actions.concat(reattach.actions)
+            }
         }
         // A newer save that already failed is not made good by an older one.
         if (!existing || !viewOf(next, done.path).unsaved)

@@ -500,6 +500,38 @@ QtObject {
             step = Saves.loaded(step.state, sta, "user", "")
             T.equal(step.accept, true)
             T.deepEqual(ops(step), ["reload"])
+            // If the initial read reports missing while a change is queued, hold
+            // initSave until that queued reload settles: an existing file wins!
+            step = Saves.reloadRequested(request(Saves.create(), cfg).state, cfg)
+            step = Saves.missing(step.state, cfg)
+            T.equal(step.accept, false)
+            T.deepEqual(ops(step), ["reload"], "resolve queued initial change before initSave")
+            step = Saves.loaded(step.state, cfg, "external", "")
+            T.equal(step.accept, true)
+            T.deepEqual(ops(step), [], "existing file accepted, pre-load save dropped")
+            T.equal(Saves.savePending(step.state, cfg), false)
+        })
+
+        T.test("first-run watcher reattachment runs before draining a queued second save", function () {
+            // File started missing; save A creates it with no watcher notification,
+            // while save B is already queued behind A.
+            var step = dirDone(request(opened(cfg, null), cfg).state, cfg, "A")
+            step = dirDone(request(step.state, cfg).state, cfg, "B")
+            T.deepEqual(ops(step), [], "B queued behind A")
+            step = Saves.finished(step.state, true, "exit 0", [])
+            T.deepEqual(ops(step), ["reload"], "reattachment read runs before B starts")
+            T.equal(step.state.inFlight, null)
+            // If an intervening external edit made the file malformed, B is dropped (§114).
+            var bad = Saves.loaded(step.state, cfg, "{", "bad")
+            T.equal(bad.accept, true)
+            T.deepEqual(ops(bad), ["warn"])
+            T.equal(bad.state.inFlight, null)
+            T.equal(bad.state.queue.length, 0)
+            // If disk is healthy, B now launches cleanly.
+            var ok = Saves.loaded(step.state, cfg, "A", "")
+            T.equal(ok.accept, false)
+            T.deepEqual(ops(ok), ["startWrite"])
+            T.equal(ok.actions[0].payload, "B")
         })
 
         T.test("the echo history is bounded, newest kept", function () {
