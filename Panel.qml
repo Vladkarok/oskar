@@ -2610,11 +2610,6 @@ Item {
             pageSize: root.emojiPageSize
             usageRecords: root.emojiUsage
             skinTone: root.emojiSkinTone
-            layoutCode: keyboard.activeLayoutCode
-            tooltipHoverShows: root.inputAfford.tooltipHoverShows === true
-            minTargetPx: root.inputAfford.minChromeTargetPx || 0
-            dwellActive: root.chromeDwellActive
-            dwellDelayMs: root.dwellDelayMs
             uiLang: root.uiLang
             hostWidth: settingsLayerHost.leftoverBox.w
             hostHeight: settingsLayerHost.leftoverBox.h
@@ -2631,7 +2626,6 @@ Item {
             onHeightChanged: root.applyEmojiPosition()
             z: 1
             visible: root.emojiOpen
-            searchArmed: settingsSurfaces.emojiSearchArmed
             onSearchArmRequested: {
                 settingsSurfaces.armEmojiSearch()
                 keyboard.setMainPage()
@@ -2646,9 +2640,9 @@ Item {
                 var delivered = applyTone
                     ? EmojiGrid.entryForTone(entry, root.emojiSkinTone,
                         EmojiGrid.allEntries()) : entry
-                if (root.emojiSearchActive) settingsSurfaces.disarmEmojiSearch(false)
+                var armSeq = settingsSurfaces.beginEmojiPick()
                 clipboardHost.requestEmojiPick(delivered.emoji, root.focusedClientClass(),
-                    settingsSurfaces.emojiArmSeq)
+                    armSeq)
             }
             onSkinToneChosen: function (tone) { root.chooseEmojiSkinTone(tone) }
             onDismissed: settingsSurfaces.closeEmoji()

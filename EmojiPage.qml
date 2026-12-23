@@ -126,9 +126,6 @@ Rectangle {
     // disarmed when another client takes focus, on background click, after a
     // delivered pick, or by Escape.
     property bool searchArmed: !!(surfaces && surfaces.emojiSearchArmed)
-    // Unread: declared only because Panel.qml still binds it, and a binding
-    // to a missing property keeps the panel from loading. Delete both together.
-    property string layoutCode: ""
     // The effective profile's hover-tooltip rule: in touch, possibly-
     // synthesized hover never names anything — the chrome rule, mirrored
     // for the page's tooltips. Unknown affordances answer as the mouse.
