@@ -203,7 +203,30 @@ record_update() {
     fi
   done
   local alt=""
-  record_alt_present && alt="$RECORD_ALT"
+  if record_alt_present; then
+    # Only migrate and remove a legacy record when every non-empty line in
+    # it has OSKar's own record format: an unrelated user file at
+    # $XDG_STATE_HOME/oskar/install-record must never be discarded.
+    local alt_ok=1 alt_rows=0 ak ad ap
+    if ! record_file_ok "$RECORD_ALT"; then
+      alt_ok=0
+    else
+      while IFS=$'\t' read -r ak ad ap || [[ -n "$ak" ]]; do
+        [[ -z "$ak" && -z "$ad" && -z "$ap" ]] && continue
+        if [[ ( "$ak" == file || "$ak" == link ) && -n "$ad" && "$ap" == /* ]]; then
+          alt_rows=$((alt_rows + 1))
+        else
+          alt_ok=0
+          break
+        fi
+      done < "$RECORD_ALT"
+    fi
+    if ((alt_ok && alt_rows > 0)); then
+      alt="$RECORD_ALT"
+    else
+      warn "record: leaving $RECORD_ALT untouched (not an OSKar install record)"
+    fi
+  fi
   [[ "$op" == write || -e "$RECORD" || -L "$RECORD" || -n "$alt" ]] || return 0
   record_usable || die "record: nothing was recorded"
   local dir tmp kind digest file
@@ -684,10 +707,12 @@ to /usr/bin first on your PATH — call this one by its full path"
   ensure_registration
   rescan_and_enable_plugin
   enable_unit
-  [[ "$HELPER_OUTCOME" == installed ]] || die "the panel is registered and the \
-service enabled, but the helper was NOT updated: the one already installed \
-was kept. To update it: omarchy pkg add rust, then oskar setup; or, without \
-cargo, oskar setup --prebuilt <tarball>"
+  if [[ "$HELPER_OUTCOME" != installed ]]; then
+    warn "panel registered and service enabled; the existing helper was kept \
+(no cargo or --prebuilt tarball). If the panel reports a version mismatch, \
+update the helper with: omarchy pkg add rust && oskar upgrade; or, without \
+cargo, oskar upgrade --prebuilt <tarball>"
+  fi
   say "setup complete ($MODE payload)"
 }
 

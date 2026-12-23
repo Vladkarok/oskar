@@ -29,6 +29,10 @@ unverified() {
   echo "warn: $1 not verified"
   unverified=$((unverified + 1))
 }
+if [[ ! -f PKGBUILD || ! -f manifest.json ]]; then
+  echo "FAIL: PKGBUILD or manifest.json is missing"
+  exit 1
+fi
 pkgver=$(sed -n 's/^pkgver=//p' PKGBUILD | head -1)
 manifest=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' manifest.json | head -1)
 if [[ "$pkgver" != "$manifest" ]]; then
@@ -67,25 +71,38 @@ else
   unverified "makepkg not installed — .SRCINFO freshness"
 fi
 
-# The release's notes and its assets, one "<name> <digest>" line each. GitHub
-# computes the digest from the bytes it serves, so comparing it needs no
-# download.
-release=""
+# The release's notes and its assets, fetched independently so a failure on
+# one endpoint never masks a known mismatch already proven by the other.
+have_body=""
+have_assets=""
+release_missing=""
 if gh release view "v$pkgver" --repo Vladkarok/oskar --json body -q .body \
-      >"$work/body" 2>"$work/gh_err" </dev/null \
-    && gh release view "v$pkgver" --repo Vladkarok/oskar --json assets \
-      -q '.assets[] | .name + " " + (.digest // "")' >"$work/assets" 2>"$work/gh_err" </dev/null; then
-  release=1
-elif grep -qi 'release not found' "$work/gh_err"; then
+      >"$work/body" 2>"$work/gh_body_err" </dev/null; then
+  have_body=1
+elif grep -qi 'release not found' "$work/gh_body_err"; then
+  release_missing=1
   echo "FAIL: there is no GitHub release v$pkgver"
   fail=1
 else
-  unverified "gh could not read release v$pkgver ($(head -1 "$work/gh_err")) — release notes and assets"
+  unverified "gh could not read release v$pkgver notes ($(head -1 "$work/gh_body_err"))"
+fi
+
+if [[ -z "$release_missing" ]]; then
+  if gh release view "v$pkgver" --repo Vladkarok/oskar --json assets \
+        -q '.assets[] | .name + " " + (.digest // "")' >"$work/assets" 2>"$work/gh_assets_err" </dev/null; then
+    have_assets=1
+  elif grep -qi 'release not found' "$work/gh_assets_err"; then
+    release_missing=1
+    echo "FAIL: there is no GitHub release v$pkgver"
+    fail=1
+  else
+    unverified "gh could not read release v$pkgver assets ($(head -1 "$work/gh_assets_err"))"
+  fi
 fi
 
 if curl -sfL --max-time 30 "$url/archive/refs/tags/v$pkgver.tar.gz" -o "$work/archive"; then
   sum=$(sha256sum "$work/archive" | cut -d' ' -f1)
-  if [[ -z "$release" ]]; then
+  if [[ -z "$have_body" ]]; then
     : # said above
   elif grep -q "$sum" "$work/body"; then
     echo "ok: release notes for v$pkgver carry the tarball sha256 $sum"
@@ -99,24 +116,43 @@ fi
 
 prebuilt_name="oskar-daemon-$pkgver-$(uname -m).tar.gz"
 pinned_sum=""
-if [[ ! -f prebuilt.sha256 ]]; then
+pin_source="prebuilt.sha256"
+if [[ -n "$have_tag" ]]; then
+  if ! git show "v$pkgver:prebuilt.sha256" >"$work/tag-prebuilt.sha256" 2>/dev/null; then
+    echo "FAIL: tag v$pkgver has no prebuilt.sha256"
+    fail=1
+  else
+    pin_source="v$pkgver:prebuilt.sha256"
+    pinned_sum=$(awk -v f="$prebuilt_name" 'NF == 2 && $2 == f && $1 ~ /^[0-9a-f]{64}$/ { print $1; exit }' "$work/tag-prebuilt.sha256")
+    if [[ ! -f prebuilt.sha256 ]]; then
+      echo "FAIL: prebuilt.sha256 is missing from the working tree"
+      fail=1
+    elif ! cmp -s "$work/tag-prebuilt.sha256" prebuilt.sha256; then
+      echo "FAIL: working-tree prebuilt.sha256 differs from tag v$pkgver:prebuilt.sha256"
+      fail=1
+    fi
+  fi
+elif [[ ! -f prebuilt.sha256 ]]; then
   echo "FAIL: prebuilt.sha256 is missing"
   fail=1
 else
   pinned_sum=$(awk -v f="$prebuilt_name" 'NF == 2 && $2 == f && $1 ~ /^[0-9a-f]{64}$/ { print $1; exit }' prebuilt.sha256)
-  if [[ -z "$pinned_sum" ]]; then
-    echo "FAIL: prebuilt.sha256 has no pinned sha256 for $prebuilt_name"
+fi
+
+if [[ -z "$pinned_sum" ]]; then
+  if [[ -f "$work/tag-prebuilt.sha256" || -f prebuilt.sha256 ]]; then
+    echo "FAIL: $pin_source has no pinned sha256 for $prebuilt_name"
     fail=1
+  fi
+else
+  echo "ok: $pin_source pins $prebuilt_name ($pinned_sum)"
+  if [[ -z "$have_body" ]]; then
+    : # said above
+  elif grep -q "$pinned_sum" "$work/body"; then
+    echo "ok: release notes for v$pkgver carry the pinned prebuilt sha256 $pinned_sum"
   else
-    echo "ok: prebuilt.sha256 pins $prebuilt_name ($pinned_sum)"
-    if [[ -z "$release" ]]; then
-      : # said above
-    elif grep -q "$pinned_sum" "$work/body"; then
-      echo "ok: release notes for v$pkgver carry the pinned prebuilt sha256 $pinned_sum"
-    else
-      echo "FAIL: release notes for v$pkgver do not carry the pinned prebuilt sha256 ($pinned_sum)"
-      fail=1
-    fi
+    echo "FAIL: release notes for v$pkgver do not carry the pinned prebuilt sha256 ($pinned_sum)"
+    fail=1
   fi
 fi
 
@@ -152,7 +188,7 @@ if [[ -n "$have_tag" ]]; then
   fi
 fi
 
-if [[ -n "$release" ]]; then
+if [[ -n "$have_assets" ]]; then
   for name in "$prebuilt_name" "$prebuilt_name.sha256" PKGBUILD oskar.install; do
     if ! digest=$(awk -v n="$name" '$1 == n { print $2; found = 1; exit } END { exit !found }' "$work/assets"); then
       echo "FAIL: release v$pkgver has no asset $name"

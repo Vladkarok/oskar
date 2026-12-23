@@ -143,13 +143,36 @@ if [[ -n "$prebuilt" ]]; then
   [[ -n "$staged" ]] || { echo "$prebuilt holds no oskar-daemon" >&2; exit 1; }
 elif command -v cargo >/dev/null; then
   echo "Building the input helper..."
-  # Both target directory and target triple are pinned to the host layout:
-  # an ambient CARGO_TARGET_DIR or CARGO_BUILD_TARGET would send the build
-  # elsewhere and leave an older binary here to be installed.
-  ( unset CARGO_BUILD_TARGET; exec cargo build --locked --release \
-    --manifest-path "$here/daemon/Cargo.toml" \
-    --target-dir "$here/daemon/target" )
-  staged="$here/daemon/target/release/oskar-daemon"
+  # Clear any previous build artifact so a misplaced build can never
+  # silently install a stale binary; run from daemon/ so an unrelated
+  # caller .cargo/config.toml is not inherited, and pass --target when
+  # rustc reports the host triple so ~/.cargo/config.toml [build].target
+  # cannot redirect the build either.
+  rm -f "$here/daemon/target/release/oskar-daemon" \
+        "$here/daemon/target"/*/release/oskar-daemon
+  host_triple="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
+  (
+    cd "$here/daemon"
+    unset CARGO_BUILD_TARGET
+    if [[ -n "$host_triple" ]]; then
+      exec cargo build --locked --release \
+        --manifest-path "$here/daemon/Cargo.toml" \
+        --target-dir "$here/daemon/target" \
+        --target "$host_triple"
+    else
+      exec cargo build --locked --release \
+        --manifest-path "$here/daemon/Cargo.toml" \
+        --target-dir "$here/daemon/target"
+    fi
+  )
+  if [[ -n "$host_triple" && -f "$here/daemon/target/$host_triple/release/oskar-daemon" ]]; then
+    staged="$here/daemon/target/$host_triple/release/oskar-daemon"
+  elif [[ -f "$here/daemon/target/release/oskar-daemon" ]]; then
+    staged="$here/daemon/target/release/oskar-daemon"
+  else
+    echo "install.sh: cargo finished without producing oskar-daemon under $here/daemon/target" >&2
+    exit 1
+  fi
 elif ours "$binary"; then
   # The helper OSKar installed is in place, unchanged, and nothing here
   # can build a newer one: keep it. The panel says so if its protocol no
@@ -339,8 +362,13 @@ fi
 # newer one. Keeping it is a success for this script and not for an upgrade.
 # A descriptor, not a path: a path left in the environment would be written.
 if [[ "${OSKAR_HELPER_OUTCOME_FD:-}" =~ ^[1-9][0-9]*$ ]] && ((OSKAR_HELPER_OUTCOME_FD > 2)); then
-  { printf '%s\n' "$helper_outcome" >&"$OSKAR_HELPER_OUTCOME_FD"; } 2>/dev/null \
-    || echo "install.sh: could not report on descriptor $OSKAR_HELPER_OUTCOME_FD (OSKAR_HELPER_OUTCOME_FD); the install itself is done" >&2
+  # Test descriptor existence before redirecting stderr so Bash cannot
+  # reuse the same closed fd number as its saved stderr; ignore SIGPIPE so
+  # a gone reader never fails an already-finished install.
+  if [[ ! -e "/proc/self/fd/$OSKAR_HELPER_OUTCOME_FD" ]] \
+      || ! ( trap '' PIPE; printf '%s\n' "$helper_outcome" >&"$OSKAR_HELPER_OUTCOME_FD" ) 2>/dev/null; then
+    echo "install.sh: could not report on descriptor $OSKAR_HELPER_OUTCOME_FD (OSKAR_HELPER_OUTCOME_FD); the install itself is done" >&2
+  fi
 fi
 if [[ "${OSKAR_DEFER_RESTART:-}" != 1 ]]; then
   # The shell keeps the panel it loaded until it restarts. Said, never done:

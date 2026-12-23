@@ -201,7 +201,7 @@ One product, four languages, each with a job:
   hold-column pick needs, how dead keys compose, how the emoji search
   ranks, how dwell and touch behave, whether the panel follows a
   layout-group change. Pure, stateless, and covered by 802 offscreen
-  test cases plus 37 Qt Quick Tests and 419 install-check tests — the
+  test cases plus 37 Qt Quick Tests and 426 install-check tests — the
   repo's main regression net.
 - **Rust** (the `oskar-daemon` helper) — everything at the seat: it
   compiles and mirrors the XKB keymap, owns the virtual keyboard, and
@@ -423,8 +423,8 @@ omarchy-shell shell toggle io.github.vladkarok.oskar
 
 `oskar setup` is idempotent (on a source install with neither `cargo`
 nor `--prebuilt <tarball>`, it registers and enables the panel, keeps
-the existing helper, reports that the helper was not updated, and exits
-1) and also owns `status` and `teardown`.
+the existing helper, and warns how to update it if the panel reports a
+version mismatch) and also owns `status` and `teardown`.
 `teardown` deactivates: it disables the plugin in Omarchy, stops OSKar's
 unit and removes its enablement links, and unlinks the registration when
 it points at OSKar's payload. It deletes no file: config, state, the

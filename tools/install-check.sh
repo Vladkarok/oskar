@@ -574,21 +574,34 @@ check "  no temporary file is left beside them" "$(command ls -A "$(dirname "$he
 mkdir -p "$sandbox/targetcargo"
 cat > "$sandbox/targetcargo/cargo" <<'STUB'
 #!/bin/sh
-manifest="" dir=""
+manifest="" dir="" target=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --manifest-path) manifest="$2"; shift ;;
     --manifest-path=*) manifest="${1#*=}" ;;
     --target-dir) dir="$2"; shift ;;
     --target-dir=*) dir="${1#*=}" ;;
+    --target) target="$2"; shift ;;
+    --target=*) target="${1#*=}" ;;
   esac
   shift
 done
+if [ -z "$target" ] && [ -n "${CARGO_BUILD_TARGET:-}" ]; then
+  target="$CARGO_BUILD_TARGET"
+fi
+if [ -z "$target" ] && [ -f "$HOME/.cargo/config.toml" ]; then
+  target="$(sed -n 's/^target[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$HOME/.cargo/config.toml" | head -n1)"
+fi
 dir="${dir:-${CARGO_TARGET_DIR:-$(dirname "$manifest")/target}}"
-sub="${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}"
+sub="${target:+$target/}"
 mkdir -p "$dir/${sub}release" && printf fresh > "$dir/${sub}release/oskar-daemon"
 STUB
-chmod +x "$sandbox/targetcargo/cargo"
+cat > "$sandbox/targetcargo/rustc" <<'STUB'
+#!/bin/sh
+echo "rustc 1.85.0"
+echo "host: x86_64-unknown-linux-gnu"
+STUB
+chmod +x "$sandbox/targetcargo/cargo" "$sandbox/targetcargo/rustc"
 for ambient in "" "$sandbox/elsewhere"; do
   reset; mkdir -p "$root/daemon/target/release"; printf stale > "$root/daemon/target/release/oskar-daemon"
   check "a build with CARGO_TARGET_DIR='${ambient:+elsewhere}' over a stale binary: exit 0" "$(tpath="$sandbox/bin:$sandbox/targetcargo:$sandbox/toolbox" sbx ${ambient:+CARGO_TARGET_DIR="$ambient"} bash "$root/install.sh" >"$sandbox/out" 2>&1; echo $?)" 0
@@ -599,6 +612,12 @@ reset; mkdir -p "$root/daemon/target/release"; printf stale > "$root/daemon/targ
 check "a build with CARGO_BUILD_TARGET set over a stale binary: exit 0" "$(tpath="$sandbox/bin:$sandbox/targetcargo:$sandbox/toolbox" sbx CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu bash "$root/install.sh" >"$sandbox/out" 2>&1; echo $?)" 0
 check "  the fresh build is installed, not the stale one" "$(cat "$helper")" fresh
 rm -rf "$root/daemon/target"
+reset; mkdir -p "$root/daemon/target/release" "$home/.cargo"
+printf '[build]\ntarget = "x86_64-unknown-linux-gnu"\n' > "$home/.cargo/config.toml"
+printf stale > "$root/daemon/target/release/oskar-daemon"
+check "a build with ~/.cargo/config.toml [build].target over a stale binary: exit 0" "$(tpath="$sandbox/bin:$sandbox/targetcargo:$sandbox/toolbox" sbx bash "$root/install.sh" >"$sandbox/out" 2>&1; echo $?)" 0
+check "  the fresh build is installed, not the stale one" "$(cat "$helper")" fresh
+rm -rf "$root/daemon/target" "$home/.cargo"
 
 # ---- what became of the helper travels over a descriptor, never a path ----
 for verb in install upgrade; do
@@ -611,6 +630,16 @@ done
 reset
 check "install.sh reports a new helper on OSKAR_HELPER_OUTCOME_FD" "$(sbx OSKAR_HELPER_OUTCOME_FD=7 bash "$root/install.sh" --prebuilt "$matching" 7>"$sandbox/fd" >"$sandbox/out" 2>&1; echo $?)$(cat "$sandbox/fd")" 0installed
 check "  and a kept one" "$(sbx OSKAR_HELPER_OUTCOME_FD=7 bash "$root/install.sh" 7>"$sandbox/fd" >"$sandbox/out" 2>&1; echo $?)$(cat "$sandbox/fd")" 0kept
+reset
+check "  closed FD 10 exits 0 without leaking 'installed' onto stderr" "$(sbx OSKAR_HELPER_OUTCOME_FD=10 bash "$root/install.sh" --prebuilt "$matching" 10>&- >"$sandbox/out" 2>"$sandbox/err"; echo $?)$(grep -cx 'installed' "$sandbox/err")$(grep -c 'could not report on descriptor 10' "$sandbox/err")" 001
+reset
+check "  broken pipe on outcome FD exits 0 (SIGPIPE isolated)" "$(python3 -I -c 'import os, subprocess, sys
+r, w = os.pipe(); os.close(r)
+env = {"HOME": sys.argv[3], "TMPDIR": sys.argv[4], "XDG_RUNTIME_DIR": sys.argv[5], "XDG_STATE_HOME": sys.argv[3] + "/.local/state", "XDG_CONFIG_HOME": sys.argv[3] + "/.config", "PATH": sys.argv[6], "STUB_QT_VER": "6.12.1-1", "STUB_ACTIVE": "0", "STUB_RESTART": "0", "STUB_FRAGMENT": "auto", "OSKAR_HELPER_OUTCOME_FD": str(w)}
+p = subprocess.run(["bash", sys.argv[1], "--prebuilt", sys.argv[2]], env=env, pass_fds=(w,), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+os.close(w)
+print(p.returncode, int("could not report on descriptor" in p.stderr))
+' "$root/install.sh" "$matching" "$home" "$sandbox/tmp" "$sandbox/run" "$sandbox/bin:$sandbox/toolbox")" "0 1"
 for bad in 0 1 2 08 x '7;id' 9; do
   check "OSKAR_HELPER_OUTCOME_FD='$bad' (no channel): the install still succeeds, the bare word is not printed" "$(sbx OSKAR_HELPER_OUTCOME_FD="$bad" bash "$root/install.sh" --prebuilt "$matching" 9>&- >"$sandbox/out" 2>&1; echo $?)$(grep -c '^installed$' "$sandbox/out")" 00
 done
@@ -678,16 +707,16 @@ rm -rf "$root/daemon/src" "$sandbox/bin/socat"
 reset
 check "first setup with no cargo and no tarball: exit 1, nothing activated" "$(STUB_ACTIVE=0 oskar setup)$(grep -c 'nothing was activated' "$sandbox/out")" 11
 check "  nothing written, nothing registered" "$(written) $(link_is "$reg")" "untouched none"
-# Over an install: everything setup owns is done, and the kept helper is
-# said, with an exit that stops `oskar setup && omarchy-restart-shell`.
+# Over an install: everything setup owns succeeds (matching the README
+# `install.sh --prebuilt ...` followed by `oskar setup` flow), and warns
+# loudly that the existing helper was kept with both ways to update it.
 reset; run --prebuilt "$matching" >/dev/null; hsum="$(sum "$helper")"; : > "$sandbox/systemctl.log"
-check "setup over an install, no cargo and no tarball: exit 1" "$(STUB_ACTIVE=0 oskar setup)" 1
-check "  it says what was done and what was not" "$(grep -c 'registered.*enabled.*helper was NOT updated' "$sandbox/out")" 1
-check "  naming both ways to update the helper" "$(grep -c 'omarchy pkg add rust.*oskar setup --prebuilt <tarball>' "$sandbox/out")" 1
-check "  and never calls the setup complete" "$(grep -c 'setup complete' "$sandbox/out")" 0
+check "setup over an install, no cargo and no tarball: exit 0 with warning" "$(STUB_ACTIVE=0 oskar setup)" 0
+check "  it warns the existing helper was kept" "$(grep -c 'existing helper was kept' "$sandbox/out")" 1
+check "  naming both ways to update the helper" "$(grep -c 'omarchy pkg add rust.*oskar upgrade --prebuilt <tarball>' "$sandbox/out")" 1
 check "  the panel is registered, the plugin and the unit enabled" "$(link_is "$reg") $(grep -c '^omarchy plugin enable' "$sandbox/omarchy.log") $(link_is "$wants")" "$root 1 $unit"
 check "  the helper is the one that was there" "$(sum "$helper")" "$hsum"
-check "setup with a tarball: exit 0, complete" "$(STUB_ACTIVE=0 oskar setup --prebuilt "$matching")$(grep -c 'setup complete' "$sandbox/out")$(grep -c 'NOT updated' "$sandbox/out")" 010
+check "setup with a tarball: exit 0, complete without kept warning" "$(STUB_ACTIVE=0 oskar setup --prebuilt "$matching")$(grep -c 'setup complete' "$sandbox/out")$(grep -c 'existing helper was kept' "$sandbox/out")" 010
 check "  it still says how to load the new panel" "$(grep -c -F "$restart_line" "$sandbox/out")" 1
 check "setup with a cargo that builds: exit 0, complete" "$(tpath="$sandbox/bin:$sandbox/targetcargo:$sandbox/toolbox" STUB_ACTIVE=0 oskar setup)$(grep -c 'setup complete' "$sandbox/out")$(cat "$helper")" 01fresh
 rm -rf "$root/daemon/target"
@@ -701,6 +730,9 @@ reset; run --prebuilt "$matching" >/dev/null; mkdir -p "$home/.xdg/state/oskar";
 check "a record an earlier version kept under XDG_STATE_HOME still proves the files" "$(state_home_override="$home/.xdg/state" oskar start)" 0
 check "  and the next install moves it to ~/.local/state without --force" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
 check "  the old record is gone and nothing was moved aside" "$([[ -e "$home/.xdg/state/oskar/install-record" ]] && echo there || echo gone)$(wc -l < "$record_file")$(anyaside)" gone30
+reset; mkdir -p "$home/.xdg/state/oskar"; printf 'personal notes\n' > "$home/.xdg/state/oskar/install-record"
+check "an unrelated file at XDG_STATE_HOME/oskar/install-record is preserved" "$(state_home_override="$home/.xdg/state" run --prebuilt "$matching")" 0
+check "  its contents survive untouched" "$(cat "$home/.xdg/state/oskar/install-record")" "personal notes"
 reset; run --prebuilt "$matching" >/dev/null; foreign_enabled
 check "teardown from a shell with its own XDG_CONFIG_HOME" "$(config_home_override="$home/.xdg/config" oskar teardown)" 0
 check "  removes the enablement link systemd made under ~/.config" "$(link_is "$wants")" none
@@ -748,6 +780,11 @@ if command -v git >/dev/null 2>&1; then
 case "\$REL_GH" in
   ok) ;;
   none) echo "release not found" >&2; exit 1 ;;
+  noassets)
+    case "\$*" in
+      *"--json body"*) cat "$sandbox/rel.body"; exit 0 ;;
+      *) echo "error connecting to api.github.com" >&2; exit 1 ;;
+    esac ;;
   *) echo "error connecting to api.github.com" >&2; exit 1 ;;
 esac
 case "\$*" in *"--json body"*) cat "$sandbox/rel.body" ;; *) cat "$sandbox/rel.assets" ;; esac
@@ -780,6 +817,18 @@ STUB
   check "  the in-tree PKGBUILD (SKIP) uploaded as the asset" "$(relcheck)" "1 FAIL"
   release
   check "  no such release" "$(REL_GH=none relcheck)" "1 FAIL"
+  # A bad working-tree prebuilt.sha256 cannot fool the gate against the tag.
+  fake_sum=$(printf 'f%.0s' $(seq 64))
+  printf '%s  %s\n' "$fake_sum" "$relname" > "$rel/prebuilt.sha256"
+  printf 'tarball %s\nhelper %s\n' "$archsum" "$fake_sum" > "$sandbox/rel.body"
+  printf '%s sha256:%s\n' "$relname" "$fake_sum" "$relname.sha256" "$(sum "$rel/prebuilt.sha256")" \
+    PKGBUILD "$(sum "$sandbox/rel.PKGBUILD")" oskar.install "$(sum "$rel/oskar.install")" > "$sandbox/rel.assets"
+  check "  working-tree prebuilt.sha256 drifting from the tag fails" "$(relcheck)" "1 FAIL"
+  printf '%s  %s\n' "$relsum" "$relname" > "$rel/prebuilt.sha256"
+  # Bad release notes still fail even if the assets endpoint is unreachable.
+  release; printf 'tarball wrong\nhelper %s\n' "$relsum" > "$sandbox/rel.body"
+  check "  bad release notes with assets endpoint offline still fails" "$(REL_GH=noassets relcheck)" "1 FAIL"
+  release
   check "check-release with gh offline" "$(REL_GH=offline relcheck)" "2 INCOMPLETE"
   check "  with the tarball out of reach" "$(REL_CURL=offline relcheck)" "2 INCOMPLETE"
   relgit remote set-url origin "$sandbox/gone.git"
