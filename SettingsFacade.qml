@@ -199,6 +199,7 @@ QtObject {
     // write; a different one re-derives exactly once, through the
     // commit's apply.
     function chooseSizePreset(preset) {
+        if (!settings.healthy) return
         if (preset === settings.sizePreset) return
         settings.sizePreset = preset
         settings.setOverride("sizePreset", preset)
