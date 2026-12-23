@@ -773,14 +773,33 @@ Item {
     // The pointer's position comes from `hyprctl cursorpos`; Wayland gives a
     // client no way to ask where the cursor is, and hyprctl is already a
     // dependency of the layout tracker.
-    property var pendingScreenAction: null
+    //
+    // `why` is what the answer is for: "open" or "drag". The newest ask wins
+    // the probe, so a drag still waiting when the panel is reopened is saved
+    // here, before the open can move the card.
+    property string pointerAsk: ""
 
-    function moveToPointerScreen(afterwards) {
-        root.pendingScreenAction = afterwards || null
-        // A Process that is already running ignores `running = true`, so stop
-        // it first (the same dance as resolveSoundFile).
-        cursorProbe.running = false
-        cursorProbe.running = true
+    function moveToPointerScreen(why) {
+        if (root.pointerAsk === "drag" && why !== "drag") root.dropCard(null)
+        root.pointerAsk = why
+        cursorProbe.request(why)
+    }
+
+    // The probe settled: `pointer` is {x, y}, or null when hyprctl failed,
+    // timed out or answered something else. A failed open does nothing here
+    // (placementFallback maps the panel where it was); a failed drag keeps
+    // the card's own output and is still saved.
+    function pointerAnswered(why, pointer) {
+        root.pointerAsk = ""
+        if (why === "drag") {
+            root.dropCard(pointer)
+            return
+        }
+        if (!pointer) return
+        var pointerScreen = root.screenAt(pointer.x, pointer.y)
+        if (pointerScreen) panel.screen = pointerScreen
+        root.applyFloatingPosition()
+        root.showPlaced()
     }
 
     function screenAt(x, y) {
@@ -829,19 +848,24 @@ Item {
     // pointer (Placement.handOffCard), which is what "drag it to the other
     // monitor" has to mean here.
     function finishDrag() {
+        if (root.mode === "floating") root.moveToPointerScreen("drag")
+    }
+
+    function dropCard(pointer) {
+        // Docked meanwhile: the card is pinned to the strip, and that is not
+        // a place the hand chose.
         if (root.mode !== "floating") return
-        root.moveToPointerScreen(function (pointer, pointerScreen) {
-            if (pointerScreen && pointerScreen !== panel.screen) {
-                panel.screen = pointerScreen
-                var topLeft = Placement.handOffCard(pointer,
-                    { x: pointerScreen.x, y: pointerScreen.y,
-                      w: pointerScreen.width, h: pointerScreen.height },
-                    { x: card.x, y: card.y, w: card.width, h: card.height })
-                card.x = topLeft.x
-                card.y = topLeft.y
-            }
-            root.rememberFloatingPosition()
-        })
+        var pointerScreen = pointer ? root.screenAt(pointer.x, pointer.y) : null
+        if (pointerScreen && pointerScreen !== panel.screen) {
+            panel.screen = pointerScreen
+            var topLeft = Placement.handOffCard(pointer,
+                { x: pointerScreen.x, y: pointerScreen.y,
+                  w: pointerScreen.width, h: pointerScreen.height },
+                { x: card.x, y: card.y, w: card.width, h: card.height })
+            card.x = topLeft.x
+            card.y = topLeft.y
+        }
+        root.rememberFloatingPosition()
     }
 
     // ---- the emoji page's placement ----
@@ -1052,11 +1076,7 @@ Item {
             overlayDeferFallback.stop()
             root.placed = false
             placementFallback.restart()
-            root.moveToPointerScreen(function (pointer, pointerScreen) {
-                if (pointerScreen) panel.screen = pointerScreen
-                root.applyFloatingPosition()
-                root.showPlaced()
-            })
+            root.moveToPointerScreen("open")
             return
         }
         root.panelPainted = false
@@ -1136,26 +1156,29 @@ Item {
 
     // Reports {"x": n, "y": n} in compositor coordinates, which is the same
     // space Quickshell's screens are laid out in. A failure leaves the panel on
-    // whatever output it already had rather than guessing at one.
-    Process {
+    // whatever output it already had rather than guessing at one. No shell and
+    // no `head -c`: the answer is two integers.
+    BoundedRead {
         id: cursorProbe
-        command: ["hyprctl", "cursorpos", "-j"]
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: {
-                var action = root.pendingScreenAction
-                root.pendingScreenAction = null
-                if (!action) return
-                var pointer
-                try {
-                    pointer = JSON.parse(text)
-                } catch (error) {
-                    return
-                }
-                if (!pointer || typeof pointer.x !== "number" || typeof pointer.y !== "number") return
-                action(pointer, root.screenAt(pointer.x, pointer.y))
-            }
+        command: ["setsid", "hyprctl", "cursorpos", "-j"]
+        timeoutMs: 1000
+        killUnstarted: false
+        onAnswered: (why, exitCode, text) =>
+            root.pointerAnswered(why, exitCode === 0 ? root.parsePointer(text) : null)
+        onRedrive: (why) => cursorProbe.request(why)
+        onTimedOut: (why) => {
+            cursorProbe.retire()
+            root.pointerAnswered(why, null)
         }
+    }
+
+    function parsePointer(text) {
+        try {
+            var pointer = JSON.parse(text)
+            if (pointer && typeof pointer.x === "number" && typeof pointer.y === "number")
+                return pointer
+        } catch (error) {}
+        return null
     }
 
     // The FileViews above load their files synchronously at creation, so the
