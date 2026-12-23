@@ -218,7 +218,7 @@ QtObject {
         var paths = [cfg, sta]
 
         T.test("a save is pending through its dir maker, its queue wait and its write", function () {
-            var st = opened(cfg, "0")
+            var st = Saves.loaded(opened(cfg, "0"), sta, "s0", "").state
             T.equal(Saves.savePending(st, cfg), false)
             var step = request(st, cfg)
             T.deepEqual(ops(step), ["makeDir"])
@@ -263,8 +263,10 @@ QtObject {
         T.test("a stale echo landing after the last save settled is read again, not applied", function () {
             paths.forEach(function (path) {
                 var step = saved(opened(path, "0"), path, "1")
-                step = Saves.reloadRequested(step.state, path)   // reads 1 ...
-                step = saved(step.state, path, "2")
+                // Save 2 is already in flight when a late read of 1 begins.
+                step = dirDone(request(step.state, path).state, path, "2")
+                step = Saves.reloadRequested(step.state, path)   // overlaps write 2
+                step = Saves.finished(step.state, true, "exit 0", [])
                 T.equal(Saves.savePending(step.state, path), false)
                 step = Saves.loaded(step.state, path, "1", "")   // ... lands late
                 T.equal(step.accept, false)
@@ -306,9 +308,10 @@ QtObject {
         })
 
         T.test("a read that overlapped a write is not mistaken for an external edit", function () {
-            // X is read, then our write lands over it, then the read arrives.
-            var step = Saves.reloadRequested(opened(cfg, "0"), cfg)
-            step = saved(step.state, cfg, "2")
+            // Write 2 is in flight when a read of X begins; write 2 lands, then X arrives.
+            var step = dirDone(request(opened(cfg, "0"), cfg).state, cfg, "2")
+            step = Saves.reloadRequested(step.state, cfg)
+            step = Saves.finished(step.state, true, "exit 0", [])
             step = Saves.loaded(step.state, cfg, "X", "")
             T.equal(step.accept, false)
             T.deepEqual(ops(step), ["reload"])
@@ -385,16 +388,40 @@ QtObject {
                 step = Saves.loaded(Saves.reloadRequested(step.state, path).state, path, "{", "bad")
                 T.equal(step.accept, true, "the panel takes the error")
                 step = dirDone(step.state, path, "1", { error: "bad" })
-                T.deepEqual(ops(step), ["reload"], "no write; the file is read again")
-                // Queued behind the other file: dropped at its turn.
+                T.deepEqual(ops(step), [], "no write; the malformed file was already read")
+                // Queued behind the other file: dropped immediately when the malformed read lands.
                 var other = path === cfg ? sta : cfg
-                step = dirDone(request(opened(path, "0"), other).state, other, "o")
+                var both = Saves.loaded(opened(path, "0"), other, "o0", "").state
+                step = dirDone(request(both, other).state, other, "o")
                 step = dirDone(request(step.state, path).state, path, "1")
+                step = Saves.loaded(Saves.reloadRequested(step.state, path).state, path, "{", "bad")
+                T.equal(step.accept, true)
+                T.deepEqual(ops(step), ["warn"], "queued write dropped on malformed read")
+                step = Saves.finished(step.state, true, "exit 0", [path])
+                T.deepEqual(ops(step), [])
+                T.equal(step.state.inFlight, null)
+            })
+        })
+
+        T.test("a malformed edit queued behind a live read is inspected before a pending write can launch (§114)", function () {
+            paths.forEach(function (path) {
+                var step = Saves.reloadRequested(opened(path, "0"), path) // read 1 live (valid)
+                step = request(step.state, path)                          // pending save
+                step = Saves.reloadRequested(step.state, path)            // change 2 (malformed) queued
+                T.deepEqual(ops(step), [])
+                // Read 1 lands valid: queued change 2 MUST start reading right away, not after save!
+                step = Saves.loaded(step.state, path, "0", "")
+                T.equal(step.accept, false)
+                T.deepEqual(ops(step), ["reload"])
+                // Dir maker exits while read 2 is live: write MUST wait for read 2!
+                step = dirDone(step.state, path, "1")
+                T.deepEqual(ops(step), [], "held while read 2 inspects the file")
+                // Read 2 lands malformed: held write is dropped, file preserved.
                 step = Saves.loaded(step.state, path, "{", "bad")
                 T.equal(step.accept, true)
-                step = Saves.finished(step.state, true, "exit 0", [path])
-                T.deepEqual(ops(step), ["warn", "reload"])
+                T.deepEqual(ops(step), ["warn"])
                 T.equal(step.state.inFlight, null)
+                T.equal(step.state.queue.length, 0)
             })
         })
 
@@ -403,6 +430,26 @@ QtObject {
             step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "{", "bad")
             step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "1", "")
             T.equal(step.accept, true)
+        })
+
+        T.test("an external revert to an older own payload after a later failed save is accepted and clears failure", function () {
+            var st = saved(saved(opened(cfg, "0"), cfg, "A").state, cfg, "B").state
+            // Save C fails twice: live holds C, disk still holds B, cfg is in failedPaths.
+            var step = dirDone(request(st, cfg).state, cfg, "C")
+            step = Saves.finished(step.state, false, "exit 6", [])
+            step = Saves.finished(step.state, false, "exit 6", [])
+            T.deepEqual(step.state.failedPaths, [cfg])
+            // Disk still holds B: ignored, failure notice stands.
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "B", "")
+            T.equal(step.accept, false)
+            T.deepEqual(step.state.failedPaths, [cfg])
+            // External revert to A (an earlier own payload!): confirmed once, then accepted.
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "A", "")
+            T.equal(step.accept, false)
+            T.deepEqual(ops(step), ["reload"])
+            step = Saves.loaded(step.state, cfg, "A", "")
+            T.equal(step.accept, true)
+            T.deepEqual(step.state.failedPaths, [], "notice clears once live and disk agree")
         })
 
         T.test("a missing file during the first save does not wipe the live edit", function () {
@@ -415,11 +462,20 @@ QtObject {
                 T.deepEqual(ops(step), ["reload"])
                 T.equal(Saves.loaded(step.state, path, "1", "").accept, true)
             })
-            // Before the first read has landed at all, too.
-            T.equal(Saves.missing(request(Saves.create(), cfg).state, cfg).accept, false)
-            // Late: the read began before the save created the file.
-            var late = Saves.reloadRequested(opened(cfg, null), cfg)
-            late = Saves.missing(saved(late.state, cfg, "1").state, cfg)
+            // Before the first read has landed: missing keeps the edit and launches the held save.
+            var pre = request(Saves.create(), cfg)
+            T.deepEqual(ops(pre), [], "gated until initial read settles")
+            pre = Saves.missing(pre.state, cfg)
+            T.equal(pre.accept, false)
+            T.deepEqual(ops(pre), ["makeDir"])
+            // First write to a previously missing file re-attaches the watcher even without fileChanged.
+            pre = Saves.finished(dirDone(pre.state, cfg, "1").state, true, "exit 0", [])
+            T.deepEqual(ops(pre), ["reload"])
+            // Late: the read began while the first save was in flight.
+            var late = dirDone(request(opened(cfg, null), cfg).state, cfg, "1")
+            late = Saves.reloadRequested(late.state, cfg)
+            late = Saves.finished(late.state, true, "exit 0", [])
+            late = Saves.missing(late.state, cfg)
             T.equal(late.accept, false)
             T.deepEqual(ops(late), ["reload"])
         })
@@ -431,15 +487,18 @@ QtObject {
             T.equal(step.accept, true)
         })
 
-        T.test("the first read is applied even under a pending save", function () {
-            // Holding it would write the defaults over the user's own file.
-            var step = Saves.loaded(request(Saves.create(), sta).state, sta, "user", "")
+        T.test("the first read gates pre-load saves so defaults never overwrite an existing file", function () {
+            // Save asked for before the initial read lands does not even start the dir maker.
+            var step = request(Saves.create(), sta)
+            T.deepEqual(ops(step), [])
+            step = Saves.loaded(step.state, sta, "user", "")
             T.equal(step.accept, true)
-            // A change noticed during that read is still read, after the save.
+            T.deepEqual(ops(step), [], "pre-load defaults never written over disk")
+            T.equal(Saves.savePending(step.state, sta), false)
+            // A change noticed during the initial read is read right away.
             step = Saves.reloadRequested(request(Saves.create(), sta).state, sta)
             step = Saves.loaded(step.state, sta, "user", "")
-            T.deepEqual(ops(step), [])
-            step = Saves.finished(dirDone(step.state, sta, "1").state, true, "exit 0", [])
+            T.equal(step.accept, true)
             T.deepEqual(ops(step), ["reload"])
         })
 

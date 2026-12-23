@@ -36,7 +36,8 @@ signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # --lines | head
 root, map_path, show_lines = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 
 SPAN = re.compile(r"`([^`]+)`")
-NUMBERED = re.compile(r"(.+?):\d+(?:[-:,]\d+)*")
+NUMBERED = re.compile(r"(.+?)(?::L?\d+(?:[-:,]L?\d+)*|#L\d+(?:-L?\d+)?)")
+LINE_AFTER = re.compile(r"\s*\(?lines?\s+\d+")
 HEADER = ["#", "README sentence", "Evidence"]
 
 bad, resolved, sources = [], [], {}
@@ -90,10 +91,14 @@ def read_evidence(row, cell):
         elif paired:
             check(row, first, spans[i + 1][1])
             count += 1
-        elif names_file(first) and \
-                not re.match(r" [A-Za-z(]", cell[spans[i].end():]):
-            # In prose a file name is followed by more of the sentence.
-            bad.append(f"row {row}: {first} — cited without a snippet")
+        elif names_file(first):
+            after = cell[spans[i].end():]
+            if LINE_AFTER.match(after):
+                bad.append(f"row {row}: {first} — line numbers are not "
+                           "citations; cite the path and a unique snippet")
+            elif not re.match(r" [A-Za-z(]", after):
+                # In prose a file name is followed by more of the sentence.
+                bad.append(f"row {row}: {first} — cited without a snippet")
         i += 2 if paired else 1
         if paired and touches_next(i - 1):
             bad.append(f"row {row}: `{spans[i][1]}` follows a citation with "
@@ -110,13 +115,15 @@ for number, line in enumerate(text.split("\n"), 1):
             bad.append(f"line {number} of the map: a citation outside the table")
         continue
     # As Markdown does it: a bare pipe ends the cell even inside backticks.
-    cells = [cell.strip().replace("\\|", "|")
-             for cell in re.split(r"(?<!\\)\|", line.rstrip())[1:-1]]
-    if cells == HEADER or all(re.fullmatch(r":?-+:?", c) for c in cells):
-        continue
-    if len(cells) != 3 or not line.rstrip().endswith("|"):
+    # Require unescaped outer pipes so an escaped trailing \| cannot hide an
+    # extra cell behind the split.
+    parts = re.split(r"(?<!\\)\|", line.rstrip())
+    if len(parts) != 5 or parts[0] != "" or parts[-1] != "":
         bad.append(f"line {number} of the map: not a row of three cells "
                    "(write a pipe in a snippet as \\|)")
+        continue
+    cells = [cell.strip().replace("\\|", "|") for cell in parts[1:4]]
+    if cells == HEADER or all(re.fullmatch(r":?-+:?", c) for c in cells):
         continue
     found = read_evidence(cells[0], cells[2])
     if not found:

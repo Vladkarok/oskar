@@ -199,6 +199,9 @@ Item {
             }
             compare(writer.starts, 1)
             land()
+            // Write 2 waits while write 1's echo read inspects the file, then runs.
+            tryCompare(host.configFile, "live", true)
+            host.configFile.land()
             compare(writer.starts, 2)
             compare(JSON.parse(writer.stdin).key_radius, 5)
             land()
@@ -211,6 +214,9 @@ Item {
             FakeProcesses.reset()
             var early = createTemporaryObject(earlyFactory, root)
             verify(early.askedEarly, "asked before the component was complete")
+            // Still gated until the initial FileView read settles.
+            compare(processes(early)[1].starts, 0)
+            verify(!early.missing(early.statePath), "missing keeps the early edit")
             compare(processes(early)[1].starts, 1)
             compare(processes(early)[1].command[8], "/early")
         }
@@ -414,11 +420,12 @@ Item {
             land()
             tryCompare(host.configFile, "live", true)   // holds "1"
             host.commit({ capCorner: 2 })
+            // Save 2 is held while read 1 is live; once read 1 lands, save 2
+            // launches and writes 2 without reverting memory.
             configDir.finish(0)
-            land()
-            verify(idle())
             host.configFile.land()
             compare(host.userOverrides.capCorner, 2)
+            land()
             settleReads()
             compare(host.userOverrides.capCorner, 2)
             compare(onDisk(host.configFile).key_radius, 2)
@@ -435,11 +442,17 @@ Item {
                 wait(1)
                 if (host.configFile.live && radius % 3 === 0) host.configFile.land()
                 compare(host.userOverrides.capCorner, radius)
-                if (radius % 2 === 0) land()
+                if (radius % 2 === 0 && writer.running) land()
                 compare(host.userOverrides.capCorner, radius)
             }
-            while (writer.running) land()
+            for (var step = 0; step < 40; step++) {
+                wait(5)
+                if (!host.configFile.live && !writer.running) break
+                if (host.configFile.live) host.configFile.land()
+                if (writer.running) land()
+            }
             settleReads()
+            verify(idle())
             compare(host.userOverrides.capCorner, 20)
             compare(onDisk(host.configFile).key_radius, 20)
         }
@@ -464,6 +477,43 @@ Item {
             compare(saves.saveFailedPaths, ["/cfg/config.json"])
             settleReads()
             compare(host.userOverrides.capCorner, 7)
+            compare(saves.saveFailedPaths, [])
+        }
+
+        function test_an_external_revert_to_earlier_save_after_failure_is_applied() {
+            host.commit({ capCorner: 1 })
+            configDir.finish(0)
+            land()
+            settleReads()
+            host.commit({ capCorner: 2 })
+            configDir.finish(0)
+            land()
+            settleReads()
+            host.commit({ capCorner: 3 })
+            configDir.finish(0)
+            writer.finish(6)
+            writer.finish(6)
+            compare(saves.saveFailedPaths, ["/cfg/config.json"])
+            // External revert back to 1 (an earlier own write).
+            host.configFile.edit(Config.serializeOverrides({ capCorner: 1 }))
+            settleReads()
+            compare(host.userOverrides.capCorner, 1)
+            compare(saves.saveFailedPaths, [])
+        }
+
+        function test_a_malformed_change_queued_during_read_prevents_overwrite() {
+            host.configFile.edit('{"key_radius": 1}')
+            tryCompare(host.configFile, "live", true)
+            host.commit({ capCorner: 2 })
+            host.configFile.edit('{"key_radius":')
+            host.configFile.land()                      // read 1 lands valid; queues read 2 at once
+            configDir.finish(0)                         // dir maker exits while read 2 is live
+            verify(!writer.running, "write waits for read 2 to inspect the file")
+            tryCompare(host.configFile, "live", true)
+            host.configFile.land()                      // read 2 sees malformed JSON
+            verify(host.configurationError !== "")
+            verify(idle())
+            compare(host.configFile.disk, '{"key_radius":')
         }
 
         function test_a_malformed_edit_stops_the_pending_save_data() {

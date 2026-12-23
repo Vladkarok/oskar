@@ -1081,12 +1081,12 @@ Item {
         root.readHyprBorder()
     }
 
-    // Blocking, atomic writes leave either the old file or the complete new
-    // one. FileView's change notification gives external editors an immediate
-    // reload path without a timer. blockLoading makes the first load
-    // synchronous at creation, so onLoaded/onLoadFailed have both run before
-    // Component.onCompleted — the initial state is settled there, and no
-    // separate text() read is wanted (a missing file would read as empty and
+    // Atomic writes leave either the old file or the complete new one.
+    // FileView's change notification gives external editors an immediate
+    // reload path without a timer. A preloaded FileView loads asynchronously
+    // (blockLoading only blocks explicit text() calls), so PrivateSaves holds
+    // any pre-load save until onLoaded/onLoadFailed settles; no separate
+    // text() read is wanted (a missing file would read as empty and
     // masquerade as a truncated one).
     FileView {
         id: configFile
