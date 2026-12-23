@@ -506,9 +506,13 @@ function chipTypes(state, kind) {
 // exactly at it.
 var COUNT_SCRIPT = "h=x-kde-passwordmanagerhint; "
     + TYPES_CHECK
-    + "n=$(wl-paste --no-newline --type text 2>/dev/null | head -c "
-    + (SNAPSHOT_CAP + 1) + " | LC_ALL=C.UTF-8 wc -mc); "
+    + "b64=$(wl-paste --no-newline --type text 2>/dev/null | head -c "
+    + (SNAPSHOT_CAP + 1) + " | base64 -w0); "
     + TYPES_CHECK
+    + "raw_len=$(printf %s \"$b64\" | base64 -d | wc -c); "
+    + "clean_len=$(printf %s \"$b64\" | base64 -d | tr -d '\\0' | wc -c); "
+    + "[ \"$raw_len\" = \"$clean_len\" ] || exit " + READ_NUL_EXIT + "; "
+    + "n=$(printf %s \"$b64\" | base64 -d | LC_ALL=C.UTF-8 wc -mc); "
     + "printf %s \"$n\""
 
 /// The count read answered.

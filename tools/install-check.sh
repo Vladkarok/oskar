@@ -890,7 +890,9 @@ with tempfile.TemporaryDirectory() as td:
     tdp = pathlib.Path(td)
     (tdp / "dump.qml").write_text(qml)
     r = subprocess.run(["/usr/lib/qt6/bin/qml", str(tdp / "dump.qml")],
-                       env={"QT_QPA_PLATFORM": "offscreen", "PATH": "/usr/bin:/bin"},
+                       env={"QT_QPA_PLATFORM": "offscreen",
+                            "QT_ASSUME_STDERR_HAS_CONSOLE": "1",
+                            "PATH": "/usr/bin:/bin"},
                        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
     import json
     vals = {}
@@ -914,6 +916,7 @@ if [[ "$1" == "--list-types" ]]; then
 fi
 case "${FAKE_BODY:-plain}" in
   secret) printf 'TOP-SECRET' ;;
+  nul-short) printf 'a\\0b' ;;
   nul-at-cap)
     python3 -c 'import sys; sys.stdout.buffer.write(b"a"*65536 + b"\\x00" + b"tail")' ;;
   exact-cap)
@@ -937,10 +940,11 @@ esac
         res.append(f"{name}:pipefail-secret={p.returncode}:{len(p.stdout)}")
         p2 = run_s(vals[name], {"FAKE_LIST": "fail", "FAKE_BODY": "secret"}, pipefail=True)
         res.append(f"{name}:fail-list={p2.returncode}:{len(p2.stdout)}")
-    # 2. 65536 bytes + NUL + tail -> MUST exit 5 with empty stdout!
-    p3 = run_s(vals["READ_SCRIPT"], {"FAKE_LIST": "ok", "FAKE_BODY": "nul-at-cap"})
-    res.append(f"READ_SCRIPT:nul-at-cap={p3.returncode}:{len(p3.stdout)}")
-    # 3. Exact 65536 bytes -> exit 0, 65536 bytes; 65537 -> exit 0, 65537 bytes.
+        p_nul = run_s(vals[name], {"FAKE_LIST": "ok", "FAKE_BODY": "nul-short"})
+        res.append(f"{name}:nul-short={p_nul.returncode}:{len(p_nul.stdout)}")
+        p_nul2 = run_s(vals[name], {"FAKE_LIST": "ok", "FAKE_BODY": "nul-at-cap"})
+        res.append(f"{name}:nul-at-cap={p_nul2.returncode}:{len(p_nul2.stdout)}")
+    # 2. Exact 65536 bytes -> exit 0, 65536 bytes; 65537 -> exit 0, 65537 bytes.
     p4 = run_s(vals["READ_SCRIPT"], {"FAKE_LIST": "ok", "FAKE_BODY": "exact-cap"})
     res.append(f"READ_SCRIPT:exact-cap={p4.returncode}:{len(p4.stdout)}")
     p5 = run_s(vals["READ_SCRIPT"], {"FAKE_LIST": "ok", "FAKE_BODY": "over-cap"})
@@ -948,8 +952,8 @@ esac
     print(" ".join(res))
 PY
 )
-check "clipboard scripts fail closed under pipefail, bad listing, and NUL at cap" "$cb_out" \
-  "READ_SCRIPT:pipefail-secret=3:0 READ_SCRIPT:fail-list=4:0 COUNT_SCRIPT:pipefail-secret=3:0 COUNT_SCRIPT:fail-list=4:0 READ_SCRIPT:nul-at-cap=5:0 READ_SCRIPT:exact-cap=0:65536 READ_SCRIPT:over-cap=0:65537"
+check "clipboard scripts fail closed under pipefail, bad listing, and NUL" "$cb_out" \
+  "READ_SCRIPT:pipefail-secret=3:0 READ_SCRIPT:fail-list=4:0 READ_SCRIPT:nul-short=5:0 READ_SCRIPT:nul-at-cap=5:0 COUNT_SCRIPT:pipefail-secret=3:0 COUNT_SCRIPT:fail-list=4:0 COUNT_SCRIPT:nul-short=5:0 COUNT_SCRIPT:nul-at-cap=5:0 READ_SCRIPT:exact-cap=0:65536 READ_SCRIPT:over-cap=0:65537"
 
 # ---- a deleted ~/.local/bin/oskar does not block uninstall.sh ----
 left() { local p; for p in "$unit" "$helper" "$record_file"; do if [[ -e "$p" ]]; then printf 1; else printf 0; fi; done; }
