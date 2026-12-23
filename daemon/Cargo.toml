@@ -1,6 +1,6 @@
 [package]
 name = "oskar-daemon"
-version = "0.4.5"
+version = "0.4.6"
 edition = "2021"
 description = "Persistent Wayland virtual keyboard driven over a unix socket"
 license = "MIT"

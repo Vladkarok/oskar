@@ -202,8 +202,8 @@ One product, four languages, each with a job:
   the panel makes: what each keycap types, which modifiers a
   hold-column pick needs, how dead keys compose, how the emoji search
   ranks, how dwell and touch behave, whether the panel follows a
-  layout-group change. Pure, stateless, and covered by 826 offscreen
-  test cases plus 290 Qt Quick Tests and 450 install-check tests — the
+  layout-group change. Pure, stateless, and covered by 828 offscreen
+  test cases plus 303 Qt Quick Tests and 538 install-check tests — the
   repo's main regression net.
 - **Rust** (the `oskar-daemon` helper) — everything at the seat: it
   compiles and mirrors the XKB keymap, owns the virtual keyboard, and
@@ -387,7 +387,7 @@ SHA256 against `prebuilt.sha256` before extracting anything, and refuses
 any modified or mismatched archive:
 
 ```sh
-bash install.sh --prebuilt ~/Downloads/oskar-daemon-0.4.5-x86_64.tar.gz
+bash install.sh --prebuilt ~/Downloads/oskar-daemon-0.4.6-x86_64.tar.gz
 ```
 
 `install.sh` writes three files outside the checkout: the user unit
@@ -696,7 +696,7 @@ Notes from the survey:
 ## Status
 
 Alpha, daily-driven by its author on his own machine — that is how most
-of it was found and fixed. **0.4.5 is the current release**; 0.1.0 was the first. It installs
+of it was found and fixed. **0.4.6 is the current release**; 0.1.0 was the first. It installs
 through Omarchy's plugin manager, from a source checkout, or from the
 release with its `PKGBUILD` and a prebuilt helper (see [Install](#install)
 and [Other ways to install](#other-ways-to-install)).

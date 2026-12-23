@@ -3,6 +3,15 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.4.6
+
+### Fixed
+
+- **Fail-closed clipboard MIME checks & NUL rejection**: `READ_SCRIPT` and `COUNT_SCRIPT` in `ClipboardPaste.js` now fail closed (exit 4, printing nothing) whenever `wl-paste --list-types` fails, match `x-kde-passwordManagerHint` in pure bash (no `grep`/pipe, immune to `pipefail` + SIGPIPE on large MIME listings), buffer the capped stream in memory via `base64` and reject any embedded NUL byte (exit 5), and accept snapshots up to exactly 64 KiB inclusive (`head -c 65537` + `> 65536`).
+- **Clipboard watcher binding**: `ClipboardHost.qml` restarts `clipboardWatch` via a reactive `watchRestarting` gate instead of imperatively writing `running`, preserving the `root.opened` binding so the watcher always stops when the panel closes after recovering from a missing `wl-paste` (covered by `tests/quick/clipboard-host.qml`).
+- **Makefile, CLI & uninstall lifecycle**: `Makefile` (`build`, `stage`, `check`) now pins Cargo's `--target-dir` and host triple via `rustc -vV` just like `install.sh`; `bin/oskar` strictly validates the fixed install record before trusting or rewriting it, adds `oskar record lookup`, fixes `setup` help text (warns and exits 0), reports missing `socat` in `oskar status` cleanly, and avoids unbound variables in `oskar doctor` without `hyprctl`; `uninstall.sh` handles valid systemd `ExecStart =` whitespace and backslash line continuations and resolves ownership via the install record when `~/.local/bin/oskar` was already deleted.
+- **Disclosures & security documentation**: tightened `README.md`, `SECURITY.md`, and `docs/disclosure-map.md` (159 unique text-anchored citations) to document `wl-paste --watch` transfer semantics, exit 3 vs exit 4/5 fail-closed behavior, bounded `PrivateSaves` temp sweeping, read-only `/sys/class/input` + `/run/udev/data` metadata reads, and exceptional stuck-key journal logging.
+
 ## 0.4.5
 
 ### Fixed
