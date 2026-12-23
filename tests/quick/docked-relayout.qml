@@ -185,5 +185,29 @@ Item {
             chainOnce()
             compare(root.said.length, 1)
         }
+
+        function test_refused_restore_spawn_retries_and_unwedges() {
+            relayout.reserved = true
+            read(gaps)
+            write("11 10 10 10")
+            read(bumped)
+            // First restore spawn is refused: the chain must not wedge busy;
+            // it reads back the still-bumped gap, retries restore, and finishes.
+            FakeProcesses.refuse = "hyprctl keyword"
+            tryVerify(function () { return current() !== null && current().command.join(" ").indexOf("getoption") !== -1 }, 500)
+            FakeProcesses.refuse = ""
+            read(bumped)
+            write("10 10 10 10")
+            read(gaps)
+            verify(!relayout.busy)
+        }
+
+        function test_hung_process_times_out_and_unwedges() {
+            relayout.processTimeoutMs = 80
+            relayout.reserved = true
+            // Read starts and never answers; timeout stops it and clears busy.
+            flying("getoption")
+            tryCompare(relayout, "busy", false, 500)
+        }
     }
 }

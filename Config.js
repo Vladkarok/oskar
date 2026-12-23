@@ -1046,10 +1046,11 @@ function accentInkOn(surface, accent, foreground) {
 }
 
 // Distinct tonal steps for typing vs control keys derived from the live theme:
-// - Dark themes: typing keys lift noticeably above the panel (18% toward fg,
-//   or 15% up from `keyFill` where that contrasts more with the panel),
-//   while control keys sit recessed closer to the panel (4%, or 8% where 4%
-//   leaves the control edge under 1.12 contrast against the panel).
+// - Dark themes: pick the strongest lift above the panel (up to 18% toward fg)
+//   that keeps text at >= 4.5:1 both at rest and on hover, or use `fromKey`
+//   (15% up from `keyFill`) where that contrasts more with the panel while
+//   also keeping >= 4.5:1. On low-contrast palettes where neither reaches
+//   4.5:1, return whichever candidate gives the higher text contrast.
 // - Light themes: typing keys stay bright/crisp (55% toward white), while
 //   control keys step darker toward foreground (13%) for instant separation.
 function typingKeyStep(keyFill, panelBg, foreground) {
@@ -1058,11 +1059,29 @@ function typingKeyStep(keyFill, panelBg, foreground) {
     if (relativeLuminance(panel) > relativeLuminance(fg)) {
         return mixRgb(panel, { r: 1, g: 1, b: 1, a: 1 }, 0.55)
     }
-    var lifted = mixRgb(panel, fg, 0.18)
     var fromKey = mixRgb(keyFill, fg, 0.15)
-    return contrastRatio(fg, fromKey) < 4.5
-        || contrastRatio(lifted, panel) >= contrastRatio(fromKey, panel)
-        ? lifted : fromKey
+    var lifts = [0.18, 0.14, 0.10, 0.06, 0.03, 0.0]
+    var lifted = panel
+    for (var i = 0; i < lifts.length; i++) {
+        var cand = mixRgb(panel, fg, lifts[i])
+        if (contrastRatio(fg, cand) >= 4.5
+                && contrastRatio(fg, mixRgb(cand, fg, 0.08)) >= 4.5) {
+            lifted = cand
+            break
+        }
+    }
+    var fromOk = contrastRatio(fg, fromKey) >= 4.5
+        && contrastRatio(fg, mixRgb(fromKey, fg, 0.08)) >= 4.5
+    var liftedOk = contrastRatio(fg, lifted) >= 4.5
+        && contrastRatio(fg, mixRgb(lifted, fg, 0.08)) >= 4.5
+    if (fromOk && liftedOk) {
+        return contrastRatio(lifted, panel) >= contrastRatio(fromKey, panel)
+            ? lifted : fromKey
+    }
+    if (liftedOk) return lifted
+    if (fromOk) return fromKey
+    return contrastRatio(fg, fromKey) > contrastRatio(fg, lifted)
+        ? fromKey : lifted
 }
 
 function controlKeyStep(keyFill, panelBg, foreground) {

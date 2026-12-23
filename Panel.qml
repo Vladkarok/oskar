@@ -695,11 +695,13 @@ Item {
     // writes back what it answers, so the clamp, the drag guard and the
     // re-clamp before a save hold on every path. A null answer leaves the
     // surface where it is.
+    property bool handingOff: false
+
     function applyFloatingPosition() {
         var topLeft = Placement.placeCard({
             mode: root.mode,
             center: root.floatingCenter,
-            dragging: dragArea.drag.active,
+            dragging: dragArea.drag.active || root.handingOff,
             card: { w: card.width, h: card.height },
             output: { w: panel.width, h: panel.height }
         })
@@ -734,13 +736,21 @@ Item {
         if (root.mode !== "floating") return
         var pointerScreen = pointer ? root.screenAt(pointer.x, pointer.y) : null
         if (pointerScreen && pointerScreen !== panel.screen) {
-            panel.screen = pointerScreen
-            var topLeft = Placement.handOffCard(pointer,
-                { x: pointerScreen.x, y: pointerScreen.y,
-                  w: pointerScreen.width, h: pointerScreen.height },
-                { x: card.x, y: card.y, w: card.width, h: card.height })
-            card.x = topLeft.x
-            card.y = topLeft.y
+            // Guard applyFloatingPosition while panel.screen switches so
+            // synchronous width/height handlers do not snap card.x/y back
+            // to the previous output's saved centre before the new one saves.
+            root.handingOff = true
+            try {
+                panel.screen = pointerScreen
+                var topLeft = Placement.handOffCard(pointer,
+                    { x: pointerScreen.x, y: pointerScreen.y,
+                      w: pointerScreen.width, h: pointerScreen.height },
+                    { x: card.x, y: card.y, w: card.width, h: card.height })
+                card.x = topLeft.x
+                card.y = topLeft.y
+            } finally {
+                root.handingOff = false
+            }
         }
         root.rememberFloatingPosition()
     }

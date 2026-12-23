@@ -146,6 +146,35 @@ TestCase {
         atLeast(t.deadKeyInk, t.keyHoverFill, text, "hover")
     }
 
+    function test_custom_mid_grey_panel_keeps_typing_keys_readable() {
+        var t = themeFor({
+            theme: warmPaper,
+            custom: { panelBackground: "#404040", textColor: "#cccccc",
+                accentColor: "#7aa2f7" }
+        })
+        atLeast(t.keyForeground, t.typingKeyFill, text, "rest")
+        atLeast(t.keyForeground, t.keyHoverFill, text, "hover")
+        atLeast(t.keyForeground, t.keyActiveFill, pressed, "press")
+        atLeast(t.secondaryKeyInk, t.typingKeyFill, text, "secondary rest")
+        atLeast(t.secondaryKeyInk, t.keyHoverFill, text, "secondary hover")
+        atLeast(t.deadKeyInk, t.typingKeyFill, text, "dead rest")
+        atLeast(t.deadKeyInk, t.keyHoverFill, text, "dead hover")
+    }
+
+    function test_low_contrast_custom_panel_never_degrades_below_fromKey() {
+        var t = themeFor({
+            theme: ["#0a0a0a", "#8c8c8c", "#7aa2f7"],
+            custom: { panelBackground: "#414141", textColor: "#8c8c8c",
+                accentColor: "#7aa2f7" }
+        })
+        // Panel (#414141) vs fg (#8c8c8c) is below 4.5:1; typingKeyStep
+        // must keep the higher-contrast dark-theme key instead of washing it
+        // out toward the grey panel.
+        verify(Config.contrastRatio(t.keyForeground, t.typingKeyFill) >= 4.0,
+            "low-contrast custom panel degraded typing key contrast to "
+            + Config.contrastRatio(t.keyForeground, t.typingKeyFill).toFixed(2))
+    }
+
     function test_locked_key_ink_data() { return palettes() }
     function test_locked_key_ink(row) {
         var t = themeFor(row)

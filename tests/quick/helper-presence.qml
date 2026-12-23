@@ -221,6 +221,20 @@ Item {
             verify(presence.serviceMissing)
         }
 
+        function test_a_superseded_stillborn_probe_still_redrives() {
+            FakeProcesses.stillborn = "systemctl"
+            make({ probeTimeoutMs: 5000, pollMs: 5000 })
+            asked(1)
+            // Supersede while run 1 is stillborn (never emitted started/exited).
+            presence.connected = true
+            presence.connected = false
+            FakeProcesses.stillborn = ""
+            probe.failStart()
+            asked(2)
+            probe.finish(0, "not-found\n")
+            verify(presence.serviceMissing)
+        }
+
         // ---- retry ----
 
         function test_retry_success_is_silent() {

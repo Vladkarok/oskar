@@ -41,6 +41,7 @@ Item {
     signal retired()
 
     property var lane: ReadLane.initial()
+    property bool runExited: true
 
     function request(tag) {
         step(ReadLane.request(lane, tag, proc.running))
@@ -59,12 +60,14 @@ Item {
         for (var i = 0; i < result.actions.length; i++) {
             var action = result.actions[i]
             if (action.op === "start") {
+                host.runExited = false
                 if (host.timeoutMs > 0) {
                     watchdog.interval = host.timeoutMs
                     watchdog.restart()
                 }
                 proc.running = true
                 if (!proc.running) {
+                    host.runExited = true
                     proc.running = false
                     watchdog.stop()
                     var failedRun = action.run
@@ -108,12 +111,24 @@ Item {
         // The collector's stream lands before exited, so its text is this
         // run's output.
         onExited: function (exitCode) {
+            host.runExited = true
             watchdog.stop()
             var text = proc.stdout.text
             var old = proc.stdout
             proc.stdout = collectorFactory.createObject(proc)
             if (old) old.destroy()
             host.step(ReadLane.exited(host.lane, host.lane.run, exitCode, text))
+        }
+        // Asynchronous spawn failure (Process leaves running without exited):
+        // settle the lane, including redrive when a newer request superseded it.
+        onRunningChanged: {
+            if (running || host.runExited || !host.lane.live) return
+            host.runExited = true
+            watchdog.stop()
+            var failedRun = host.lane.run
+            Qt.callLater(function () {
+                host.step(ReadLane.spawnFailed(host.lane, failedRun))
+            })
         }
     }
 
