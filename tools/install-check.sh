@@ -725,6 +725,69 @@ reset
 check "oskar setup with qt6-declarative 6.12.0-1: refused, exit 1" "$(STUB_QT_VER=6.12.0-1 oskar setup --prebuilt "$matching")" 1
 check "  nothing written and nothing registered" "$(written)$(link_is "$reg")" untouchednone
 
+# ---- tools/check-release.sh: all four assets by digest, three exit codes ----
+# A release of its own: a repository with a pushed tag, a makepkg, a curl
+# and a gh that serve files from the sandbox. Nothing is asked of GitHub.
+if command -v git >/dev/null 2>&1; then
+  rel="$sandbox/rel"; relbin="$sandbox/relbin"; mkdir -p "$rel/tools" "$relbin"
+  command cp "$repo_root/tools/check-release.sh" "$repo_root/tools/make-aur-recipe.sh" "$rel/tools/"
+  relname="oskar-daemon-9.9.9-$(uname -m).tar.gz"; relsum=$(printf 'helper' | sha256sum | cut -c1-64)
+  printf "pkgname=oskar\npkgver=9.9.9\nsha256sums=('SKIP')\n" > "$rel/PKGBUILD"
+  printf '{ "version": "9.9.9" }\n' > "$rel/manifest.json"; printf 'srcinfo\n' > "$rel/.SRCINFO"
+  printf 'post_install() { :; }\n' > "$rel/oskar.install"; printf '%s  %s\n' "$relsum" "$relname" > "$rel/prebuilt.sha256"
+  printf 'the tag tarball' > "$sandbox/rel.archive"; archsum=$(sum "$sandbox/rel.archive")
+  printf '#!/bin/sh\ncat .SRCINFO\n' > "$relbin/makepkg"
+  printf '#!/bin/sh\n[ "$REL_CURL" = ok ] || exit 6\nfor a; do last="$a"; done\ncat "%s" > "$last"\n' "$sandbox/rel.archive" > "$relbin/curl"
+  cat > "$relbin/gh" <<STUB
+#!/bin/sh
+case "\$REL_GH" in
+  ok) ;;
+  none) echo "release not found" >&2; exit 1 ;;
+  *) echo "error connecting to api.github.com" >&2; exit 1 ;;
+esac
+case "\$*" in *"--json body"*) cat "$sandbox/rel.body" ;; *) cat "$sandbox/rel.assets" ;; esac
+STUB
+  chmod +x "$relbin"/*
+  relenv() { env -i HOME="$sandbox" TMPDIR="$sandbox/tmp" PATH="$relbin:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null REL_GH="${REL_GH:-ok}" REL_CURL="${REL_CURL:-ok}" "$@"; }
+  relgit() { relenv git -C "$rel" -c user.name=t -c user.email=t@example.invalid "$@" >/dev/null 2>&1; }
+  relgit init -q; relgit add -A; relgit commit -q -m r; relgit tag v9.9.9
+  relgit init -q --bare "$sandbox/rel.git"; relgit remote add origin "$sandbox/rel.git"; relgit push -q origin v9.9.9
+  relenv bash "$rel/tools/make-aur-recipe.sh" "$sandbox/rel.PKGBUILD"
+  release() { # a good release's notes and assets
+    printf 'tarball %s\nhelper %s\n' "$archsum" "$relsum" > "$sandbox/rel.body"
+    printf '%s sha256:%s\n' "$relname" "$relsum" "$relname.sha256" "$(sum "$rel/prebuilt.sha256")" \
+      PKGBUILD "$(sum "$sandbox/rel.PKGBUILD")" oskar.install "$(sum "$rel/oskar.install")" > "$sandbox/rel.assets"
+  }
+  relcheck() { relenv bash "$rel/tools/check-release.sh" >"$sandbox/out" 2>&1; echo "$? $(tail -n 1 "$sandbox/out" | grep -o -w 'PASS\|FAIL\|INCOMPLETE')"; }
+  release; check "check-release on a good release" "$(relcheck)" "0 PASS"
+  check "  each of the four assets was compared" "$(grep -c '^ok: the asset ' "$sandbox/out")" 4
+  zeros=$(printf '0%.0s' $(seq 64))
+  for name in "$relname" "$relname.sha256" PKGBUILD oskar.install; do
+    for bad in "sha256:$zeros" "" "sha256:abc"; do
+      release; awk -v n="$name" -v d="$bad" '$1 == n { $2 = d } { print }' "$sandbox/rel.assets" > "$sandbox/rel.new"; mv "$sandbox/rel.new" "$sandbox/rel.assets"
+      check "  ${name#oskar-daemon-9.9.9-} with the digest '${bad:0:12}'" "$(relcheck)" "1 FAIL"
+    done
+    release; awk -v n="$name" '$1 != n' "$sandbox/rel.assets" > "$sandbox/rel.new"; mv "$sandbox/rel.new" "$sandbox/rel.assets"
+    check "  ${name#oskar-daemon-9.9.9-} missing" "$(relcheck)" "1 FAIL"
+  done
+  # The asset is the recipe with the real checksum, not the tag's SKIP.
+  release; awk -v d="sha256:$(sum "$rel/PKGBUILD")" '$1 == "PKGBUILD" { $2 = d } { print }' "$sandbox/rel.assets" > "$sandbox/rel.new"; mv "$sandbox/rel.new" "$sandbox/rel.assets"
+  check "  the in-tree PKGBUILD (SKIP) uploaded as the asset" "$(relcheck)" "1 FAIL"
+  release
+  check "  no such release" "$(REL_GH=none relcheck)" "1 FAIL"
+  check "check-release with gh offline" "$(REL_GH=offline relcheck)" "2 INCOMPLETE"
+  check "  with the tarball out of reach" "$(REL_CURL=offline relcheck)" "2 INCOMPLETE"
+  relgit remote set-url origin "$sandbox/gone.git"
+  check "  with origin out of reach" "$(relcheck)" "2 INCOMPLETE"
+  check "  with everything offline" "$(REL_GH=offline REL_CURL=offline relcheck)" "2 INCOMPLETE"
+  printf '{ "version": "9.9.8" }\n' > "$rel/manifest.json"
+  check "  a mismatch outranks what was not verified" "$(REL_GH=offline REL_CURL=offline relcheck)" "1 FAIL"
+  printf '{ "version": "9.9.9" }\n' > "$rel/manifest.json"
+  relgit remote set-url origin "$sandbox/rel.git"; relgit push -q origin :refs/tags/v9.9.9
+  check "  a tag that was never pushed" "$(relcheck)" "1 FAIL"
+  check "  no temporary file is left" "$(command ls -A "$sandbox/tmp" | wc -l)" 0
+else skip "tools/check-release.sh (no git)"; fi
+
 check "the whole run never asked systemctl to disable anything (it acts by name)" "$(grep -c 'disable' "$sandbox/systemctl.all.log")" 0
 
 echo "install-check: $passed passed, $failed failed$( ((skipped)) && echo ", $skipped skipped")"

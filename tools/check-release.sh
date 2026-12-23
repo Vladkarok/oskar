@@ -6,14 +6,22 @@
 #   3. the GitHub release notes for that tag carry the REAL tarball sha256
 #   4. .SRCINFO is what `makepkg --printsrcinfo` produces today
 #   5. the release carries all four assets (the prebuilt helper, its .sha256,
-#      PKGBUILD, oskar.install) and the helper's digest is the pinned one
-# Network steps warn and skip when offline; every mismatch fails. A run that
-# skipped a step says so in its last line and never prints PASS.
+#      PKGBUILD, oskar.install), each with the sha256 it must have: the helper
+#      is the pinned one, its .sha256 names that pin, oskar.install is the
+#      tag's, and PKGBUILD is what the tag's tools/make-aur-recipe.sh writes
+# Network steps warn and skip when offline; every mismatch fails.
+# Exit status, and the word in the last line:
+#   0  PASS        everything above was checked and holds
+#   1  FAIL        something does not hold
+#   2  INCOMPLETE  no mismatch found, but a step could not be checked
 # Run: tools/check-release.sh
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 url=https://github.com/Vladkarok/oskar
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
 fail=0
 unverified=0
@@ -28,34 +36,58 @@ if [[ "$pkgver" != "$manifest" ]]; then
   fail=1
 fi
 
-if ! git rev-parse -q --verify "refs/tags/v$pkgver" >/dev/null; then
+have_tag=""
+if ! tag_object=$(git rev-parse -q --verify "refs/tags/v$pkgver"); then
   echo "FAIL: tag v$pkgver does not exist locally"
   fail=1
-elif ! git ls-remote --exit-code origin "refs/tags/v$pkgver" >/dev/null 2>&1; then
-  echo "FAIL: tag v$pkgver exists locally but is not on origin"
-  fail=1
-elif [[ "$(git rev-parse "v$pkgver")" != "$(git ls-remote origin "refs/tags/v$pkgver" | cut -f1)" ]]; then
-  echo "FAIL: local tag v$pkgver differs from the one on origin"
-  fail=1
+else
+  have_tag=1
+  # ls-remote exits 2 when origin answered and has no such tag; any other
+  # failure is origin not answering.
+  asked=0
+  pushed=$(timeout 60 git ls-remote --exit-code origin "refs/tags/v$pkgver" 2>/dev/null </dev/null) || asked=$?
+  if [[ $asked -eq 2 ]]; then
+    echo "FAIL: tag v$pkgver exists locally but is not on origin"
+    fail=1
+  elif [[ $asked -ne 0 ]]; then
+    unverified "origin did not answer — tag v$pkgver on origin"
+  elif [[ "$tag_object" != "${pushed%%[[:space:]]*}" ]]; then
+    echo "FAIL: local tag v$pkgver differs from the one on origin"
+    fail=1
+  fi
 fi
 
 if command -v makepkg >/dev/null 2>&1; then
-  fresh=$(mktemp)
-  makepkg --printsrcinfo >"$fresh"
-  if ! diff -u .SRCINFO "$fresh"; then
+  makepkg --printsrcinfo >"$work/srcinfo"
+  if ! diff -u .SRCINFO "$work/srcinfo"; then
     echo "FAIL: .SRCINFO is stale — regenerate with makepkg --printsrcinfo | tee .SRCINFO"
     fail=1
   fi
-  rm -f "$fresh"
 else
   unverified "makepkg not installed — .SRCINFO freshness"
 fi
 
-archive=$(mktemp)
-if curl -sfL --max-time 30 "$url/archive/refs/tags/v$pkgver.tar.gz" -o "$archive"; then
-  sum=$(sha256sum "$archive" | cut -d' ' -f1)
-  if gh release view "v$pkgver" --repo Vladkarok/oskar --json body -q .body 2>/dev/null \
-      | grep -q "$sum"; then
+# The release's notes and its assets, one "<name> <digest>" line each. GitHub
+# computes the digest from the bytes it serves, so comparing it needs no
+# download.
+release=""
+if gh release view "v$pkgver" --repo Vladkarok/oskar --json body -q .body \
+      >"$work/body" 2>"$work/gh_err" </dev/null \
+    && gh release view "v$pkgver" --repo Vladkarok/oskar --json assets \
+      -q '.assets[] | .name + " " + (.digest // "")' >"$work/assets" 2>"$work/gh_err" </dev/null; then
+  release=1
+elif grep -qi 'release not found' "$work/gh_err"; then
+  echo "FAIL: there is no GitHub release v$pkgver"
+  fail=1
+else
+  unverified "gh could not read release v$pkgver ($(head -1 "$work/gh_err")) — release notes and assets"
+fi
+
+if curl -sfL --max-time 30 "$url/archive/refs/tags/v$pkgver.tar.gz" -o "$work/archive"; then
+  sum=$(sha256sum "$work/archive" | cut -d' ' -f1)
+  if [[ -z "$release" ]]; then
+    : # said above
+  elif grep -q "$sum" "$work/body"; then
     echo "ok: release notes for v$pkgver carry the tarball sha256 $sum"
   else
     echo "FAIL: release notes for v$pkgver do not carry the real tarball sha256 ($sum)"
@@ -64,7 +96,6 @@ if curl -sfL --max-time 30 "$url/archive/refs/tags/v$pkgver.tar.gz" -o "$archive
 else
   unverified "offline or tarball missing — release-notes hash"
 fi
-rm -f "$archive"
 
 prebuilt_name="oskar-daemon-$pkgver-$(uname -m).tar.gz"
 pinned_sum=""
@@ -78,52 +109,73 @@ else
     fail=1
   else
     echo "ok: prebuilt.sha256 pins $prebuilt_name ($pinned_sum)"
-    if rel_body=$(gh release view "v$pkgver" --repo Vladkarok/oskar --json body -q .body 2>/dev/null); then
-      if grep -q "$pinned_sum" <<<"$rel_body"; then
-        echo "ok: release notes for v$pkgver carry the pinned prebuilt sha256 $pinned_sum"
-      else
-        echo "FAIL: release notes for v$pkgver do not carry the pinned prebuilt sha256 ($pinned_sum)"
-        fail=1
-      fi
+    if [[ -z "$release" ]]; then
+      : # said above
+    elif grep -q "$pinned_sum" "$work/body"; then
+      echo "ok: release notes for v$pkgver carry the pinned prebuilt sha256 $pinned_sum"
     else
-      unverified "offline or release v$pkgver missing — release-notes prebuilt hash"
+      echo "FAIL: release notes for v$pkgver do not carry the pinned prebuilt sha256 ($pinned_sum)"
+      fail=1
     fi
   fi
 fi
 
-# One "<name> <digest>" line per asset. GitHub computes the digest from the
-# bytes it serves, so comparing it needs no download.
-gh_err=$(mktemp)
-if assets=$(gh release view "v$pkgver" --repo Vladkarok/oskar --json assets \
-    -q '.assets[] | .name + " " + (.digest // "")' 2>"$gh_err"); then
+# What each asset's sha256 must be. A name with no entry could not be worked
+# out, and the reason is already printed.
+declare -A expected=()
+if [[ -n "$pinned_sum" ]]; then
+  expected[$prebuilt_name]=$pinned_sum
+  # The bytes `sha256sum` writes for it in tools/make-release-assets.sh.
+  expected[$prebuilt_name.sha256]=$(printf '%s  %s\n' "$pinned_sum" "$prebuilt_name" | sha256sum | cut -d' ' -f1)
+fi
+if [[ -n "$have_tag" ]]; then
+  if git show "v$pkgver:oskar.install" >"$work/oskar.install"; then
+    expected[oskar.install]=$(sha256sum "$work/oskar.install" | cut -d' ' -f1)
+  else
+    echo "FAIL: tag v$pkgver has no oskar.install"
+    fail=1
+  fi
+  # The tag's own recipe script on the tag's own PKGBUILD, as
+  # tools/make-release-assets.sh runs it. It fetches the tag tarball itself.
+  mkdir -p "$work/tag/tools"
+  if ! git show "v$pkgver:PKGBUILD" >"$work/tag/PKGBUILD" \
+      || ! git show "v$pkgver:tools/make-aur-recipe.sh" >"$work/tag/tools/make-aur-recipe.sh"; then
+    echo "FAIL: tag v$pkgver has no PKGBUILD or no tools/make-aur-recipe.sh"
+    fail=1
+  elif bash "$work/tag/tools/make-aur-recipe.sh" "$work/PKGBUILD" 2>"$work/recipe_err" </dev/null; then
+    expected[PKGBUILD]=$(sha256sum "$work/PKGBUILD" | cut -d' ' -f1)
+  elif grep -q 'could not download' "$work/recipe_err"; then
+    unverified "offline or tarball missing — the PKGBUILD asset"
+  else
+    echo "FAIL: the tag's tools/make-aur-recipe.sh failed: $(head -1 "$work/recipe_err")"
+    fail=1
+  fi
+fi
+
+if [[ -n "$release" ]]; then
   for name in "$prebuilt_name" "$prebuilt_name.sha256" PKGBUILD oskar.install; do
-    if ! digest=$(awk -v n="$name" '$1 == n { print $2; found = 1; exit } END { exit !found }' <<<"$assets"); then
+    if ! digest=$(awk -v n="$name" '$1 == n { print $2; found = 1; exit } END { exit !found }' "$work/assets"); then
       echo "FAIL: release v$pkgver has no asset $name"
       fail=1
-      continue
-    fi
-    echo "ok: release v$pkgver has the asset $name"
-    [[ "$name" == "$prebuilt_name" && -n "$pinned_sum" ]] || continue
-    if [[ "${digest#sha256:}" == "$pinned_sum" ]]; then
-      echo "ok: the asset $name is the one prebuilt.sha256 pins"
+    elif [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      echo "FAIL: the asset $name has no valid sha256 digest on GitHub ('${digest:-none}')"
+      fail=1
+    elif [[ -z "${expected[$name]:-}" ]]; then
+      echo "warn: the asset $name is there, but its digest was not compared (reason above)"
+    elif [[ "${digest#sha256:}" == "${expected[$name]}" ]]; then
+      echo "ok: the asset $name is the expected one (${expected[$name]})"
     else
-      echo "FAIL: the asset $name has digest '${digest:-none}', but prebuilt.sha256 pins $pinned_sum"
+      echo "FAIL: the asset $name has digest '$digest', expected sha256:${expected[$name]}"
       fail=1
     fi
   done
-elif grep -qi 'release not found' "$gh_err"; then
-  echo "FAIL: there is no GitHub release v$pkgver"
-  fail=1
-else
-  unverified "gh could not read release v$pkgver ($(head -1 "$gh_err")) — release assets"
 fi
-rm -f "$gh_err"
 
 if [[ $fail -ne 0 ]]; then
   echo "release consistency: FAIL (v$pkgver)"
+  exit 1
 elif [[ $unverified -ne 0 ]]; then
   echo "release consistency: INCOMPLETE (v$pkgver) — no mismatch found, but $unverified step(s) above were not verified"
-else
-  echo "release consistency: PASS (v$pkgver)"
+  exit 2
 fi
-exit $fail
+echo "release consistency: PASS (v$pkgver)"
