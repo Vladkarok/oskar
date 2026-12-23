@@ -84,8 +84,10 @@ lasting rules are §107.
   group shared with no pointer device (this rejects gaming mice). On hotplug,
   if an event node arrives before udev writes its properties, the helper
   derives the same libinput group key from sysfs and rejects any keyboard
-  sharing a group with an undescribed peer node. Missing metadata rejects; it
-  never guesses.
+  sharing a group with an undescribed peer node; the hotplug watcher then
+  runs a bounded recheck (`follow_udev`, up to 8 × 250 ms) and emits one
+  follow-up `Devices` event once udev settles so a real keyboard is not left
+  rejected. Missing metadata rejects; it never guesses.
 - **§16 Only Shift locks.** A locked Super turns letters into shortcuts.
   Ctrl, Alt and Super are one-shot latches, Caps is a letters-only toggle
   that sends no Caps key, and Fn is a display toggle.
@@ -248,7 +250,10 @@ lasting rules are §107.
   the app; every disarm or close clears `emojiSearchArmed` and parks Qt focus.
   A pick disarms search before delivering while keeping the query and filtered
   results visible so the tile under the pointer does not shift under a
-  follow-up click; Escape and a fresh open clear the query.
+  follow-up click; Escape and a fresh open clear the query. Each pick carries
+  the `emojiArmSeq` generation it started under, so an earlier pick settling
+  after the user re-armed a fresh search never disarms or closes the active
+  search.
 - **§53 Settle guard.** For 10 s after a new helper connection, an
   uncommanded group flip is held until it stays for 1 s; the user's click is
   never held (`SettleGuard.js`; amended by §115).

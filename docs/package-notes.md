@@ -25,7 +25,10 @@ oskar setup
   `io.github.vladkarok.oskar`; rescan; enable the plugin through the
   official Omarchy commands; daemon-reload; enable/start the user
   service. Idempotent: on an already-correct setup it converges (it may
-restart a healthy helper in a live session; the end state is the same). A source
+  restart a healthy helper in a live session; the end state is the same;
+  on a source install with neither `cargo` nor `--prebuilt <tarball>`,
+  it registers/enables the panel, reports the existing helper was kept,
+  and exits 1). A source
   install's `~/.config/systemd/user` unit overrides the packaged one —
   setup refuses while it stands and `setup --migrate-source` moves it
   aside (kept, renamed `*.migrated-<timestamp>`) and removes
