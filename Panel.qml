@@ -268,26 +268,12 @@ Item {
         emojiPage.applySearchKey(action, text)
     }
 
-    // Every geometryState write goes through here: one place that knows
-    // the full field set, so a new field cannot be silently dropped by a
-    // future writer (a missed field here desyncs keyboards across
-    // restarts).
+    // Every geometryState write goes through here: the current state copied
+    // whole and patched, so a field this function has never heard of — a new
+    // one, or another writer's keys under `unknown` — is carried rather than
+    // dropped (a missed field desyncs keyboards across restarts).
     function mergedGeometryState(overrides) {
-        var next = {
-            center: root.geometryState.center,
-            emojiCenter: root.geometryState.emojiCenter || null,
-            emojiUsage: root.emojiUsage,
-            emojiSkinTone: root.emojiSkinTone,
-            layoutGroup: root.rememberedLayoutGroup,
-            layoutDevice: root.rememberedLayoutDevice,
-            themeSnapshot: root.geometryState.themeSnapshot || null,
-            // Another writer's keys, carried so a save does not drop them.
-            unknown: root.geometryState.unknown || {}
-        }
-        for (var key in overrides)
-            if (Object.prototype.hasOwnProperty.call(overrides, key))
-                next[key] = overrides[key]
-        return next
+        return Object.assign({}, root.geometryState, overrides)
     }
 
     function recordEmojiSuccess(emoji) {
