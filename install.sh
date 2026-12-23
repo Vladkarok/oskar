@@ -308,8 +308,8 @@ fi
 
 # Only start it now if there is a session to attach to. Outside one the unit
 # would refuse on ConditionEnvironment and look like a failure.
-# `oskar upgrade` sets OSKAR_DEFER_RESTART=1: it restarts the helper itself,
-# once, after this script has succeeded.
+# `oskar setup` and `oskar upgrade` set OSKAR_DEFER_RESTART=1: they restart
+# the helper themselves, once, after this script has succeeded.
 if [[ "${OSKAR_DEFER_RESTART:-}" == 1 ]]; then
   echo "Helper $helper_outcome."
 elif systemctl --user --quiet is-active graphical-session.target; then
@@ -362,6 +362,6 @@ if [[ "${OSKAR_HELPER_OUTCOME_FD:-}" =~ ^[1-9][0-9]*$ ]] && ((OSKAR_HELPER_OUTCO
 fi
 if [[ "${OSKAR_DEFER_RESTART:-}" != 1 ]]; then
   # The shell keeps the panel it loaded until it restarts. Said, never done:
-  # when to restart it is the user's choice. `oskar upgrade` does it itself.
+  # when to restart it is the user's choice. A deferring caller says or does it.
   echo "Restart the shell to load the new panel: omarchy restart shell"
 fi

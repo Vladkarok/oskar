@@ -644,7 +644,8 @@ enable_unit() {
     || die "systemctl --user enable $UNIT failed${err:+: $err}; the helper is not enabled"
   if graphical_session_active; then
     systemctl --user reset-failed "$UNIT" 2>/dev/null || true
-    systemctl --user restart "$UNIT"
+    systemctl --user restart "$UNIT" \
+      || die "the panel is registered and $UNIT enabled, but systemctl could not restart $UNIT. See: systemctl --user status $UNIT"
     say "helper restarted"
   else
     say "helper enabled; it starts with your next graphical session"
@@ -714,7 +715,11 @@ and remove its helper and command"
       warn "a packaged install also exists; a bare 'oskar' may resolve \
 to /usr/bin first on your PATH — call this one by its full path"
     fi
-    run_install_sh || die "install.sh did not finish; nothing was activated"
+    # enable_unit below restarts the helper, once, for both modes.
+    run_install_sh 1 || die "install.sh did not finish; nothing was activated"
+    # install.sh leaves this to a caller that defers the restart; unlike
+    # upgrade, setup does not restart the shell itself.
+    printf 'Restart the shell to load the new panel: omarchy restart shell\n'
   fi
 
   require_own_unit

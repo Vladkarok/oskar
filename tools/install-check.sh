@@ -492,7 +492,17 @@ check "setup when systemd resolves an /etc unit over ours: dies" "$(STUB_FRAGMEN
 check "  no enable, start or restart of oskar.service" "$(calls '(enable|start|restart).*oskar.service')" 0
 reset
 check "setup in a live session with our unit" "$(STUB_ACTIVE=0 oskar setup --prebuilt "$matching")" 0
-check "  enables and restarts it" "$(calls '^systemctl --user (enable|restart) oskar.service')" 4
+check "  enables and restarts it" "$(calls '^systemctl --user (enable|restart) oskar.service')" 3
+check "  restarting it exactly once" "$(calls '^systemctl --user restart oskar.service$')" 1
+check "  after the last enable, so nothing replaces that instance" "$(grep -E '(enable|restart) oskar.service$' "$sandbox/systemctl.log" | tail -n 1)" "systemctl --user restart oskar.service"
+check "  and says how to load the new panel, without restarting the shell" "$(grep -c -x -F "$restart_line" "$sandbox/out")$(grep -c 'restart shell' "$sandbox/omarchy.log")" 10
+reset
+check "setup with no live session: exit 0, enabled, nothing restarted" "$(oskar setup --prebuilt "$matching")$(calls 'restart oskar.service')$(link_is "$wants")" "00$unit"
+check "  it says when the helper starts and how to load the panel" "$(grep -c 'starts with your next graphical session' "$sandbox/out")$(grep -c -x -F "$restart_line" "$sandbox/out")" 11
+reset
+check "setup whose helper cannot be restarted: exit 1, and it says so" "$(STUB_ACTIVE=0 STUB_RESTART=1 oskar setup --prebuilt "$matching")$(grep -c 'could not restart oskar.service' "$sandbox/out")" 11
+check "  without claiming that nothing was activated, or that setup is complete" "$(grep -c 'nothing was activated\|setup complete' "$sandbox/out")" 0
+check "  the panel is registered and the unit enabled, as it says" "$(link_is "$reg") $(link_is "$wants")" "$root $unit"
 
 # ---- nothing named omarchy-osk is ever touched ----
 reset
