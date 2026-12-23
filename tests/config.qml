@@ -937,20 +937,6 @@ QtObject {
             T.equal(Config.commitHexDraft("", true).action, "reject")
         })
 
-        T.test("hex-edit dismiss drops item focus so hide cannot recapture keys", function () {
-            // Ending the typed-hex exception returns the surface to
-            // WlrKeyboardFocus.None and leaves no focused TextInput.
-            // Custom/Cancel/outside clicks are dismissals too.
-            // A hide that still leaves a hex field focused hands Qt focus
-            // to a row field (beginHexEdit recaptures OSK keys) or keeps
-            // the caret after the pad is gone (letters go to the last app).
-            T.deepEqual(Config.hexEditRelease(), {
-                hexEditing: false,
-                hexEditField: "",
-                dropItemFocus: true
-            })
-        })
-
         // Key hover/press fills mix the resting cap toward the
         // foreground; never replace the cap with the foreground.
         T.test("key hover mix is a modest lift; press is stronger and not white", function () {
@@ -1095,15 +1081,6 @@ QtObject {
             T.equal(Config.hexDraftChannels("red"), null)
             T.equal(Config.hexDraftChannels(""), null)
             T.equal(Config.hexDraftChannels(null), null)
-        })
-
-        T.test("a second colour square retargets the editor only through a close", function () {
-            // A draft belongs to the field it was made for: an editor open
-            // for another field closes (discarding the draft) before it
-            // reopens, so Apply can never write one field's draft to another.
-            T.equal(Config.customEditorClosesFirst("", "accentColor"), false)
-            T.equal(Config.customEditorClosesFirst("keyBackground", "accentColor"), true)
-            T.equal(Config.customEditorClosesFirst("accentColor", "accentColor"), false)
         })
 
         // ---- the settings steppers ----

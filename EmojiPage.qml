@@ -42,9 +42,12 @@ Rectangle {
     property real hostWidth: 0
     property real hostHeight: 0
     property real fullOverlayHeight: 0
-    property real minTargetPx: 0
-    property bool dwellActive: false
-    property int dwellDelayMs: 800
+    // The input facts (this block, searchArmed and tooltipHoverShows below)
+    // come from the overlay coordinator; nobody has to forward them.
+    property real minTargetPx: surfaces && surfaces.inputAfford
+        ? surfaces.inputAfford.minChromeTargetPx || 0 : 0
+    property bool dwellActive: !!(surfaces && surfaces.dwellActive)
+    property int dwellDelayMs: surfaces ? surfaces.dwellDelayMs : 800
     readonly property bool touchMode: minTargetPx > 0
 
     // The free-drag affordance, wired from the
@@ -122,15 +125,15 @@ Rectangle {
     // client (decisions §52). Armed when the user clicks the search field;
     // disarmed when another client takes focus, on background click, after a
     // delivered pick, or by Escape.
-    property bool searchArmed: false
-    // The active xkb layout code, wired from the panel: the placeholder
-    // word speaks the language the owner is typing in (Пошук/Поиск/
-    // Search — UiStrings.tr("emoji.searchPlaceholder", emojiRoot.uiLang)).
+    property bool searchArmed: !!(surfaces && surfaces.emojiSearchArmed)
+    // Unread: declared only because Panel.qml still binds it, and a binding
+    // to a missing property keeps the panel from loading. Delete both together.
     property string layoutCode: ""
-    // The effective profile's hover-tooltip rule, wired from
-    // the panel: in touch, possibly-synthesized hover never names
-    // anything — the chrome rule, mirrored for the page's tooltips.
-    property bool tooltipHoverShows: true
+    // The effective profile's hover-tooltip rule: in touch, possibly-
+    // synthesized hover never names anything — the chrome rule, mirrored
+    // for the page's tooltips. Unknown affordances answer as the mouse.
+    property bool tooltipHoverShows: !(surfaces && surfaces.inputAfford
+        && surfaces.inputAfford.tooltipHoverShows === false)
     // The panel's resolved UI language (override wins over layout):
     // every word of the page's chrome — placeholder included — follows
     // it, so a pinned choice moves the placeholder with the rest.

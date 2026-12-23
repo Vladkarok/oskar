@@ -1,5 +1,4 @@
 .pragma library
-.import "Config.js" as ConfigFile
 
 // Overlay surface coordination and unified 75 ms Wayland focus-prime state
 // (decisions §29, §52). Pure: every intent takes the current state and returns
@@ -118,9 +117,26 @@ function clone(state) {
     }
 }
 
+// Whether opening the custom editor for `field` must first close the one
+// open for `openField`. A draft belongs to the field it was made for, so
+// a retarget discards it rather than carrying it to another field's Apply.
+function customEditorClosesFirst(openField, field) {
+    return openField !== "" && openField !== field
+}
+
+// Ending the typed-hex exception. The surface returns to
+// WlrKeyboardFocus.None, and item focus must be dropped onto a
+// non-TextInput: a still-focused hex field is what lets hide hand Qt
+// focus to a row field (recapture) or leaves a caret after the pad is
+// gone (keystrokes to the previous app). Custom, Cancel and outside
+// clicks are dismissals too.
+function hexEditRelease() {
+    return { hexEditing: false, hexEditField: "", dropItemFocus: true }
+}
+
 function applyEndHexEdit(next, actions) {
     var wasEditing = next.hexEditing
-    var released = ConfigFile.hexEditRelease()
+    var released = hexEditRelease()
     next.hexEditing = released.hexEditing
     next.hexEditField = released.hexEditField
     if (released.dropItemFocus && wasEditing && !emojiSearchActive(next))
@@ -144,14 +160,14 @@ function endHexEdit(state) {
 }
 
 function needsCloseBeforeOpen(state, field) {
-    return ConfigFile.customEditorClosesFirst(state.customEditorField, field)
+    return customEditorClosesFirst(state.customEditorField, field)
 }
 
 function openCustomEditor(state, field, label, healthy) {
     if (!healthy) return { state: state, actions: [] }
     var next = clone(state)
     var actions = []
-    if (ConfigFile.customEditorClosesFirst(next.customEditorField, field)) {
+    if (customEditorClosesFirst(next.customEditorField, field)) {
         applyEndHexEdit(next, actions)
         next.customEditorField = ""
         next.customEditorLabel = ""
@@ -300,6 +316,15 @@ function focusPrimeFired(state) {
     var next = clone(state)
     next.focusPrimed = true
     return { state: next, actions: [] }
+}
+
+/// An emoji was picked: an armed search lets go of the keyboard before the
+/// delivery, so the paste reaches the app the user was typing in. The query
+/// stands (see `emojiPickSettled`), and `emojiArmSeq` does not move: the
+/// generation left in the state is the one this pick settles against.
+function beginEmojiPick(state) {
+    if (!emojiSearchActive(state)) return { state: state, actions: [] }
+    return disarmEmojiSearch(state, false)
 }
 
 /// A pick settled: the search gives the keyboard back, and the query stands,

@@ -104,6 +104,14 @@ QtObject {
     function disarmEmojiSearch(clearQuery) {
         step(OverlayState.disarmEmojiSearch(overlay, clearQuery === true))
     }
+    // Release the search for a pick about to be delivered. Returns the arm
+    // generation the pick belongs to: hand it to emojiPickSettled() once the
+    // delivery is confirmed.
+    function beginEmojiPick() {
+        var outcome = OverlayState.beginEmojiPick(overlay)
+        step(outcome)
+        return outcome.state.emojiArmSeq
+    }
     function emojiPickSettled(pickArmSeq, closeAfterPick) {
         step(OverlayState.emojiPickSettled(overlay, pickArmSeq, closeAfterPick === true))
     }

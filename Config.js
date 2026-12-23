@@ -811,13 +811,6 @@ function hexDraftChannels(text) {
     return result.ok ? hexToRgb(result.value) : null
 }
 
-// Whether opening the custom editor for `field` must first close the one
-// open for `openField`. A draft belongs to the field it was made for, so
-// a retarget discards it rather than carrying it to another field's Apply.
-function customEditorClosesFirst(openField, field) {
-    return openField !== "" && openField !== field
-}
-
 // Enter and Apply share this decision so a keypress cannot bypass the
 // malformed-file guard the buttons carry. `reject` leaves the field
 // editable with an error; `hold` keeps a valid draft uncommitted;
@@ -827,16 +820,6 @@ function commitHexDraft(text, configHealthy) {
     if (!result.ok) return { action: "reject", value: result.value }
     if (!configHealthy) return { action: "hold", value: result.value }
     return { action: "commit", value: result.value }
-}
-
-// Ending the typed-hex exception. The surface returns to
-// WlrKeyboardFocus.None, and item focus must be dropped onto a
-// non-TextInput: a still-focused hex field is what lets hide hand Qt
-// focus to a row field (recapture) or leaves a caret after the pad is
-// gone (keystrokes to the previous app). Custom, Cancel and outside
-// clicks are dismissals too.
-function hexEditRelease() {
-    return { hexEditing: false, hexEditField: "", dropItemFocus: true }
 }
 
 // Key hover/press are a mix of the resting cap toward the theme foreground,
@@ -1062,15 +1045,13 @@ function accentInkOn(surface, accent, foreground) {
     return { r: fg.r, g: fg.g, b: fg.b, a: 1 }
 }
 
-// Control-key fill recessed 65% from `keyFill` toward `panelBg`, with a
-// high-contrast floor so extreme B&W themes keep a visible control boundary
-// rather than collapsing onto the panel background.
 // Distinct tonal steps for typing vs control keys derived from the live theme:
-// - Dark themes: typing keys lift noticeably above the panel (~14% toward fg),
-//   while control keys sit recessed closer to the panel (~4%, floored to 7% on
-//   pure black so control edges keep >= 1.12 contrast against the panel).
-// - Light themes: typing keys stay bright/crisp (lifted toward white), while
-//   control keys step darker toward foreground (~13%) for instant separation.
+// - Dark themes: typing keys lift noticeably above the panel (18% toward fg,
+//   or 15% up from `keyFill` where that contrasts more with the panel),
+//   while control keys sit recessed closer to the panel (4%, or 8% where 4%
+//   leaves the control edge under 1.12 contrast against the panel).
+// - Light themes: typing keys stay bright/crisp (55% toward white), while
+//   control keys step darker toward foreground (13%) for instant separation.
 function typingKeyStep(keyFill, panelBg, foreground) {
     var panel = colorChannels(panelBg) || { r: 0, g: 0, b: 0, a: 1 }
     var fg = colorChannels(foreground) || { r: 1, g: 1, b: 1, a: 1 }

@@ -359,9 +359,7 @@ QtObject {
                 suite.reset({})
                 u.toggleEmoji()
                 u.armEmojiSearch()
-                // The pick: the panel disarms, then hands it over.
-                u.disarmEmojiSearch(false)
-                var pickSeq = u.emojiArmSeq
+                var pickSeq = u.beginEmojiPick()
                 u.armEmojiSearch()
                 u.focusPrimeFired()
 
@@ -385,8 +383,7 @@ QtObject {
             suite.reset({})
             u.toggleEmoji()
             u.armEmojiSearch()
-            u.disarmEmojiSearch(false)
-            var first = u.emojiArmSeq
+            var first = u.beginEmojiPick()
             u.armEmojiSearch()
             var second = u.emojiArmSeq
             T.equal(second !== first, true, "each arming is its own")
@@ -410,8 +407,7 @@ QtObject {
             // Armed again and let go again: no search left to protect.
             u.toggleEmoji()
             u.armEmojiSearch()
-            u.disarmEmojiSearch(false)
-            var pickSeq = u.emojiArmSeq
+            var pickSeq = u.beginEmojiPick()
             u.armEmojiSearch()
             u.disarmEmojiSearch(false)
             u.emojiPickSettled(pickSeq, true)
@@ -420,6 +416,80 @@ QtObject {
             // A pick from the browsed grid, no search ever armed for it.
             u.toggleEmoji()
             u.emojiPickSettled(u.emojiArmSeq, true)
+            T.equal(u.emojiOpen, false)
+        })
+
+        T.test("overlay: a hex release ends the edit and drops item focus so hide cannot recapture keys", function () {
+            // Ending the typed-hex exception returns the surface to
+            // WlrKeyboardFocus.None and leaves no focused TextInput.
+            // Custom/Cancel/outside clicks are dismissals too.
+            // A hide that still leaves a hex field focused hands Qt focus
+            // to a row field (beginHexEdit recaptures OSK keys) or keeps
+            // the caret after the pad is gone (letters go to the last app).
+            T.deepEqual(OverlayState.hexEditRelease(), {
+                hexEditing: false,
+                hexEditField: "",
+                dropItemFocus: true
+            })
+        })
+
+        T.test("overlay: a second colour square retargets the editor only through a close", function () {
+            // A draft belongs to the field it was made for: an editor open
+            // for another field closes (discarding the draft) before it
+            // reopens, so Apply can never write one field's draft to another.
+            T.equal(OverlayState.customEditorClosesFirst("", "accentColor"), false)
+            T.equal(OverlayState.customEditorClosesFirst("keyBackground", "accentColor"), true)
+            T.equal(OverlayState.customEditorClosesFirst("accentColor", "accentColor"), false)
+        })
+
+        T.test("overlay: beginEmojiPick releases an armed search and keeps its generation", function () {
+            var open = OverlayState.toggleEmoji(OverlayState.initial()).state
+            var armed = OverlayState.armEmojiSearch(open).state
+            var before = JSON.stringify(armed)
+            var out = OverlayState.beginEmojiPick(armed)
+            T.equal(out.state.emojiOpen, true)
+            T.equal(out.state.emojiSearchArmed, false)
+            T.equal(out.state.emojiArmSeq, armed.emojiArmSeq)
+            T.equal(out.state.focusOwner, "none")
+            // No clearEmojiQuery: the tile under the pointer must stand.
+            T.deepEqual(out.actions, [{ op: "parkFocus", inEditor: false },
+                { op: "stopFocusPrime" }])
+            T.equal(JSON.stringify(armed), before, "the input state is not mutated")
+
+            // Browsed grid, nothing armed: nothing to release.
+            out = OverlayState.beginEmojiPick(open)
+            T.equal(out.state, open)
+            T.deepEqual(out.actions, [])
+        })
+
+        T.test("surfaces: beginEmojiPick returns the generation emojiPickSettled expects", function () {
+            suite.reset({})
+            u.toggleEmoji()
+            T.equal(u.beginEmojiPick(), 0, "a browsed pick, never armed")
+            T.deepEqual(suite.events, [])
+
+            u.armEmojiSearch()
+            u.focusPrimeFired()
+            suite.events = []
+            var first = u.beginEmojiPick()
+            T.equal(first, u.emojiArmSeq)
+            T.equal(u.emojiSearchArmed, false)
+            T.equal(u.emojiOpen, true)
+            T.equal(u.focusMode, "none")
+            T.deepEqual(suite.events, ["park:popover", "prime:stop"])
+
+            // A second pick before the first settles is of the same arming.
+            suite.events = []
+            T.equal(u.beginEmojiPick(), first)
+            T.deepEqual(suite.events, [])
+
+            // Armed again: the late settle spares it, its own pick does not.
+            u.armEmojiSearch()
+            u.emojiPickSettled(first, true)
+            T.equal(u.emojiSearchActive, true)
+            var second = u.beginEmojiPick()
+            T.equal(second !== first, true)
+            u.emojiPickSettled(second, true)
             T.equal(u.emojiOpen, false)
         })
 

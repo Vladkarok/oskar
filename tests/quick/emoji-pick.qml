@@ -2,12 +2,15 @@ import QtQuick
 import QtTest
 import "../.."
 import "../../EmojiPage.js" as EmojiGrid
+import "../../InputProfile.js" as InputProfile
 
 // The emoji page, its dwell triggers and the overlay coordinator under Qt
 // Quick Test, offscreen: a pick from search results leaves the tile under the
 // pointer the tile it was, so neither a parked rest nor a second click sends
 // another emoji. Panel.qml cannot load here; the harness plays its part, the
-// disarm before delivery and the settle once the paste is confirmed.
+// coordinator's beginEmojiPick before delivery and the settle once the paste
+// is confirmed. The page gets its input facts from the coordinator alone,
+// with nothing forwarded by hand.
 // Run: qmltestrunner -import tests/quick/stubs \
 //        -import tests/quick/emoji-pick-stubs -input tests/quick/emoji-pick.qml
 Item {
@@ -52,6 +55,8 @@ Item {
 
     SettingsSurfaces {
         id: overlaySurfaces
+        dwellActive: true
+        dwellDelayMs: 400
         onClearEmojiQueryRequested: page.query = ""
     }
 
@@ -59,16 +64,11 @@ Item {
         id: page
         surfaces: overlaySurfaces
         visible: overlaySurfaces.emojiOpen
-        searchArmed: overlaySurfaces.emojiSearchArmed
         tokens: tk
         hostWidth: 800; hostHeight: 600; fullOverlayHeight: 600
-        dwellActive: true
-        dwellDelayMs: 400
         onEmojiChosen: function (entry) {
-            if (overlaySurfaces.emojiSearchActive)
-                overlaySurfaces.disarmEmojiSearch(false)
+            root.pickArmSeq = overlaySurfaces.beginEmojiPick()
             root.armedAtDelivery = overlaySurfaces.emojiSearchArmed
-            root.pickArmSeq = overlaySurfaces.emojiArmSeq
             root.delivered = root.delivered.concat([entry.emoji])
             settle.restart()
         }
@@ -165,6 +165,24 @@ Item {
             mouseClick(grid, grid.cellWidth * 0.45, grid.cellHeight * 0.45)
             tryCompare(root, "settled", 1, 2000)
             verify(!page.visible)
+        }
+
+        function test_input_facts_come_from_the_coordinator() {
+            compare(page.dwellActive, true)
+            compare(page.dwellDelayMs, 400)
+            compare(page.searchArmed, true)
+            // No affordances known yet: the mouse defaults.
+            compare(page.tooltipHoverShows, true)
+            compare(page.minTargetPx, 0)
+            compare(page.touchMode, false)
+            overlaySurfaces.inputAfford = InputProfile.affordances("touch")
+            compare(page.tooltipHoverShows, false)
+            compare(page.minTargetPx, 44)
+            compare(page.touchMode, true)
+            overlaySurfaces.inputAfford = ({})
+            overlaySurfaces.dwellActive = false
+            compare(page.dwellActive, false)
+            overlaySurfaces.dwellActive = true
         }
 
         function test_escape_clears_the_kept_query() {
