@@ -585,7 +585,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 dir="${dir:-${CARGO_TARGET_DIR:-$(dirname "$manifest")/target}}"
-mkdir -p "$dir/release" && printf fresh > "$dir/release/oskar-daemon"
+sub="${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}"
+mkdir -p "$dir/${sub}release" && printf fresh > "$dir/${sub}release/oskar-daemon"
 STUB
 chmod +x "$sandbox/targetcargo/cargo"
 for ambient in "" "$sandbox/elsewhere"; do
@@ -594,6 +595,10 @@ for ambient in "" "$sandbox/elsewhere"; do
   check "  the fresh build is installed, not the stale one" "$(cat "$helper")" fresh
   rm -rf "$root/daemon/target" "$sandbox/elsewhere"
 done
+reset; mkdir -p "$root/daemon/target/release"; printf stale > "$root/daemon/target/release/oskar-daemon"
+check "a build with CARGO_BUILD_TARGET set over a stale binary: exit 0" "$(tpath="$sandbox/bin:$sandbox/targetcargo:$sandbox/toolbox" sbx CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu bash "$root/install.sh" >"$sandbox/out" 2>&1; echo $?)" 0
+check "  the fresh build is installed, not the stale one" "$(cat "$helper")" fresh
+rm -rf "$root/daemon/target"
 
 # ---- what became of the helper travels over a descriptor, never a path ----
 for verb in install upgrade; do

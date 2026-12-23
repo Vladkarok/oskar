@@ -143,10 +143,12 @@ if [[ -n "$prebuilt" ]]; then
   [[ -n "$staged" ]] || { echo "$prebuilt holds no oskar-daemon" >&2; exit 1; }
 elif command -v cargo >/dev/null; then
   echo "Building the input helper..."
-  # The target directory is named: a CARGO_TARGET_DIR in the environment would
-  # send the build elsewhere and leave an older binary here to be installed.
-  cargo build --locked --release --manifest-path "$here/daemon/Cargo.toml" \
-    --target-dir "$here/daemon/target"
+  # Both target directory and target triple are pinned to the host layout:
+  # an ambient CARGO_TARGET_DIR or CARGO_BUILD_TARGET would send the build
+  # elsewhere and leave an older binary here to be installed.
+  ( unset CARGO_BUILD_TARGET; exec cargo build --locked --release \
+    --manifest-path "$here/daemon/Cargo.toml" \
+    --target-dir "$here/daemon/target" )
   staged="$here/daemon/target/release/oskar-daemon"
 elif ours "$binary"; then
   # The helper OSKar installed is in place, unchanged, and nothing here
