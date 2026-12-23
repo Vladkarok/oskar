@@ -3,6 +3,20 @@
 User-facing changes. The reasons behind them are in
 [docs/decisions.md](docs/decisions.md).
 
+## 0.4.4
+
+### Changed
+
+- **Deepened panel hosts (`HelperPresence.qml` and `DockedRelayout.qml`)**: extracted helper-unit presence probing (with startup grace, watchdog, and `Retry` command) and the docked `general:gaps_out` relayout nudge (with bounded SIGTERM → SIGKILL escalation that waits for retiring child exits before advancing) out of `Panel.qml` into standalone offscreen-tested QML modules.
+- **Emoji pick coordinator & overlay decoupling**: unified emoji pick disarming and `emojiArmSeq` capture in `SettingsSurfaces.beginEmojiPick()`, moved `customEditorClosesFirst` / `hexEditRelease` rules into `OverlayState.js` so it no longer imports `Config.js`, and dropped redundant `EmojiPage` bindings in `Panel.qml`.
+
+### Fixed
+
+- **Custom panel contrast & theme regression net**: `Config.typingKeyStep` now steps lift toward the panel background using the active hover mix from `Theme.qml` when lifted typing keys would fail readability floors (fixing low-contrast dark custom panels on light themes and mid-grey custom panels), backed by 181 offscreen `Theme.qml` contrast tests.
+- **Floating drag & cross-monitor handoff**: moved the pointer monitor probe in `Panel.qml` onto `BoundedRead` (bounded timeout, superseded redrive, drag save on failure), switched `mergedGeometryState` to copy-and-patch so new state fields are never dropped, and added a `handingOff` guard so cross-monitor drag handoffs do not snap back to the old screen center.
+- **Malformed config guard & setup lifecycle**: `SettingsFacade.chooseSizePreset` now refuses writes while `config.json` has a parse error, active-session source `oskar setup` restarts `oskar.service` once instead of twice, and `BoundedRead.qml` settles asynchronous stillborn spawns so superseded requests always redrive.
+- **Canary & packaging safety**: `tools/integration/panel_canary.py` derives its QML warning filename matcher directly from `Makefile`'s `PLUGIN_RUNTIME` list (verified by `tools/package-check.sh`), preventing newly added plugin files from slipping past canary warning checks.
+
 ## 0.4.3
 
 ### Fixed
