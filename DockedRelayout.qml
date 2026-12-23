@@ -26,8 +26,8 @@ Item {
     // Where the chain's verdicts are written.
     property var journal: console
     // Bounded wait for each hyprctl step (SIGTERM at processTimeoutMs, then
-    // SIGKILL + forced settle at killGraceMs) so a child ignoring SIGTERM
-    // cannot leave `busy` wedged or leave gaps nudged.
+    // SIGKILL at killGraceMs) so a child ignoring SIGTERM cannot leave `busy`
+    // wedged or leave gaps nudged.
     property int processTimeoutMs: 3000
     property int killGraceMs: 500
 
@@ -121,32 +121,41 @@ Item {
         id: procTimeout
         interval: relayout.processTimeoutMs
         onTriggered: {
-            var live = false
-            if (gapsRead.running) { gapsRead.running = false; live = true }
-            if (gapsWrite.running) { gapsWrite.running = false; live = true }
-            if (gapsCheck.running) { gapsCheck.running = false; live = true }
-            if (live && (!relayout.readSettled || !relayout.writeSettled || !relayout.checkSettled))
+            if (gapsRead.running) gapsRead.running = false
+            if (gapsWrite.running) gapsWrite.running = false
+            if (gapsCheck.running) gapsCheck.running = false
+            if (!relayout.readSettled || !relayout.writeSettled || !relayout.checkSettled)
                 procKillTimer.restart()
         }
     }
 
     // Quickshell's `running = false` sends SIGTERM only; escalate to SIGKILL
-    // and force-settle the wedged step if the child still has not exited.
+    // if the child still has not exited, and wait for its exit before
+    // advancing so the next step cannot reuse a retiring Process.
     Timer {
         id: procKillTimer
         interval: relayout.killGraceMs
         onTriggered: {
             if (!relayout.readSettled) {
+                if (gapsRead.running) {
+                    gapsRead.signal(9)
+                    return
+                }
                 relayout.readSettled = true
-                if (gapsRead.running) gapsRead.signal(9)
                 relayout.run(GapsNudge.start(""))
             } else if (!relayout.writeSettled) {
+                if (gapsWrite.running) {
+                    gapsWrite.signal(9)
+                    return
+                }
                 relayout.writeSettled = true
-                if (gapsWrite.running) gapsWrite.signal(9)
                 relayout.run(GapsNudge.written(relayout.chain))
             } else if (!relayout.checkSettled) {
+                if (gapsCheck.running) {
+                    gapsCheck.signal(9)
+                    return
+                }
                 relayout.checkSettled = true
-                if (gapsCheck.running) gapsCheck.signal(9)
                 relayout.run(GapsNudge.readBack(relayout.chain, ""))
             }
         }

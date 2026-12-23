@@ -13,6 +13,7 @@ QtObject {
     property real startedAt: 0
     property var ran: []            // the command of every run, in order
     property bool ignoreTerm: false // stays running on SIGTERM until signal(9)
+    property bool deferKillExit: false // signal(9) leaves running until finish()
     property var signals: []
     signal started()
     signal exited(int exitCode, int exitStatus)
@@ -23,6 +24,7 @@ QtObject {
         signals = signals.concat([sig])
         if (sig === 9 && running) {
             ignoreTerm = false
+            if (deferKillExit) return
             processId = null
             running = false
             exited(137, 1)

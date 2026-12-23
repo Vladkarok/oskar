@@ -218,11 +218,19 @@ Item {
             read(gaps)
             write("11 10 10 10")
             read(bumped)
-            // Restore write ignores SIGTERM: procTimeout -> SIGTERM -> killGraceMs
-            // -> SIGKILL (signal 9) -> readback sees bumped -> retries restore -> finishes.
+            // Restore write ignores SIGTERM and delivers its SIGKILL exit
+            // asynchronously: procTimeout -> SIGTERM -> killGraceMs -> SIGKILL
+            // -> chain waits for exit so the retiring writer cannot collide
+            // with the restore retry -> readback sees bumped -> retries -> done.
             var stuck = flying("hyprctl keyword")
             stuck.ignoreTerm = true
+            stuck.deferKillExit = true
             tryVerify(function () { return stuck.signals.indexOf(9) !== -1 }, 600)
+            wait(100)
+            verify(stuck.running)
+            verify(relayout.busy)
+            compare(current(), stuck)
+            stuck.finish(137, "", 1)
             read(bumped)
             write("10 10 10 10")
             read(gaps)
