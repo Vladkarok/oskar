@@ -24,7 +24,8 @@ reg="$home/.config/omarchy/plugins/io.github.vladkarok.oskar"
 mkdir -p "$sandbox/bin" "$sandbox/run" "$sandbox/tmp" "$sandbox/toolbox" "$sandbox/withcargo" "$sandbox/datestub"
 
 # systemctl: every call logged (per case, and for the whole run);
-# is-active answers $STUB_ACTIVE (1: no session). FragmentPath is, like
+# is-active answers $STUB_ACTIVE (1: no session), for oskar.service itself
+# $STUB_UNIT_ACTIVE when set; restart exits $STUB_RESTART. FragmentPath is, like
 # systemd's search order: $STUB_FRAGMENT when set (a higher-priority
 # override), else the user unit when one exists, else $STUB_SYSTEM_UNIT
 # (a lower-priority oskar.service, e.g. /usr/lib's). enable links the
@@ -56,6 +57,8 @@ case "\$*" in
     rm -f "\$HOME"/.config/systemd/user/*.wants/oskar.service "\$HOME"/.config/systemd/user/*.requires/oskar.service
     exit 0 ;;
   *is-enabled*) echo enabled; exit 0 ;;
+  *is-active*oskar.service*) st="\${STUB_UNIT_ACTIVE:-\$STUB_ACTIVE}"; [ "\$st" = 0 ] && echo active || echo inactive; exit "\$st" ;;
+  *"restart oskar.service"*) exit "\${STUB_RESTART:-0}" ;;
   *is-active*) if [ "\$STUB_ACTIVE" = 0 ]; then echo active; else echo inactive; fi; exit "\$STUB_ACTIVE" ;;
 esac
 exit 0
@@ -106,6 +109,7 @@ sbx() {
     XDG_CONFIG_HOME="$home/.config" PATH="$tpath" STUB_ACTIVE="${STUB_ACTIVE:-1}" \
     ${state_home_override:+XDG_STATE_HOME="$state_home_override"} \
     ${config_home_override:+XDG_CONFIG_HOME="$config_home_override"} \
+    STUB_UNIT_ACTIVE="${STUB_UNIT_ACTIVE:-}" STUB_RESTART="${STUB_RESTART:-0}" \
     STUB_FRAGMENT="${STUB_FRAGMENT:-auto}" STUB_SYSTEM_UNIT="${STUB_SYSTEM_UNIT:-}" \
     STUB_QT_VER="${STUB_QT_VER-6.12.1-1}" "$@"
 }
@@ -616,6 +620,25 @@ if command -v setsid >/dev/null 2>&1; then
     check "upgrade interrupted by SIG$sig during the build leaves no temporary file" "$(cat "$sandbox/reached") $(command ls -A "$sandbox/tmp" | wc -l)" "building 0"
   done
 else skip "upgrade interrupted during the build (no setsid)"; fi
+
+# ---- an upgrade restarts the helper once, and is the only one to ----
+restarts() { calls '^systemctl --user restart oskar.service$'; }
+for state in "0 0 1" "0 3 1" "3 0 1" "3 3 0"; do
+  read -r session service want <<<"$state"
+  reset; mkdir -p "$(dirname "$reg")"; ln -s "$root" "$reg"
+  check "upgrade, session is-active=$session, service is-active=$service: exit 0" "$(STUB_ACTIVE=$session STUB_UNIT_ACTIVE=$service oskar upgrade --prebuilt "$matching")" 0
+  check "  restarts oskar.service $want time(s)" "$(restarts)" "$want"
+  check "  the unit is enabled" "$(link_is "$wants")" "$unit"
+done
+reset; mkdir -p "$(dirname "$reg")"; ln -s "$root" "$reg"
+check "upgrade whose install.sh fails: exit 1, 'nothing was restarted'" "$(tpath="$sandbox/bin:$sandbox/withcargo:$sandbox/toolbox" STUB_ACTIVE=0 oskar upgrade)$(grep -c 'nothing was restarted' "$sandbox/out")" 11
+check "  and nothing was" "$(restarts)$(grep -c 'restart shell' "$sandbox/omarchy.log")" 00
+check "upgrade whose helper cannot be restarted: exit 1, and it says so" "$(STUB_ACTIVE=0 STUB_RESTART=1 oskar upgrade --prebuilt "$matching")$(grep -c 'could not restart oskar.service' "$sandbox/out")$(grep -c 'nothing was restarted\|upgrade complete' "$sandbox/out")" 110
+reset
+check "install.sh on its own in a live session still restarts it, once" "$(STUB_ACTIVE=0 run --prebuilt "$matching")$(restarts)" 01
+check "  and still says how to load the new panel" "$(tail -n 1 "$sandbox/out")" "$restart_line"
+reset
+check "install.sh told to leave the restart (OSKAR_DEFER_RESTART=1): enables, restarts nothing" "$(STUB_ACTIVE=0 sbx OSKAR_DEFER_RESTART=1 bash "$root/install.sh" --prebuilt "$matching" >"$sandbox/out" 2>&1; echo $?)$(restarts)$(link_is "$wants")" "00$unit"
 
 # ---- oskar upgrade never calls a kept helper an upgrade ----
 reset; run --prebuilt "$matching" >/dev/null; mkdir -p "$(dirname "$reg")"; ln -s "$root" "$reg"

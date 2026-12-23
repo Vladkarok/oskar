@@ -293,7 +293,11 @@ fi
 
 # Only start it now if there is a session to attach to. Outside one the unit
 # would refuse on ConditionEnvironment and look like a failure.
-if systemctl --user --quiet is-active graphical-session.target; then
+# `oskar upgrade` sets OSKAR_DEFER_RESTART=1: it restarts the helper itself,
+# once, after this script has succeeded.
+if [[ "${OSKAR_DEFER_RESTART:-}" == 1 ]]; then
+  echo "Helper $helper_outcome."
+elif systemctl --user --quiet is-active graphical-session.target; then
   # A deliberate restart must not be refused by the crash-loop limiter
   # (five starts in 30 s): install, setup and upgrade back to back within
   # a minute are ordinary during a first install.
@@ -328,14 +332,15 @@ else
   echo "Helper $helper_outcome. It will start with your next graphical session."
 fi
 
-# `oskar upgrade` opens a descriptor and names it here to learn what became
-# of the helper: "installed", or "kept" when nothing could supply a newer
-# one. Keeping it is a success for this script and not one for an upgrade.
+# A caller (bin/oskar) opens a descriptor and names it here to learn what
+# became of the helper: "installed", or "kept" when nothing could supply a
+# newer one. Keeping it is a success for this script and not for an upgrade.
 # A descriptor, not a path: a path left in the environment would be written.
 if [[ "${OSKAR_HELPER_OUTCOME_FD:-}" =~ ^[1-9][0-9]*$ ]] && ((OSKAR_HELPER_OUTCOME_FD > 2)); then
   { printf '%s\n' "$helper_outcome" >&"$OSKAR_HELPER_OUTCOME_FD"; } 2>/dev/null \
     || echo "install.sh: could not report on descriptor $OSKAR_HELPER_OUTCOME_FD (OSKAR_HELPER_OUTCOME_FD); the install itself is done" >&2
-else
+fi
+if [[ "${OSKAR_DEFER_RESTART:-}" != 1 ]]; then
   # The shell keeps the panel it loaded until it restarts. Said, never done:
   # when to restart it is the user's choice. `oskar upgrade` does it itself.
   echo "Restart the shell to load the new panel: omarchy restart shell"

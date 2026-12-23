@@ -628,12 +628,12 @@ take_prebuilt() {
 # descriptor. The file behind it is unlinked before install.sh starts, so
 # an interrupted build leaves nothing behind and no trap is needed.
 HELPER_OUTCOME=installed
-run_install_sh() {
+run_install_sh() { # [1: enable the unit, leave restarting it to the caller]
   local report out back status=0
   report="$(mktemp)" || return 1
   exec {out}>"$report" {back}<"$report" || return 1
   rm -f -- "$report"
-  OSKAR_HELPER_OUTCOME_FD="$out" \
+  OSKAR_HELPER_OUTCOME_FD="$out" OSKAR_DEFER_RESTART="${1:-}" \
     bash "$PAYLOAD/install.sh" ${PREBUILT:+--prebuilt "$PREBUILT"} || status=$?
   read -r HELPER_OUTCOME <&"$back" || HELPER_OUTCOME=""
   exec {out}>&- {back}<&-
@@ -712,21 +712,25 @@ incompatible halves; run: oskar setup --migrate-source"
   fi
 
   if [[ "$MODE" == "source" ]]; then
-    run_install_sh || die "install.sh did not finish; nothing was restarted"
+    run_install_sh 1 || die "install.sh did not finish; nothing was restarted"
   else
     systemctl --user daemon-reload
     say "unit definitions reloaded"
   fi
 
   # Restarting is part of an upgrade, not the whole of it: a unit that is
-  # not OSKar's is named and left alone, and the shell still reloads.
-  if ! systemctl --user --quiet is-active "$UNIT" 2>/dev/null; then
+  # not OSKar's is named and left alone, and the shell still reloads. In a
+  # live session a source upgrade also starts a helper that was down, as
+  # install.sh does on its own.
+  if ! systemctl --user --quiet is-active "$UNIT" 2>/dev/null \
+      && ! { [[ "$MODE" == "source" ]] && graphical_session_active; }; then
     say "helper not running; nothing to restart"
   elif ! unit_is_ours; then
     warn "$(unit_not_ours_reason); not restarting it"
   else
     systemctl --user reset-failed "$UNIT" 2>/dev/null || true
-    systemctl --user restart "$UNIT"
+    systemctl --user restart "$UNIT" \
+      || die "systemctl could not restart $UNIT; the shell was not restarted. See: systemctl --user status $UNIT"
     say "helper restarted"
   fi
 
