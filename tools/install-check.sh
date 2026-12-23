@@ -855,13 +855,101 @@ for assign in 'ExecStart = ' 'ExecStart	=	' '  ExecStart ='; do
   check "uninstall, an edited unit with '${assign//$'\t'/<tab>}' our helper: exit 0" "$(unrun)" 0
   check "  the unit and the helper it runs stay" "$(grep -c -- --mine "$unit")$([[ -e "$helper" ]] && echo left || echo gone)" 1left
 done
+# Systemd backslash line continuations (with or without a comment line between).
+reset; run --prebuilt "$matching" >/dev/null
+printf '[Service]\nExecStart = \\\n# comment inside continuation\n  %%h/.local/libexec/oskar-daemon --cont\n' > "$unit"
+check "uninstall, ExecStart split across lines with backslash: exit 0" "$(unrun)" 0
+check "  the continued unit and the helper it runs stay" "$(grep -c -- --cont "$unit")$([[ -e "$helper" ]] && echo left || echo gone)" 1left
 # One that runs another program: neither it nor its program is touched, and
 # it holds our helper back no more than 'ExecStart=/other/helper' does.
 reset; run --prebuilt "$matching" >/dev/null; mkdir -p "$home/other"; printf 'theirs\n' > "$home/other/helper"
-printf '[Service]\nExecStart = %s\n' "$home/other/helper" > "$unit"; before="$(what "$unit") $(what "$home/other/helper")"
-check "uninstall, an edited unit with 'ExecStart = /other/helper': exit 0" "$(unrun)" 0
+printf '[Service]\nExecStart = \\\n  %s\n' "$home/other/helper" > "$unit"; before="$(what "$unit") $(what "$home/other/helper")"
+check "uninstall, an edited unit with continued 'ExecStart = /other/helper': exit 0" "$(unrun)" 0
 check "  the unit and its helper are untouched" "$(what "$unit") $(what "$home/other/helper")" "$before"
 check "  ours, which nothing runs, goes" "$([[ -e "$helper" ]] && echo left || echo gone)" gone
+
+# ---- clipboard READ_SCRIPT / COUNT_SCRIPT fail-closed under real bash ----
+cb_out=$(python3 - "$repo_root/ClipboardPaste.js" <<'PY'
+import pathlib, re, subprocess, tempfile, sys
+
+src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+# Evaluate the two script constants with node/qml-free parsing via python:
+# extract READ_SECRET_EXIT, READ_UNLISTED_EXIT, READ_NUL_EXIT, SNAPSHOT_CAP,
+# TYPES_CHECK, READ_SCRIPT, COUNT_SCRIPT by running qt6 qml!
+qml = f"""import QtQml
+import "{pathlib.Path(sys.argv[1]).resolve()}" as CP
+QtObject {{
+    Component.onCompleted: {{
+        console.log("READ_SCRIPT=" + JSON.stringify(CP.READ_SCRIPT))
+        console.log("COUNT_SCRIPT=" + JSON.stringify(CP.COUNT_SCRIPT))
+        Qt.quit()
+    }}
+}}
+"""
+with tempfile.TemporaryDirectory() as td:
+    tdp = pathlib.Path(td)
+    (tdp / "dump.qml").write_text(qml)
+    r = subprocess.run(["/usr/lib/qt6/bin/qml", str(tdp / "dump.qml")],
+                       env={"QT_QPA_PLATFORM": "offscreen", "PATH": "/usr/bin:/bin"},
+                       text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+    import json
+    vals = {}
+    for line in r.stdout.splitlines():
+        for k in ("READ_SCRIPT", "COUNT_SCRIPT"):
+            if f"{k}=" in line:
+                vals[k] = json.loads(line.split(f"{k}=", 1)[1])
+    if len(vals) != 2:
+        sys.exit(f"failed to dump scripts: {r.stdout}")
+    fake = tdp / "wl-paste"
+    fake.write_text("""#!/usr/bin/env bash
+if [[ "$1" == "--list-types" ]]; then
+  case "${FAKE_LIST:-ok}" in
+    fail) exit 1 ;;
+    secret-big)
+      printf 'x-kde-passwordManagerHint\\n'
+      for i in $(seq 1 8000); do printf 'application/x-pad-%05d\\n' "$i"; done
+      exit 0 ;;
+    ok) printf 'text/plain;charset=utf-8\\n'; exit 0 ;;
+  esac
+fi
+case "${FAKE_BODY:-plain}" in
+  secret) printf 'TOP-SECRET' ;;
+  nul-at-cap)
+    python3 -c 'import sys; sys.stdout.buffer.write(b"a"*65536 + b"\\x00" + b"tail")' ;;
+  exact-cap)
+    python3 -c 'import sys; sys.stdout.buffer.write(b"a"*65536)' ;;
+  over-cap)
+    python3 -c 'import sys; sys.stdout.buffer.write(b"a"*65537)' ;;
+esac
+""")
+    fake.chmod(0o755)
+    env_base = {"PATH": f"{td}:/usr/bin:/bin"}
+
+    def run_s(script, extra, pipefail=False):
+        cmd = ["bash", "-c", ("set -o pipefail; " if pipefail else "") + script]
+        return subprocess.run(cmd, env={**env_base, **extra},
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+
+    res = []
+    # 1. Large MIME list + secret under pipefail -> MUST exit 3 with empty stdout!
+    for name in ("READ_SCRIPT", "COUNT_SCRIPT"):
+        p = run_s(vals[name], {"FAKE_LIST": "secret-big", "FAKE_BODY": "secret"}, pipefail=True)
+        res.append(f"{name}:pipefail-secret={p.returncode}:{len(p.stdout)}")
+        p2 = run_s(vals[name], {"FAKE_LIST": "fail", "FAKE_BODY": "secret"}, pipefail=True)
+        res.append(f"{name}:fail-list={p2.returncode}:{len(p2.stdout)}")
+    # 2. 65536 bytes + NUL + tail -> MUST exit 5 with empty stdout!
+    p3 = run_s(vals["READ_SCRIPT"], {"FAKE_LIST": "ok", "FAKE_BODY": "nul-at-cap"})
+    res.append(f"READ_SCRIPT:nul-at-cap={p3.returncode}:{len(p3.stdout)}")
+    # 3. Exact 65536 bytes -> exit 0, 65536 bytes; 65537 -> exit 0, 65537 bytes.
+    p4 = run_s(vals["READ_SCRIPT"], {"FAKE_LIST": "ok", "FAKE_BODY": "exact-cap"})
+    res.append(f"READ_SCRIPT:exact-cap={p4.returncode}:{len(p4.stdout)}")
+    p5 = run_s(vals["READ_SCRIPT"], {"FAKE_LIST": "ok", "FAKE_BODY": "over-cap"})
+    res.append(f"READ_SCRIPT:over-cap={p5.returncode}:{len(p5.stdout)}")
+    print(" ".join(res))
+PY
+)
+check "clipboard scripts fail closed under pipefail, bad listing, and NUL at cap" "$cb_out" \
+  "READ_SCRIPT:pipefail-secret=3:0 READ_SCRIPT:fail-list=4:0 COUNT_SCRIPT:pipefail-secret=3:0 COUNT_SCRIPT:fail-list=4:0 READ_SCRIPT:nul-at-cap=5:0 READ_SCRIPT:exact-cap=0:65536 READ_SCRIPT:over-cap=0:65537"
 
 # ---- a deleted ~/.local/bin/oskar does not block uninstall.sh ----
 left() { local p; for p in "$unit" "$helper" "$record_file"; do if [[ -e "$p" ]]; then printf 1; else printf 0; fi; done; }

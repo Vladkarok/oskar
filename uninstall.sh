@@ -57,13 +57,32 @@ present() { [[ -e "$1" || -L "$1" ]]; }
 unit_runs_helper() {
   [[ -f "$1" ]] || return 1
   [[ -r "$1" ]] || return 0
-  local line
-  while IFS= read -r line || [[ -n "$line" ]]; do
+  local raw line="" logical=""
+  while IFS= read -r raw || [[ -n "$raw" ]]; do
+    raw="${raw%$'\r'}"
+    # systemd.syntax(7): comment lines are ignored and do not break continuations.
+    [[ "$raw" =~ ^[[:space:]]*[#\;] ]] && continue
+    if [[ -n "$logical" ]]; then
+      logical="$logical $raw"
+    else
+      logical="$raw"
+    fi
+    if [[ "$logical" == *'\' ]]; then
+      logical="${logical%\\}"
+      continue
+    fi
+    line="$logical"
+    logical=""
     # systemd allows whitespace before the key and around the "=".
     [[ "$line" =~ ^[[:space:]]*ExecStart[[:space:]]*= ]] || continue
     [[ "$line" == *"%h/.local/libexec/oskar-daemon"* \
       || "$line" == *"$HOME/.local/libexec/oskar-daemon"* ]] && return 0
   done < "$1"
+  if [[ -n "$logical" ]]; then
+    [[ "$logical" =~ ^[[:space:]]*ExecStart[[:space:]]*= ]] \
+      && [[ "$logical" == *"%h/.local/libexec/oskar-daemon"* \
+         || "$logical" == *"$HOME/.local/libexec/oskar-daemon"* ]] && return 0
+  fi
   return 1
 }
 

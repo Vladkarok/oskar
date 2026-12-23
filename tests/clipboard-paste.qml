@@ -14,8 +14,9 @@ QtObject {
         var hint = "h=x-kde-passwordmanagerhint; "
         var check = "types=$(wl-paste --list-types 2>/dev/null) || exit "
             + ClipboardPaste.READ_UNLISTED_EXIT + "; "
-            + "printf '%s\\n' \"$types\" | grep -qix \"$h\" && exit "
-            + ClipboardPaste.READ_SECRET_EXIT + "; "
+            + "types=${types//$'\\r'/}; "
+            + "case $'\\n'\"${types,,}\"$'\\n' in *$'\\n'\"$h\"$'\\n'*) exit "
+            + ClipboardPaste.READ_SECRET_EXIT + " ;; esac; "
         T.equal(script.indexOf(hint + check), 0,
             "the hint is named first and nothing runs before the check: " + script)
         var first = script.indexOf(check)
@@ -24,14 +25,15 @@ QtObject {
         var read = script.indexOf(readClause)
         T.equal(first >= 0 && second >= 0 && third === -1, true,
             "exactly two full secret checks: " + script)
+        T.equal(script.indexOf("grep"), -1,
+            "no grep pipeline that SIGPIPE or a matcher error could fail open: " + script)
         T.equal(script.split("--list-types").length - 1, 2,
             "no type listing outside the checks: " + script)
         T.equal(read > first && read < second, true,
             "one check before the read, one after: " + script)
         T.equal(script.indexOf(readClause, read + 1), -1, "one read: " + script)
-        // Nothing but the two checks and one final print: the print is the
-        // whole of what follows the second check.
-        T.equal(/^printf %s "[^"]*"$/.test(script.slice(second + check.length)), true,
+        var tail = script.slice(second + check.length)
+        T.equal(tail.indexOf("printf %s") >= 0, true,
             "the output is printed only after the second check: " + script)
         T.equal(script.slice(first + check.length, second).indexOf("printf %s"), -1,
             "nothing is printed before the second check: " + script)
@@ -747,6 +749,11 @@ QtObject {
             var owed = ClipboardPaste.txnVerifyTimedOut(pick, pick.seq)
             T.deepEqual(ClipboardPaste.txnRestoreChecked(owed.state, owed.restore.check,
                 null, false).restore, { none: "unread" }, "nothing is written")
+            // A NUL byte in the capped stream exits READ_NUL_EXIT unprinted.
+            T.equal(ClipboardPaste.READ_NUL_EXIT, 5)
+            T.deepEqual(ClipboardPaste.snapshotFromRead(ClipboardPaste.READ_NUL_EXIT, ""),
+                { none: "not text" })
+            T.equal(ClipboardPaste.localReadText(ClipboardPaste.READ_NUL_EXIT, ""), null)
         })
 
         T.test("a snapshot fits up to 64 KiB inclusive, and the reader can tell", function () {

@@ -62,8 +62,9 @@ daemon's own sloppy writes.
 - **Clipboard preview rich text** — a text/plain payload with a
   remote image tag could make the preview issue a network request.
   Fixed: `Text.PlainText`, always; `wl-copy` takes the text on stdin, never in argv; every
-  `wl-paste` reader is stream-capped at 64 KiB + 1 sentinel byte (accepting
-  up to 64 KiB inclusive) so a malicious
+  `wl-paste` reader is stream-capped at 64 KiB + 1 sentinel byte
+  (snapshots accept up to 64 KiB inclusive and reject embedded NUL bytes;
+  local paste fields truncate at the reader cap) so a malicious
   clipboard owner cannot balloon the shell's memory through the
   collector.
 - **Dev-tool surfaces** — the nested-lab harness used a predictable

@@ -513,12 +513,13 @@ back. This list is the contract: a change that is not here is a bug.
   once more to decide whether to put the previous text back. The text
   read before publishing is held only until the pick settles; what the
   other pick reads return is compared and not kept. Every read (and the
-  character-count probe) checks the type
-  list before and after reading and fails closed if either listing fails
-  or reports content
-  marked secret by a password manager (the `x-kde-passwordManagerHint`
-  type); the chip then says "Hidden content" and still
-  pastes it into the focused app by the paste chord. OSKar's own fields
+  character-count probe) checks the type list before and after reading
+  and fails closed (printing nothing: hiding the chip count or refusing
+  paste/snapshot) if either listing fails or the payload contains NUL
+  bytes; if either check reports content marked secret by a password
+  manager (the `x-kde-passwordManagerHint` type), nothing is read or
+  kept, and the chip says "Hidden content" while still pasting it into
+  the focused app by the paste chord. OSKar's own fields
   (the emoji search, a colour field) take text only: a click there with
   hidden content or an image on the clipboard shows "Only text pastes
   here" and reads nothing. Ctrl+V and Shift+Insert in OSKar's text fields
@@ -545,7 +546,9 @@ back. This list is the contract: a change that is not here is a bug.
   makes read-only status queries (`hyprctl cursorpos`, `hyprctl -j
   getoption general:border_size`, `systemctl --user show oskar.service`),
   and the helper reads keyboard metadata under `/sys/class/input` and
-  `/run/udev/data` to skip pseudo-devices.
+  `/run/udev/data` to skip pseudo-devices (when releasing a stuck key
+  held past the safety cap or on shutdown, the helper also logs the
+  released Linux key codes to its user journal).
 - **The clipboard.** An emoji pick goes through the clipboard: the emoji
   replaces what the clipboard held, and a delivered pick leaves it there.
   A pick that fails puts back what was there before, as plain text, only
@@ -743,6 +746,7 @@ feedback loop in an earlier version drove xkbcomp 56,547 times in five minutes
 and froze the desktop hard enough to require a TTY switch.
 
 ```sh
+cargo build --release --manifest-path daemon/Cargo.toml
 tools/nested-session.sh ./daemon/target/release/oskar-daemon
 tools/nested-session.sh tools/smoke-daemon.sh
 ```

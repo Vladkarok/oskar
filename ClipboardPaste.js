@@ -251,6 +251,7 @@ function snapshotPlan(kind, refreshing) {
 /// short and is not put back; text exactly at it is whole.
 function snapshotFromRead(exitCode, text) {
     if (exitCode === READ_SECRET_EXIT) return { none: "secret" }
+    if (exitCode === READ_NUL_EXIT) return { none: "not text" }
     if (exitCode !== 0 || text === null || text === undefined) return { none: "unread" }
     var value = String(text)
     if (value === "") return { none: "empty" }
@@ -275,14 +276,24 @@ function snapshotFromRead(exitCode, text) {
 // watchdog can kill the whole group.
 var READ_SECRET_EXIT = 3
 var READ_UNLISTED_EXIT = 4
+var READ_NUL_EXIT = 5
+// Pure-bash whole-line case-insensitive check: no external matcher and no
+// pipe, so neither a failing `grep` nor an inherited `pipefail` + SIGPIPE
+// on a large MIME listing can fail open.
 var TYPES_CHECK = "types=$(wl-paste --list-types 2>/dev/null) || exit " + READ_UNLISTED_EXIT + "; "
-    + "printf '%s\\n' \"$types\" | grep -qix \"$h\" && exit " + READ_SECRET_EXIT + "; "
+    + "types=${types//$'\\r'/}; "
+    + "case $'\\n'\"${types,,}\"$'\\n' in *$'\\n'\"$h\"$'\\n'*) exit " + READ_SECRET_EXIT + " ;; esac; "
+// Base64 keeps the capped stream in memory without bash stripping embedded
+// NUL bytes; any NUL in the capped prefix exits READ_NUL_EXIT unprinted.
 var READ_SCRIPT = "h=x-kde-passwordmanagerhint; "
     + TYPES_CHECK
-    + "data=$(wl-paste --no-newline --type text 2>/dev/null | head -c "
-    + (SNAPSHOT_CAP + 1) + "; printf .); "
+    + "b64=$(wl-paste --no-newline --type text 2>/dev/null | head -c "
+    + (SNAPSHOT_CAP + 1) + " | base64 -w0); "
     + TYPES_CHECK
-    + "printf %s \"${data%.}\""
+    + "raw_len=$(printf %s \"$b64\" | base64 -d | wc -c); "
+    + "clean_len=$(printf %s \"$b64\" | base64 -d | tr -d '\\0' | wc -c); "
+    + "[ \"$raw_len\" = \"$clean_len\" ] || exit " + READ_NUL_EXIT + "; "
+    + "printf %s \"$b64\" | base64 -d"
 
 function txnPick(state, emoji, clientClass, before, armSeq) {
     var payload = String(emoji || "")
