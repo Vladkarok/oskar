@@ -4,6 +4,43 @@ import "../PrivateSaves.js" as Saves
 import "harness.js" as T
 
 QtObject {
+    // ---- the save and echo coordination, driven as Panel.qml drives it ----
+
+    readonly property string cfg: "/cfg/config.json"
+    readonly property string sta: "/st/state.json"
+
+    function ops(step) {
+        return step.actions.map(function (a) { return a.op })
+    }
+
+    // A state whose file has been read once, holding `text` (null: missing).
+    function opened(path, text) {
+        var st = Saves.create()
+        return (text === null ? Saves.missing(st, path)
+                              : Saves.loaded(st, path, text, "")).state
+    }
+
+    function request(st, path) {
+        return Saves.saveRequested(st, {
+            kind: path === cfg ? "config" : "state",
+            dir: path === cfg ? "/cfg" : "/st", path: path
+        })
+    }
+
+    function dirDone(st, path, payload, extra) {
+        return Saves.dirExited(st, Object.assign({
+            kind: path === cfg ? "config" : "state",
+            dir: path === cfg ? "/cfg" : "/st", path: path,
+            error: "", exitCode: 0, exitStatus: 0, payload: payload
+        }, extra || {}))
+    }
+
+    // One whole save, dir maker and writer, landing `payload`.
+    function saved(st, path, payload) {
+        st = dirDone(request(st, path).state, path, payload).state
+        return Saves.finished(st, true, "exit 0", [])
+    }
+
     Component.onCompleted: {
         T.test("the private writer is told the payload's exact byte count", function () {
             T.deepEqual(Saves.privateWriteArgs("/h/.config/oskar/config.json", "{}\n"),
@@ -56,9 +93,11 @@ QtObject {
             T.equal(step.actions[0].op, "startWrite")
             T.equal(step.actions[0].path, "/c")
             T.equal(step.actions[0].payload, "c1")
-            T.equal(step.actions[0].command[3], "oskar-private-write")
-            T.equal(step.actions[0].command[4], "/c")
-            T.equal(step.actions[0].command[5], "2")
+            T.deepEqual(step.actions[0].command.slice(0, 6),
+                ["timeout", "-k", "2", "10", "bash", "-c"])
+            T.equal(step.actions[0].command[6], Saves.PRIVATE_WRITE_SCRIPT)
+            T.deepEqual(step.actions[0].command.slice(7),
+                ["oskar-private-write", "/c", "2"])
 
             // While /c is in flight, queue /s, then /c v2, then /s v2, then /c v3:
             // newest wins per path; /c replaced in-place at the back when re-pushed.
@@ -172,6 +211,267 @@ QtObject {
             T.equal(step.actions[0].op, "warn")
             T.equal(step.actions[1].op, "warn")
             T.equal(step.actions[1].text.indexOf("pending save is dropped") >= 0, true)
+        })
+
+        // ---- own echoes, deferred reloads, external edits ----
+
+        var paths = [cfg, sta]
+
+        T.test("a save is pending through its dir maker, its queue wait and its write", function () {
+            var st = opened(cfg, "0")
+            T.equal(Saves.savePending(st, cfg), false)
+            var step = request(st, cfg)
+            T.deepEqual(ops(step), ["makeDir"])
+            T.deepEqual(step.actions[0].command, ["timeout", "-k", "2", "10", "bash", "-c",
+                "[[ -d \"$1\" ]] || mkdir -p -m 700 -- \"$1\"", "oskar-config-dir", "/cfg"])
+            T.equal(Saves.savePending(step.state, cfg), true)
+            T.equal(Saves.savePending(step.state, sta), false)
+            step = dirDone(step.state, cfg, "1")
+            T.equal(Saves.savePending(step.state, cfg), true, "in flight")
+            // The other file's save waits behind it, and is pending while queued.
+            step = dirDone(request(step.state, sta).state, sta, "s")
+            T.deepEqual(ops(step), [])
+            T.equal(Saves.savePending(step.state, sta), true, "queued")
+            step = Saves.finished(step.state, true, "exit 0", [])
+            T.equal(Saves.savePending(step.state, cfg), false)
+            T.equal(Saves.savePending(step.state, sta), true)
+            T.equal(Saves.savePending(Saves.finished(step.state, true, "exit 0", []).state, sta), false)
+        })
+
+        T.test("a save's echo never overwrites a newer pending edit, in either file", function () {
+            paths.forEach(function (path) {
+                var step = saved(opened(path, "0"), path, "1")
+                step = request(step.state, path)              // the live value is 2
+                step = Saves.reloadRequested(step.state, path)
+                T.deepEqual(ops(step), ["reload"])
+                step = Saves.loaded(step.state, path, "1", "")
+                T.equal(step.accept, false, "dir maker in flight")
+                T.deepEqual(ops(step), [])
+                step = dirDone(step.state, path, "2")
+                step = Saves.loaded(Saves.reloadRequested(step.state, path).state, path, "1", "")
+                T.equal(step.accept, false, "writer in flight")
+                // Settled: the deferred reload runs, reads 2 and stands.
+                step = Saves.finished(step.state, true, "exit 0", [])
+                T.deepEqual(ops(step), ["reload"])
+                T.equal(step.actions[0].path, path)
+                step = Saves.loaded(step.state, path, "2", "")
+                T.equal(step.accept, true)
+                T.deepEqual(ops(step), [])
+            })
+        })
+
+        T.test("a stale echo landing after the last save settled is read again, not applied", function () {
+            paths.forEach(function (path) {
+                var step = saved(opened(path, "0"), path, "1")
+                step = Saves.reloadRequested(step.state, path)   // reads 1 ...
+                step = saved(step.state, path, "2")
+                T.equal(Saves.savePending(step.state, path), false)
+                step = Saves.loaded(step.state, path, "1", "")   // ... lands late
+                T.equal(step.accept, false)
+                T.deepEqual(ops(step), ["reload"])
+                step = Saves.loaded(step.state, path, "2", "")
+                T.equal(step.accept, true)
+                T.deepEqual(ops(step), [])
+            })
+        })
+
+        T.test("a superseded payload is recognized even when no read was seen to overlap", function () {
+            var step = saved(saved(opened(cfg, "0"), cfg, "1").state, cfg, "2")
+            step = Saves.loaded(step.state, cfg, "1", "")
+            T.equal(step.accept, false)
+            T.deepEqual(ops(step), ["reload"])
+            // The fresh read began with nothing pending: what it finds is the
+            // disk's word, an external revert included, and it never loops.
+            step = Saves.loaded(step.state, cfg, "1", "")
+            T.equal(step.accept, true)
+            T.deepEqual(ops(step), [])
+        })
+
+        T.test("once the latest write is observed, an external revert is applied", function () {
+            var step = saved(saved(opened(cfg, "0"), cfg, "1").state, cfg, "2")
+            step = Saves.loaded(step.state, cfg, "2", "")
+            T.equal(step.accept, true)
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "1", "")
+            T.equal(step.accept, true)
+            T.deepEqual(ops(step), [])
+        })
+
+        T.test("an external edit while idle is applied at once and ends the echo history", function () {
+            var step = saved(saved(opened(cfg, "0"), cfg, "1").state, cfg, "2")
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "X", "")
+            T.equal(step.accept, true)
+            T.deepEqual(ops(step), [])
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "1", "")
+            T.equal(step.accept, true)
+        })
+
+        T.test("a read that overlapped a write is not mistaken for an external edit", function () {
+            // X is read, then our write lands over it, then the read arrives.
+            var step = Saves.reloadRequested(opened(cfg, "0"), cfg)
+            step = saved(step.state, cfg, "2")
+            step = Saves.loaded(step.state, cfg, "X", "")
+            T.equal(step.accept, false)
+            T.deepEqual(ops(step), ["reload"])
+            T.equal(Saves.loaded(step.state, cfg, "2", "").accept, true)
+        })
+
+        T.test("a change during a read is read again: FileView drops the reload", function () {
+            var step = Saves.reloadRequested(opened(cfg, "0"), cfg)
+            step = Saves.reloadRequested(step.state, cfg)
+            T.deepEqual(ops(step), [])
+            step = Saves.loaded(step.state, cfg, "X", "")
+            T.equal(step.accept, true)
+            T.deepEqual(ops(step), ["reload"])
+            step = Saves.loaded(step.state, cfg, "Y", "")
+            T.equal(step.accept, true)
+            T.deepEqual(ops(step), [])
+        })
+
+        T.test("an external edit deferred by a save is read when the save fails", function () {
+            var step = dirDone(request(opened(cfg, "0"), cfg).state, cfg, "1")
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "X", "")
+            T.equal(step.accept, false)
+            step = Saves.finished(step.state, false, "exit 6", [])
+            T.deepEqual(ops(step), ["warn", "startWrite"], "the retry is still pending")
+            step = Saves.finished(step.state, false, "exit 6", [])
+            T.deepEqual(ops(step), ["warn", "reload"])
+            T.deepEqual(step.state.failedPaths, [cfg])
+            T.equal(Saves.loaded(step.state, cfg, "X", "").accept, true)
+        })
+
+        T.test("a failed dir maker settles the save and runs its deferred reload", function () {
+            var step = request(opened(sta, "0"), sta)
+            step = Saves.loaded(Saves.reloadRequested(step.state, sta).state, sta, "X", "")
+            step = dirDone(step.state, sta, "", { exitCode: 1 })
+            T.deepEqual(ops(step), ["warn", "reload"])
+            T.equal(Saves.savePending(step.state, sta), false)
+            T.equal(Saves.loaded(step.state, sta, "X", "").accept, true)
+        })
+
+        T.test("an edit whose save failed is not reverted to what the disk already held", function () {
+            // Save 1 lands; save 2 fails; 1's echo must not take 2 off the
+            // screen while the notice says it is not saved.
+            var step = saved(opened(cfg, "0"), cfg, "1")
+            step = dirDone(request(step.state, cfg).state, cfg, "2")
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "1", "")
+            step = Saves.finished(step.state, false, "exit 6", [])
+            step = Saves.finished(step.state, false, "exit 6", [])
+            T.deepEqual(ops(step), ["warn", "reload"])
+            step = Saves.loaded(step.state, cfg, "1", "")
+            T.equal(step.accept, false)
+            T.deepEqual(ops(step), [])
+            // Only an actual change of the file ends that.
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "X", "")
+            T.equal(step.accept, true)
+            // The same for a file that was missing all along.
+            step = dirDone(request(opened(cfg, null), cfg).state, cfg, "", { exitCode: 1 })
+            T.equal(Saves.missing(step.state, cfg).accept, false)
+        })
+
+        T.test("an older write landing does not clear a newer save's failure", function () {
+            var step = dirDone(request(opened(cfg, "0"), cfg).state, cfg, "1")
+            step = dirDone(request(step.state, cfg).state, cfg, "", { exitCode: 1 })
+            T.deepEqual(step.state.failedPaths, [cfg])
+            step = Saves.finished(step.state, true, "exit 0", [])
+            T.deepEqual(step.state.failedPaths, [cfg], "the live value is still unsaved")
+            T.equal(Saves.loaded(step.state, cfg, "1", "").accept, false)
+            T.deepEqual(saved(step.state, cfg, "2").state.failedPaths, [])
+        })
+
+        T.test("a malformed edit during a save reports at once and drops the write (§114)", function () {
+            paths.forEach(function (path) {
+                // Dir maker in flight: its exit writes nothing.
+                var step = request(opened(path, "0"), path)
+                step = Saves.loaded(Saves.reloadRequested(step.state, path).state, path, "{", "bad")
+                T.equal(step.accept, true, "the panel takes the error")
+                step = dirDone(step.state, path, "1", { error: "bad" })
+                T.deepEqual(ops(step), ["reload"], "no write; the file is read again")
+                // Queued behind the other file: dropped at its turn.
+                var other = path === cfg ? sta : cfg
+                step = dirDone(request(opened(path, "0"), other).state, other, "o")
+                step = dirDone(request(step.state, path).state, path, "1")
+                step = Saves.loaded(step.state, path, "{", "bad")
+                T.equal(step.accept, true)
+                step = Saves.finished(step.state, true, "exit 0", [path])
+                T.deepEqual(ops(step), ["warn", "reload"])
+                T.equal(step.state.inFlight, null)
+            })
+        })
+
+        T.test("a fix that restores an earlier own payload is applied after a malformed edit", function () {
+            var step = saved(saved(opened(cfg, "0"), cfg, "1").state, cfg, "2")
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "{", "bad")
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "1", "")
+            T.equal(step.accept, true)
+        })
+
+        T.test("a missing file during the first save does not wipe the live edit", function () {
+            paths.forEach(function (path) {
+                var step = request(opened(path, null), path)
+                step = Saves.missing(Saves.reloadRequested(step.state, path).state, path)
+                T.equal(step.accept, false)
+                step = dirDone(step.state, path, "1")
+                step = Saves.finished(step.state, true, "exit 0", [])
+                T.deepEqual(ops(step), ["reload"])
+                T.equal(Saves.loaded(step.state, path, "1", "").accept, true)
+            })
+            // Before the first read has landed at all, too.
+            T.equal(Saves.missing(request(Saves.create(), cfg).state, cfg).accept, false)
+            // Late: the read began before the save created the file.
+            var late = Saves.reloadRequested(opened(cfg, null), cfg)
+            late = Saves.missing(saved(late.state, cfg, "1").state, cfg)
+            T.equal(late.accept, false)
+            T.deepEqual(ops(late), ["reload"])
+        })
+
+        T.test("a file deleted while idle returns to the defaults", function () {
+            var step = saved(opened(cfg, "0"), cfg, "1")
+            step = Saves.loaded(Saves.reloadRequested(step.state, cfg).state, cfg, "1", "")
+            step = Saves.missing(Saves.reloadRequested(step.state, cfg).state, cfg)
+            T.equal(step.accept, true)
+        })
+
+        T.test("the first read is applied even under a pending save", function () {
+            // Holding it would write the defaults over the user's own file.
+            var step = Saves.loaded(request(Saves.create(), sta).state, sta, "user", "")
+            T.equal(step.accept, true)
+            // A change noticed during that read is still read, after the save.
+            step = Saves.reloadRequested(request(Saves.create(), sta).state, sta)
+            step = Saves.loaded(step.state, sta, "user", "")
+            T.deepEqual(ops(step), [])
+            step = Saves.finished(dirDone(step.state, sta, "1").state, true, "exit 0", [])
+            T.deepEqual(ops(step), ["reload"])
+        })
+
+        T.test("the echo history is bounded, newest kept", function () {
+            var st = opened(cfg, "0")
+            for (var i = 1; i <= Saves.MAX_WRITTEN * 3; i++)
+                st = saved(st, cfg, "v" + i).state
+            var written = Saves.viewOf(st, cfg).written
+            T.equal(written.length, Saves.MAX_WRITTEN)
+            T.equal(written[written.length - 1], "v" + Saves.MAX_WRITTEN * 3)
+            // A retry is the same payload, not another entry.
+            st = dirDone(request(opened(cfg, "0"), cfg).state, cfg, "1").state
+            st = Saves.finished(st, false, "exit 6", []).state
+            T.deepEqual(Saves.viewOf(st, cfg).written, ["1"])
+        })
+
+        T.test("a save asked for while the dir maker runs survives that maker's failure", function () {
+            var step = request(opened(cfg, "0"), cfg)
+            step = request(step.state, cfg)
+            T.deepEqual(ops(step), [], "one maker at a time")
+            step = dirDone(step.state, cfg, "", { exitCode: -1, why: "could not start" })
+            T.deepEqual(ops(step), ["warn", "makeDir"])
+            T.equal(step.actions[0].text.indexOf("(could not start)") >= 0, true)
+            T.deepEqual(step.state.failedPaths, [])
+            T.equal(Saves.savePending(step.state, cfg), true)
+            step = dirDone(step.state, cfg, "", { exitCode: 1 })
+            T.deepEqual(step.state.failedPaths, [cfg], "asked once, tried once")
+            // A maker that succeeds serializes the newest: no second run.
+            step = request(request(step.state, cfg).state, cfg)
+            step = dirDone(step.state, cfg, "2")
+            T.deepEqual(ops(step), ["startWrite"])
+            T.deepEqual(ops(Saves.finished(step.state, true, "exit 0", [])), [])
         })
 
         Qt.exit(T.report("private saves"))

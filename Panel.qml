@@ -834,6 +834,7 @@ Item {
 
     function loadOverrides(text) {
         var result = ConfigFile.reloadOverrides(root.userOverrides, text)
+        if (!saves.loaded(root.configPath, text, result.error)) return
         root.configurationError = result.error
         if (result.error) return
         root.userOverrides = result.value
@@ -842,6 +843,7 @@ Item {
 
     function loadState(text) {
         var result = ConfigFile.reloadState(root.geometryState, text)
+        if (!saves.loaded(root.statePath, text, result.error)) return
         root.stateError = result.error
         root.stateKnown = true
         if (result.error) {
@@ -893,12 +895,14 @@ Item {
     // (permissions, not a file) keeps the malformed semantics instead:
     // last valid runtime, inline error, no overwrite.
     function missingOverrides() {
+        if (!saves.missing(root.configPath)) return
         root.configurationError = ""
         root.userOverrides = {}
         root.applyEffectiveSettings()
     }
 
     function missingState() {
+        if (!saves.missing(root.statePath)) return
         root.stateError = ""
         root.stateKnown = true
         root.geometryState = ConfigFile.stateDefaults()
@@ -1092,11 +1096,12 @@ Item {
         atomicWrites: true
         watchChanges: true
         printErrors: false
-        onFileChanged: reload()
+        onFileChanged: saves.fileChanged(root.configPath)
         onLoaded: root.loadOverrides(text())
         onLoadFailed: function (error) {
-            if (error === FileViewError.FileNotFound) root.missingOverrides()
-            else root.configurationError = FileViewError.toString(error)
+            if (error === FileViewError.FileNotFound) return root.missingOverrides()
+            root.configurationError = FileViewError.toString(error)
+            saves.loaded(root.configPath, "", root.configurationError)
         }
     }
 
@@ -1108,11 +1113,12 @@ Item {
         atomicWrites: true
         watchChanges: true
         printErrors: false
-        onFileChanged: reload()
+        onFileChanged: saves.fileChanged(root.statePath)
         onLoaded: root.loadState(text())
         onLoadFailed: function (error) {
-            if (error === FileViewError.FileNotFound) root.missingState()
-            else root.stateError = FileViewError.toString(error)
+            if (error === FileViewError.FileNotFound) return root.missingState()
+            root.stateError = FileViewError.toString(error)
+            saves.loaded(root.statePath, "", root.stateError)
         }
     }
 
@@ -1138,6 +1144,10 @@ Item {
         // holds at that moment — the monolith's own timing.
         userOverrides: root.userOverrides
         geometryState: root.geometryState
+        // Every read goes through `saves`, which tells our own writes'
+        // echoes from an external edit.
+        onReloadRequested: (path) =>
+            (path === root.configPath ? configFile : stateFile).reload()
     }
 
     // Resolves the freedesktop sound theme's file for the click and transcodes

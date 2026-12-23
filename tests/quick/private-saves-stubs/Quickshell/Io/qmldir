@@ -1,0 +1,3 @@
+module Quickshell.Io
+singleton FakeProcesses 1.0 FakeProcesses.qml
+Process 1.0 Process.qml
